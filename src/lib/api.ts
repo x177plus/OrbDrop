@@ -845,9 +845,13 @@ export function downloadAndOpen(shareId: string, pathInShare: string): Promise<s
 }
 
 /** 用系统默认方式打开一个路径：目录就落在文件管理器里（收完推送那条通知的「打开目录」）。
- *  路径不在了会 reject —— 调用方据此把通知留住。 */
-export function openPath(path: string): Promise<void> {
-  return invoke('open_path', { path });
+ *  路径不在了会 reject —— 调用方据此把通知留住。
+ *
+ *  `name` 是界面上的显示名：会话图片在盘上是封装过的 `chat-vault/blobs/<id>.bin`，后端会先
+ *  解封装、按真实扩展名与这个名字落一份缓存副本再交给系统；不传的话系统看到的就是一个
+ *  打不开的 `.bin`。 */
+export function openPath(path: string, name?: string): Promise<void> {
+  return invoke('open_path', { path, name: name ?? null });
 }
 
 /**

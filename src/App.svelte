@@ -2646,9 +2646,10 @@
    */
   async function openChatFile(item: ChatItem) {
     // 文件消息与**图片消息**（图片是消息内容那一档）都有 `path`：交给系统默认程序打开本机这一份。
+    // 图片要带上显示名：盘上那份是封装过的 `<消息 id>.bin`，后端据此解封装并落成 `<名字>.<真实扩展名>`。
     if (!item.path) return;
     try {
-      await openPath(item.path);
+      await openPath(item.path, item.name ?? undefined);
     } catch (e) {
       toast(t('打开失败：{error}', { error: e instanceof Error ? e.message : String(e) }));
     }

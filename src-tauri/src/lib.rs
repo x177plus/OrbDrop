@@ -32,9 +32,8 @@ pub mod mirror;
 /// 移动端专属命令（收件目录列举/删除）：只在 Android 构建里登记。
 #[cfg(mobile)]
 pub mod mobile;
-/// 「保存到手机」之前的准备（会话图片要先解封装、按显示名落成临时文件）：安卓命令用，
-/// 桌面端只在测试里编译（`cargo test` 要能直接跑那几个用例）。
-#[cfg(any(mobile, test))]
+/// 把内部文件变成原样的文件再交给系统（会话图片要先解封装、按真实扩展名落一份）：
+/// 「保存到手机」在安卓侧用，`open_path` 两端都用 —— 见模块头。
 mod export;
 pub mod net;
 // 收到消息时手机通知栏里那一条（F-108）：桌面端是空操作，模块本身两平台都有
@@ -4062,12 +4061,39 @@ async fn download_and_open(
 /// 移动端是**另一份定义**（下面那一条）：收件落在应用私有目录里，`file://` 递不出去
 /// （安卓 7 起直接抛 `FileUriExposedException`），那边要的是 FileProvider 的 `content://`，
 /// 而且 `.apk` 还得落到系统安装器上（F-109）。
+///
+/// `name` = 界面上的显示名（会话里那张图的名字）：会话图片要先解封装、按它给副本起名，
+/// 见 [`open_target`]。
 #[cfg(not(mobile))]
 #[tauri::command]
-async fn open_path(path: String, app: AppHandle) -> Result<(), String> {
+async fn open_path(path: String, name: Option<String>, app: AppHandle) -> Result<(), String> {
+    let target = open_target(path, name, &app).await?;
     app.opener()
-        .open_path(path, None::<&str>)
+        .open_path(target.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|e| e.to_string())
+}
+
+/// 交给系统之前先处理掉会话图片的那层封装（见 `export::prepare_open`）：`chat-vault/blobs/
+/// <id>.bin` 直接递出去只会得到一个打不开的 `.bin`。副本落在应用缓存目录 —— 系统程序可能
+/// 在命令返回之后才去读它，不能像「保存到手机」那样用完就删。普通文件/目录原样返回。
+///
+/// `name` 缺省时退回路径的文件名（`<id>.bin`）：扩展名仍会被文件头里的真实格式换掉，
+/// 只是文件名没那么好认。
+async fn open_target(
+    path: String,
+    name: Option<String>,
+    app: &AppHandle,
+) -> Result<PathBuf, String> {
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("找不到缓存目录：{e}"))?;
+    let temp_root = cache.join("open");
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::export::prepare_open(Path::new(&path), name.as_deref(), &temp_root)
+    })
+    .await
+    .map_err(|e| format!("打开失败：{e}"))?
 }
 
 /// 移动端的 `open_path`（同一条命令；上面那份说明里除了"打开方式"都还适用）。
@@ -4076,8 +4102,9 @@ async fn open_path(path: String, app: AppHandle) -> Result<(), String> {
 /// **`.apk` 那一档因此落到系统安装器上 —— 收到 APK 点一下就直接装**（F-109）。
 #[cfg(mobile)]
 #[tauri::command]
-async fn open_path(path: String) -> Result<(), String> {
-    mobile::open_file(path).await
+async fn open_path(path: String, name: Option<String>, app: AppHandle) -> Result<(), String> {
+    let target = open_target(path, name, &app).await?;
+    mobile::open_file(target.to_string_lossy().into_owned()).await
 }
 
 /// 安卓：把一份应用私有目录里的文件复制进系统共享存储（相册 / 音乐 / 下载），让别的应用

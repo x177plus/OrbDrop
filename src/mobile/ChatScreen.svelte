@@ -296,9 +296,11 @@
    */
   async function openFile(item: ChatItem): Promise<void> {
     // 文件消息与**图片消息**（图片是消息内容那一档）都有 `path`：交给系统打开本机这一份。
+    // 图片要带上显示名：盘上那份是封装过的 `<消息 id>.bin`，后端会解封装、按这个名字与
+    // 文件头里的真实扩展名落一份缓存副本，否则系统拿到的是一个打不开的 `.bin`。
     if (!item.path) return;
     try {
-      await api.openPath(item.path);
+      await api.openPath(item.path, item.name ?? undefined);
     } catch (e) {
       store.failed(t("打开"), e);
     }

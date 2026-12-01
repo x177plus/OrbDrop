@@ -1,30 +1,39 @@
-//! 「保存到手机」之前的准备：把要交给系统共享存储的那一份**变成原样的文件**。
+//! 把内部文件**变成原样的文件**交给系统：安卓的「保存到手机」与两端的「用系统程序打开」。
 //!
 //! 收件里推送落盘的是裸字节，原样转发即可；但**会话图片**不是裸图片 —— 它们以封装格式
 //! （[`crate::envelope`]）躺在 `chat-vault/blobs/<消息 id>.bin` 里，真正的扩展名在文件头里
-//! （见 [`crate::blobs`]）。把这个路径直接交给安卓那一跳，共享存储里就会出现一个 `<id>.bin`：
+//! （见 [`crate::blobs`]）。把这个路径直接交给系统，共享存储里就会出现一个 `<id>.bin`：
 //! 二进制、相册不认、双击也打不开 —— 这是真机反馈过的问题。
 //!
 //! 所以这里分两档：
 //!
-//! - **封装文件**：解出原始字节，按文件头里的扩展名 + 界面给的显示名写成一份临时文件，再拿去
-//!   保存（`Pictures/OrbDrop/图片-1.png` 这种形状）；临时目录随 [`PreparedExport`] 析构删掉。
-//! - **普通文件**（推送落盘的收件、暂存里选的图）：原样转发，只把显示名净化一遍。
+//! - **封装文件**：解出原始字节，按文件头里的扩展名 + 界面给的显示名落成一份真实文件
+//!   （`Pictures/OrbDrop/图片-1.png` 或缓存里的一份 `图片-1.png`），再交出去。
+//! - **普通文件**（推送落盘的收件、暂存里选的图、目录）：原样转发，只把显示名净化一遍。
 //!
-//! 只被安卓命令 `mobile::save_file_to_phone` 使用；桌面端只在测试里编译
-//! （`cfg(any(mobile, test))`，见 `lib.rs`）。
+//! 两条出口的寿命不同：`prepare_export`（安卓「保存到手机」）的临时目录随 [`PreparedExport`]
+//! 析构删掉；`prepare_open`（两端的「用系统程序打开」）必须把副本留在缓存里 —— 系统程序
+//! 可能在我们返回之后才去读它。
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// 打开用的缓存副本不是持久数据：超过这个年龄的副本在下一次打开时清掉。
+///
+/// 正在被别的程序占用的删不掉（Windows 会拒绝），下一次再试 —— 不值得为此报错。
+const OPEN_COPY_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// 交给原生那一跳的东西：一条**真实的、未封装的**文件路径 + 共享存储里该用的显示名。
 ///
 /// `cleanup` = 解封装时建的那个临时目录（析构时删）；原样转发的收件文件没有它。
+#[cfg(any(mobile, test))]
 pub struct PreparedExport {
     pub path: PathBuf,
     pub name: String,
     cleanup: Option<PathBuf>,
 }
 
+#[cfg(any(mobile, test))]
 impl Drop for PreparedExport {
     fn drop(&mut self) {
         if let Some(dir) = self.cleanup.take() {
@@ -38,6 +47,7 @@ impl Drop for PreparedExport {
 /// `requested` = 界面上的显示名（收件项的文件名 / 会话里那张图的名字）；缺省时退回路径自己的
 /// 文件名。`temp_root` 是解封装时的落点（生产上是 `<数据目录>/export`）：必须在原生那一跳
 /// 认的那棵子树里（`dataDir` 下的 `OrbDrop`），否则 `AppFiles` 会拒绝。
+#[cfg(any(mobile, test))]
 pub fn prepare_export(
     source: &Path,
     requested: Option<&str>,
@@ -66,6 +76,88 @@ pub fn prepare_export(
         name: export_name(source, requested, None),
         cleanup: None,
     })
+}
+
+/// 「用系统程序打开」之前的那一份**真实文件**：会话图片先解封装、按真实扩展名落到
+/// `temp_root` 下，返回那份路径；普通文件/目录原样返回，不复制。
+///
+/// 为什么不能把 `chat-vault/blobs/<id>.bin` 直接交出去：系统按扩展名找程序，`.bin` 没有
+/// 对应的查看器；即便找到了，字节也是封装格式。窗口标题里还会写着一个 `<id>.bin`。
+///
+/// 同一条消息反复打开复用同一个文件名（`<消息 id>-<显示名>`）：外层程序还拿着上一份时
+/// 不必换槽；改名失败（被占用）就退回已有的那一份 —— 同一条消息的内容不会变。缓存副本
+/// 超过 [`OPEN_COPY_MAX_AGE`] 后，在下一次打开时清掉。
+pub fn prepare_open(
+    source: &Path,
+    requested: Option<&str>,
+    temp_root: &Path,
+) -> Result<PathBuf, String> {
+    // 目录（通知上的「打开目录」）与不存在的路径原样交出去：前者交给文件管理器，后者让
+    // 系统那一跳报"文件不存在"，与没有这层封装时一致。
+    if !source.is_file() || !is_enveloped_file(source)? {
+        return Ok(source.to_path_buf());
+    }
+    let raw = std::fs::read(source).map_err(|e| format!("读不到这份文件：{e}"))?;
+    let (ext, bytes) =
+        crate::envelope::decode_if(&raw)?.ok_or_else(|| "这不是一份可打开的文件".to_string())?;
+    // 账本（`chat.dat` / `groups.dat`）也是封装文件，但扩展名为空：那不是能交给外部程序的
+    // 东西，别把聊天记录解密出来摆进缓存目录。
+    if crate::paste::image_ext_of(&format!("x.{ext}")).is_none() {
+        return Err("这不是一份可打开的图片内容".to_string());
+    }
+
+    let name = export_name(source, requested, Some(&ext));
+    std::fs::create_dir_all(temp_root).map_err(|e| format!("建临时目录失败：{e}"))?;
+    sweep_open_copies(temp_root);
+    let stem = source
+        .file_stem()
+        .map(|s| crate::transfer::resume::sanitize_file_name(&s.to_string_lossy()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "open".to_string());
+    let path = if name.starts_with(&stem) {
+        temp_root.join(&name)
+    } else {
+        temp_root.join(format!("{stem}-{name}"))
+    };
+
+    // 先落 `.part` 再改名：另一个程序看到的永远是完整的一份。
+    let part = temp_root.join(format!(".{stem}-{}.part", uuid::Uuid::new_v4().simple()));
+    if let Err(e) = std::fs::write(&part, &bytes) {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("写临时文件失败：{e}"));
+    }
+    if let Err(e) = std::fs::rename(&part, &path) {
+        let _ = std::fs::remove_file(&part);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!("写临时文件失败：{e}"));
+    }
+    Ok(path)
+}
+
+/// 清掉过期的打开副本（正被别的程序占用的删不掉，下次再说）。
+fn sweep_open_copies(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let expired = meta
+            .modified()
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > OPEN_COPY_MAX_AGE);
+        if expired {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// 只看头 4 个字节（`envelope::MAGIC`）：整份读进来再判会把一个 1 GB 的视频白读一遍。
@@ -214,6 +306,68 @@ mod tests {
         let prepared = prepare_export(&raw, Some("tiny.bin"), &root).unwrap();
         assert_eq!(prepared.path, raw);
         assert!(prepared.cleanup.is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 「用系统程序打开」会话图片：必须先解封装、按文件头里的真实扩展名落一份 —— 把
+    /// `<id>.bin` 直接交给系统就是用户反馈的那个"`.bin` 打不开"。
+    #[test]
+    fn opening_a_wrapped_chat_image_gets_the_real_extension() {
+        let root = temp_root("open");
+        fs::create_dir_all(&root).unwrap();
+        let blob = write_blob(&root, "m1", "png", b"PNG-BYTES");
+
+        let opened = prepare_open(&blob, Some("图片-1.png"), &root).unwrap();
+        assert_ne!(opened, blob, "不能把封装文件原样交给系统");
+        assert_eq!(opened.extension().unwrap(), "png");
+        assert_eq!(fs::read(&opened).unwrap(), b"PNG-BYTES");
+        assert!(opened.starts_with(&root));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 同一条消息再打开一次：复用同一份缓存副本，不在缓存里堆一串新文件。
+    #[test]
+    fn reopening_a_blob_reuses_the_same_copy() {
+        let root = temp_root("reopen");
+        fs::create_dir_all(&root).unwrap();
+        let blob = write_blob(&root, "m1", "jpg", b"JPEG-BYTES");
+
+        let first = prepare_open(&blob, Some("图片-1.png"), &root).unwrap();
+        let second = prepare_open(&blob, Some("图片-1.png"), &root).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(
+            first.extension().unwrap(),
+            "jpg",
+            "文件头里的扩展名才是真相"
+        );
+        assert_eq!(fs::read(&second).unwrap(), b"JPEG-BYTES");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 封装账本（`chat.dat` / `groups.dat`，扩展名为空）不能被当成图片解密后交给外部程序。
+    #[test]
+    fn an_enveloped_ledger_is_not_opened_as_an_image() {
+        let root = temp_root("ledger");
+        fs::create_dir_all(&root).unwrap();
+        let ledger = root.join("chat.dat");
+        fs::write(&ledger, crate::envelope::encode("", b"CHAT-DATA")).unwrap();
+
+        let err = prepare_open(&ledger, Some("chat.dat"), &root).unwrap_err();
+        assert!(err.contains("图片"), "{err}");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "不能多出一份明文");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 普通文件（收件里的原样字节）与目录原样交出去：不复制、不改名。
+    #[test]
+    fn opening_a_plain_file_or_directory_returns_it_untouched() {
+        let root = temp_root("plain_open");
+        fs::create_dir_all(&root).unwrap();
+        let raw = root.join("a.jpg");
+        fs::write(&raw, b"RAW-JPEG").unwrap();
+
+        assert_eq!(prepare_open(&raw, Some("a.jpg"), &root).unwrap(), raw);
+        assert_eq!(prepare_open(&root, None, &root).unwrap(), root);
         fs::remove_dir_all(&root).unwrap();
     }
 }
