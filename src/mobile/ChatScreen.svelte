@@ -20,6 +20,7 @@
   } from "$lib/composer";
   import ImagePreview from "$lib/components/ImagePreview.svelte";
   import ImageViewer from "$lib/components/ImageViewer.svelte";
+  import { centerInScroller } from "$lib/scroll";
   import TransferRing from "$lib/components/TransferRing.svelte";
   import MessageActionsPopover from "./components/MessageActionsPopover.svelte";
   import { t } from "$lib/i18n.svelte";
@@ -390,7 +391,8 @@
       store.toast(t("原消息不在当前记录里"), "x");
       return;
     }
-    target.scrollIntoView({ block: "center", behavior: "smooth" });
+    // 只滚会话记录这一层：`scrollIntoView()` 会连外层一起滚（见 `$lib/scroll.ts`）。
+    if (logEl) centerInScroller(logEl, target);
     jumpId = id;
     clearTimeout(jumpTimer);
     jumpTimer = setTimeout(() => {
@@ -806,14 +808,16 @@
             >{quoteName.text}</span>
             <button
               class="cq-box"
+              class:cq-image={quoteImg}
               type="button"
               aria-label={t("点击查看原消息")}
               onclick={() => jumpToMessage(quote.id, quote.text)}
             >
               {#if quoteImg}
-                <!-- 引用的是图片消息：框里直接摊开那张图（读不出来/被裁剪时退回文字快照）。
+                <!-- 引用的是图片消息：框里直接摊开那张图，尺寸与消息里那张图同一档
+                     （`ImagePreview` 默认最大 168px；读不出来/被裁剪时退回文字快照）。
                      点图仍是「跳到原消息」—— 整块本来就是一个按钮，不另起嵌套按钮。 -->
-                <ImagePreview path={quoteImg} label={quote.text} compact>
+                <ImagePreview path={quoteImg} label={quote.text}>
                   <span class="cq-text">{quote.text}</span>
                 </ImagePreview>
               {:else}
@@ -979,9 +983,9 @@
         style={draftName.faded ? `--cq-fade:${draftName.fadeAt}%` : undefined}
         title={draftAuthor}
       >{draftName.text}</span>
-      <div class="cqd-box">
+      <div class="cqd-box" class:cq-image={draftImg}>
         {#if draftImg}
-          <ImagePreview path={draftImg} label={draftQuote.text} compact>
+          <ImagePreview path={draftImg} label={draftQuote.text}>
             <span class="cqd-text">{draftQuote.text}</span>
           </ImagePreview>
         {:else}

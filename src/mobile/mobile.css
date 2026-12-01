@@ -380,8 +380,6 @@ a { color: inherit; text-decoration: none; }
 }
 .chat-quote .cq-box {
   flex: 1 1 auto; min-width: 0; display: block;
-  /* 引用的是图片消息时，框里那张方形小图的边长（见 `ImagePreview` 的 `compact`）。 */
-  --ip-quote-size: calc(36 * var(--u));
   /* CJK 字形的视觉重心比行盒几何中心略高：上 6 / 下 4 做 1u 光学下沉。 */
   padding: calc(6 * var(--u)) calc(10 * var(--u)) calc(4 * var(--u));
   border: 0; border-left: calc(3 * var(--u)) solid rgba(127, 127, 127, 0.55);
@@ -390,6 +388,12 @@ a { color: inherit; text-decoration: none; }
   color: var(--muted); font: inherit; text-align: left;
 }
 .chat-quote .cq-box:active { background: rgba(127, 127, 127, 0.2); }
+/* 引用的是图片：图自己撑开宽度（与消息里那张图同为 `ImagePreview` 的 168px 上限）。
+   如果照旧 `flex: 1`，168px 的图右边会拖出一大块空灰底。 */
+.chat-quote .cq-box.cq-image,
+.chat-quote-draft .cqd-box.cq-image {
+  flex: 0 1 auto;
+}
 .chat-quote .cq-text {
   min-width: 0; font-size: calc(12 * var(--u)); line-height: 1.45; white-space: pre-wrap;
   overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
@@ -506,8 +510,6 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 }
 .chat-quote-draft .cqd-box {
   flex: 1 1 auto; min-width: 0;
-  /* 与消息里那条引用框同一档小图；见 `ImagePreview` 的 `compact`。 */
-  --ip-quote-size: calc(36 * var(--u));
   padding: calc(6 * var(--u)) calc(6 * var(--u)) calc(4 * var(--u)) calc(10 * var(--u));
   border-left: calc(3 * var(--u)) solid rgba(127, 127, 127, 0.55);
   border-radius: calc(12 * var(--u));
