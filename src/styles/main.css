@@ -1948,6 +1948,8 @@ input { font: inherit; }
 }
 .chat-quote .cq-box {
   flex: 1 1 auto; min-width: 0; display: block;
+  /* 引用的是图片消息时，框里那张方形小图的边长（见 `ImagePreview` 的 `compact`）。 */
+  --ip-quote-size: 36px;
   /* CJK 字形的视觉重心比行盒几何中心略高：上 5 / 下 3 做 1px 光学下沉。 */
   padding: 5px 9px 3px;
   border: 0; border-left: 3px solid rgba(127, 127, 127, 0.55); border-radius: 10px;
@@ -2041,6 +2043,8 @@ input { font: inherit; }
 }
 .chat-quote-draft .cqd-box {
   flex: 1 1 auto; min-width: 0; padding: 5px 6px 3px 9px;
+  /* 与消息里那条引用框同一档小图；见 `ImagePreview` 的 `compact`。 */
+  --ip-quote-size: 36px;
   border-left: 3px solid rgba(127, 127, 127, 0.55); border-radius: 10px;
   background: rgba(127, 127, 127, 0.12);
 }

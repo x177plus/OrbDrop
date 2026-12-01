@@ -1,6 +1,6 @@
 import { listen } from '@tauri-apps/api/event';
 import { formatFileSize } from '$lib/types';
-import { hasContent, revokeSegs, type ComposerSeg } from '$lib/composer';
+import { hasContent, isImageName, revokeSegs, type ComposerSeg } from '$lib/composer';
 import type { ChatDelivery, ChatFileMsg, ChatGroup, ChatGroupMsg, ChatQuote, ChatSnapshot, ChatMessage, ChatPeerConvo, ConvoMode, LocalPick, PendingGroup, PushBatch, PushInvite, PushTargetState } from '$lib/types';
 import * as api from '$lib/api';
 import { t } from '$lib/i18n.svelte';
@@ -1070,6 +1070,23 @@ export function quoteAuthorOf(quote: ChatQuote, item: ChatItem): string {
     item.fromName.trim() ||
     t('对方')
   );
+}
+
+/**
+ * 引用框里该显示的那张图的路径；`''` = 退回文字快照。
+ *
+ * 被引用的那条**还在本机这条会话里**且是一条图片消息（消息内容那一档，或推送文件里认得出
+ * 扩展名的那一档）才给路径。引用本身只带消息 id 与文字快照，**不带路径**：引用会随消息发到
+ * 对端，路径是这台机器上的位置，对端拿到没用；对端按同一个 id 查自己那份。
+ *
+ * 查不到（消息被裁剪 / 清空记录 / 图片文件被删）就返回空串 —— 调用方画 `quote.text`
+ * （`[图片] 名字` / `名字（大小）`），与以前一样。
+ */
+export function quoteImagePath(quote: ChatQuote, items: readonly ChatItem[]): string {
+  const src = items.find((i) => i.id === quote.id);
+  if (!src?.path) return '';
+  if (src.kind === 'file') return src.isDir || !isImageName(src.name) ? '' : src.path;
+  return src.image ? src.path : '';
 }
 
 /** 这条会话支不支持引用（LocalSend 没有这套线上协议：菜单里不摆这一项）。 */

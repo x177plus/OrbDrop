@@ -914,6 +914,7 @@
                 </div>
               {/if}
               {#if quote}
+                {@const quoteImg = chat.quoteImagePath(quote, items)}
                 <!-- 引用与消息是两个独立气泡；设备名在引用框左侧外面，不占引用框高度。 -->
                 <div class="chat-quote">
                   <span
@@ -929,7 +930,15 @@
                     aria-label={t('点击查看原消息')}
                     onclick={() => jumpToMessage(quote.id, quote.text)}
                   >
-                    <span class="cq-text">{quote.text}</span>
+                    {#if quoteImg}
+                      <!-- 引用的是图片消息：框里直接摊开那张图（读不出来/被裁剪时退回文字快照）。
+                           点图仍是「跳到原消息」—— 整块本来就是一个按钮，不另起嵌套按钮。 -->
+                      <ImagePreview path={quoteImg} label={quote.text} compact>
+                        <span class="cq-text">{quote.text}</span>
+                      </ImagePreview>
+                    {:else}
+                      <span class="cq-text">{quote.text}</span>
+                    {/if}
                   </button>
                 </div>
               {/if}
@@ -1112,6 +1121,7 @@
         {#if draftQuote}
           {@const draftAuthor = chat.quoteDraftAuthorOf(draftQuote)}
           {@const draftName = chat.shortQuoteName(draftAuthor)}
+          {@const draftImg = chat.quoteImagePath(draftQuote, items)}
           <!-- 输入行上方的引用预览：设备名在灰度框左侧外面，与消息里的两个气泡同一套排法。 -->
           <div class="chat-quote-draft" role="note">
             <span
@@ -1121,7 +1131,13 @@
               title={draftAuthor}
             >{draftName.text}</span>
             <div class="cqd-box">
-              <span class="cqd-text">{draftQuote.text}</span>
+              {#if draftImg}
+                <ImagePreview path={draftImg} label={draftQuote.text} compact>
+                  <span class="cqd-text">{draftQuote.text}</span>
+                </ImagePreview>
+              {:else}
+                <span class="cqd-text">{draftQuote.text}</span>
+              {/if}
             </div>
             <button
               class="cqd-x"

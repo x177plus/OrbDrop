@@ -19,6 +19,7 @@
     onopen,
     onlayout,
     flush = false,
+    compact = false,
     children,
   }: {
     /** 本机上那份图片的绝对路径。 */
@@ -35,6 +36,11 @@
      * 的 `.chat-bubble-media` / `.bubble.media`）。
      */
     flush?: boolean;
+    /**
+     * 引用框里的方形小缩略图：尺寸由宿主的 `--ip-quote-size` 给（桌面 36px、手机按 `--u`
+     * 缩放），内容按 `cover` 裁齐，不再用 168px 那一档。没给变量时退回 36px。
+     */
+    compact?: boolean;
     /** 读不出来时画它（调用方给的是那条气泡原来的"文件图标 + 名字"样式）。 */
     children?: Snippet;
   } = $props();
@@ -79,6 +85,7 @@
     <button
       class="ip-thumb"
       class:flush
+      class:compact
       type="button"
       title={t('点一下看大图')}
       aria-label={t('看大图：{label}', { label: label || t('图片') })}
@@ -87,7 +94,7 @@
       <img src={url} alt={label || t('图片')} draggable="false" onload={onlayout} />
     </button>
   {:else}
-    <span class="ip-thumb static" class:flush>
+    <span class="ip-thumb static" class:flush class:compact>
       <img src={url} alt={label || t('图片')} draggable="false" onload={onlayout} />
     </span>
   {/if}
@@ -125,5 +132,19 @@
     max-width: 168px;
     max-height: 168px;
     object-fit: contain;
+  }
+  /* 引用框那一档：方形小图，尺寸由宿主继承下来的 `--ip-quote-size` 决定（手机按 `--u` 缩放）。 */
+  .ip-thumb.compact {
+    width: var(--ip-quote-size, 36px);
+    height: var(--ip-quote-size, 36px);
+    max-width: none;
+    border-radius: 6px;
+  }
+  .ip-thumb.compact img {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    object-fit: cover;
   }
 </style>
