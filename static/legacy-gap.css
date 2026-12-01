@@ -87,12 +87,12 @@ html.lgap .mode input { margin: calc(3 * var(--u)) 0 0; }
  *   · 第 233 行 `.empty` 下的 `.empty p` 自带 `margin: 0`（重置，兜底表的间距照常生效）
  *   · 第 341 行 `.chatlog` 下的 `.chatlog > .empty` 自带 `margin: auto`（设计值，下面会原样再声明一遍保住它）
  *   · 第 365 行 `.chat-quote` 下的 `.chat-quote-draft` 自带 `margin: calc(8 * var(--u)) calc(12 * var(--u)) 0`（设计值，下面会原样再声明一遍保住它）
- *   · 第 461 行 `.rc-list`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 604 行 `.msgpop-btn` 下的 `.msgpop-btn + .msgpop-btn` 自带 `margin-left: calc(4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 672 行 `.perm-acts`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 701 行 `.t-meta`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 767 行 `.srow-top`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 825 行 `.radio` 下的 `.radio input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 907 行 `.mode` 下的 `.mode input` 自带 `margin: calc(3 * var(--u)) 0 0`（设计值，下面会原样再声明一遍保住它）
- *   · 第 920 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 466 行 `.rc-list`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 609 行 `.msgpop-btn` 下的 `.msgpop-btn + .msgpop-btn` 自带 `margin-left: calc(4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 677 行 `.perm-acts`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 706 行 `.t-meta`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 772 行 `.srow-top`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 830 行 `.radio` 下的 `.radio input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 912 行 `.mode` 下的 `.mode input` 自带 `margin: calc(3 * var(--u)) 0 0`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 925 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
  */

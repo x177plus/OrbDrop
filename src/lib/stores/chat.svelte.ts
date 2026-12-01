@@ -1088,6 +1088,32 @@ export function quoteDraftAuthorOf(quote: ChatQuote): string {
   return quote.fromMe ? t('你') : quote.fromName.trim() || t('对方');
 }
 
+/** 引用框左侧那个设备名的短版：拉丁最多 6 位，含中日韩字符最多 3 位。 */
+export interface ShortQuoteName {
+  /** 真正渲染的字符（已按上限截断）。 */
+  text: string;
+  /** 是否发生了截断：是则用 CSS 渐隐尾部，不再加省略号。 */
+  faded: boolean;
+  /** 渐隐起点（占标签宽度的百分比）：拉丁从第 4 位开始，中文从第 3 位开始。 */
+  fadeAt: number;
+}
+
+/**
+ * 引用框左侧的设备名只留很短一截：拉丁 6 位、中文 3 位；超出部分从第 4 位（中文第 3 位）
+ * 开始渐隐。名字本身仍完整放在 `title` 里，悬停能看全。
+ */
+export function shortQuoteName(value: string): ShortQuoteName {
+  const name = value.trim();
+  const chars = Array.from(name);
+  const cjk = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/.test(name);
+  const max = cjk ? 3 : 6;
+  return {
+    text: chars.length > max ? chars.slice(0, max).join('') : name,
+    faded: chars.length > max,
+    fadeAt: cjk ? 67 : 50,
+  };
+}
+
 /** 输入框上方那条引用预览（`null` = 没有引用）。 */
 export function quoteDraftOf(key: string): ChatQuote | null {
   return draftQuotes[key] ?? null;

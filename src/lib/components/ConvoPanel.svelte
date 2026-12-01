@@ -895,6 +895,7 @@
             {@const who = speakerOf(i)}
             {@const quote = item.quote}
             {@const quoteAuthor = quote ? chat.quoteAuthorOf(quote, item) : ''}
+            {@const quoteName = chat.shortQuoteName(quoteAuthor)}
             <div
               class="chat-msg"
               class:me={item.fromMe}
@@ -915,7 +916,12 @@
               {#if quote}
                 <!-- 引用与消息是两个独立气泡；设备名在引用框左侧外面，不占引用框高度。 -->
                 <div class="chat-quote">
-                  <span class="cq-who" title={quoteAuthor}>{quoteAuthor}</span>
+                  <span
+                    class="cq-who"
+                    class:fading={quoteName.faded}
+                    style={quoteName.faded ? `--cq-fade:${quoteName.fadeAt}%` : undefined}
+                    title={quoteAuthor}
+                  >{quoteName.text}</span>
                   <button
                     class="cq-box"
                     type="button"
@@ -1105,9 +1111,15 @@
         </button>
         {#if draftQuote}
           {@const draftAuthor = chat.quoteDraftAuthorOf(draftQuote)}
+          {@const draftName = chat.shortQuoteName(draftAuthor)}
           <!-- 输入行上方的引用预览：设备名在灰度框左侧外面，与消息里的两个气泡同一套排法。 -->
           <div class="chat-quote-draft" role="note">
-            <span class="cqd-who" title={draftAuthor}>{draftAuthor}</span>
+            <span
+              class="cqd-who"
+              class:fading={draftName.faded}
+              style={draftName.faded ? `--cq-fade:${draftName.fadeAt}%` : undefined}
+              title={draftAuthor}
+            >{draftName.text}</span>
             <div class="cqd-box">
               <span class="cqd-text">{draftQuote.text}</span>
             </div>
