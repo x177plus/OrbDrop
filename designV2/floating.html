@@ -1,0 +1,738 @@
+<!doctype html>
+<!--
+  OrbDrop · Floating Forms v2
+  Desktop-only floating orb + rectangular floating card, aligned with the unified AppShell.
+  Footprints stay at 62 / 176×134 / 47 so window geometry, docking and saved positions do not change.
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="light" />
+<title>OrbDrop · 悬浮球与悬浮窗 · Design V2</title>
+<style>
+/* ─────────────────────────────  studio tokens  ───────────────────────────── */
+:root {
+  --studio-bg: #e8edf4;
+  --studio-ink: #101722;
+  --studio-muted: #647184;
+  --surface: #ffffff;
+  --surface-2: #f4f7fa;
+  --surface-3: #edf2f7;
+  --app-bg: #f7f9fc;
+  --ink: #111922;
+  --muted: #667384;
+  --dim: #98a4b3;
+  --line: #e3e9f0;
+  --line-soft: #edf1f6;
+  --accent: #1f6feb;
+  --accent-deep: #0d4fa8;
+  --accent-soft: #e9f1ff;
+  --ok: #0b8f5a;
+  --ok-deep: #076743;
+  --ok-soft: #e5f8ef;
+  --warn: #b66a00;
+  --warn-deep: #824a00;
+  --warn-soft: #fff4e2;
+  --danger: #d14343;
+  --danger-soft: #ffeded;
+  --violet: #7a5af8;
+  --violet-soft: #f0edff;
+  --notif: #b75b08;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  --shadow-float: 0 18px 42px -16px rgba(16, 28, 46, .32), 0 4px 12px -5px rgba(16, 28, 46, .16);
+  --shadow-card: 0 16px 34px -14px rgba(16, 28, 46, .28), 0 3px 8px -3px rgba(16, 28, 46, .1);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { min-height: 100%; }
+body {
+  margin: 0;
+  color: var(--studio-ink);
+  background:
+    radial-gradient(900px 540px at 8% -10%, rgba(31, 111, 235, .12), transparent 62%),
+    radial-gradient(760px 520px at 92% 4%, rgba(11, 143, 90, .08), transparent 58%),
+    linear-gradient(180deg, #f2f5f9 0%, var(--studio-bg) 48%, #e9eef5 100%);
+  font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(rgba(16, 23, 34, .028) 1px, transparent 1px), linear-gradient(90deg, rgba(16, 23, 34, .028) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: linear-gradient(to bottom, rgba(0,0,0,.55), transparent 72%);
+}
+button, a { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; }
+a { text-decoration: none; }
+svg { display: block; }
+.ic { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 8px; }
+
+/* ─────────────────────────────  page chrome  ───────────────────────────── */
+.studio { position: relative; max-width: 1280px; margin: 0 auto; padding: 34px 34px 54px; }
+.masthead { display: flex; align-items: flex-start; justify-content: space-between; gap: 30px; padding: 4px 4px 24px; }
+.brand-cluster { display: flex; align-items: flex-start; gap: 16px; min-width: 0; }
+.brand-mark { width: 54px; height: 54px; border-radius: 17px; flex: none; display: grid; place-items: center; background: linear-gradient(145deg, #2e82f6, #1660d5 48%, #0b3f96); color: #fff; box-shadow: 0 14px 28px -12px rgba(31,111,235,.7), inset 0 1px 0 rgba(255,255,255,.32); }
+.brand-mark svg { width: 30px; height: 30px; }
+.eyebrow { display: flex; align-items: center; gap: 8px; margin: 1px 0 5px; color: var(--studio-muted); font-size: 11px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }
+.eyebrow .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+h1 { margin: 0; font-family: var(--font-display); font-size: clamp(28px, 3.1vw, 40px); line-height: 1.06; letter-spacing: -.035em; font-weight: 700; }
+.lede { max-width: 740px; margin: 10px 0 0; color: var(--studio-muted); font-size: 13.5px; line-height: 1.7; }
+.lede strong { color: var(--studio-ink); font-weight: 650; }
+.mast-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 12px; flex: none; padding-top: 4px; }
+.back-link { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border-radius: 9px; color: var(--studio-muted); background: rgba(255,255,255,.62); border: 1px solid rgba(16,23,34,.08); font-size: 11.5px; font-weight: 600; }
+.back-link:hover { background: #fff; color: var(--studio-ink); }
+.back-link .ic { width: 14px; height: 14px; }
+.studio-meta { display: flex; align-items: center; gap: 7px; color: var(--studio-muted); font-size: 10.5px; }
+.studio-meta .pill { padding: 3px 8px; border-radius: 999px; background: rgba(255,255,255,.62); border: 1px solid rgba(16,23,34,.07); }
+.studio-meta .pill b { color: var(--studio-ink); font-weight: 650; }
+
+.anchor-nav { position: sticky; top: 12px; z-index: 40; display: flex; align-items: center; gap: 5px; padding: 6px; margin: 0 0 22px; overflow-x: auto; background: rgba(255,255,255,.7); border: 1px solid rgba(16,23,34,.08); border-radius: 15px; box-shadow: 0 4px 16px -12px rgba(16,28,46,.2); backdrop-filter: blur(16px); scrollbar-width: none; }
+.anchor-nav::-webkit-scrollbar { display: none; }
+.anchor-nav a { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 9px; color: var(--studio-muted); font-size: 11.5px; font-weight: 600; }
+.anchor-nav a:hover, .anchor-nav a.active { background: var(--studio-ink); color: #fff; }
+.anchor-nav .spacer { flex: 1; }
+.anchor-nav .note { flex: none; padding: 0 9px; color: var(--studio-muted); font-size: 10px; white-space: nowrap; }
+
+.section { margin-top: 38px; }
+.section-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 480px); align-items: end; gap: 24px; padding: 0 4px 14px; }
+.kicker { display: flex; align-items: center; gap: 7px; color: var(--studio-muted); font-size: 10px; font-weight: 750; letter-spacing: .16em; text-transform: uppercase; }
+.kicker .tag { width: 7px; height: 7px; border-radius: 2px; background: var(--accent); }
+.section-head h2 { margin: 6px 0 0; font-family: var(--font-display); font-size: 25px; line-height: 1.1; letter-spacing: -.03em; }
+.section-head p { margin: 0; color: var(--studio-muted); font-size: 12.5px; line-height: 1.65; }
+
+/* ─────────────────────────────  desktop scene  ───────────────────────────── */
+.desktop-scene {
+  position: relative;
+  height: 560px;
+  border-radius: 26px;
+  overflow: hidden;
+  border: 1px solid rgba(255,255,255,.9);
+  background:
+    radial-gradient(620px 430px at 16% 14%, rgba(31,111,235,.16), transparent 64%),
+    radial-gradient(520px 420px at 84% 78%, rgba(11,143,90,.1), transparent 62%),
+    linear-gradient(140deg, #eaf2fb 0%, #dfe8f4 48%, #e8f0f8 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 28px 60px -40px rgba(16,28,46,.5);
+}
+.desktop-scene::before {
+  content: "";
+  position: absolute; inset: 0;
+  background-image: radial-gradient(rgba(16,23,34,.13) .7px, transparent .7px);
+  background-size: 18px 18px;
+  opacity: .28;
+  pointer-events: none;
+}
+.fake-window { position: absolute; border-radius: 16px; background: rgba(255,255,255,.42); border: 1px solid rgba(255,255,255,.72); box-shadow: 0 16px 34px -26px rgba(16,28,46,.25); overflow: hidden; }
+.fake-window::before { content: ""; display: block; height: 28px; background: rgba(255,255,255,.36); border-bottom: 1px solid rgba(255,255,255,.58); }
+.fake-window .traffic { position: absolute; top: 9px; left: 11px; display: flex; gap: 5px; }
+.fake-window .traffic i { width: 7px; height: 7px; border-radius: 50%; background: rgba(16,28,46,.14); }
+.fake-window .fake-body { padding: 14px 16px; display: grid; gap: 8px; }
+.fake-window .line { height: 7px; border-radius: 4px; background: rgba(16,28,46,.07); }
+.fake-window .line.short { width: 44%; }
+.fake-window .line.med { width: 70%; }
+.fw-code { left: 6%; top: 12%; width: 36%; height: 250px; opacity: .72; }
+.fw-misc { right: 8%; top: 12%; width: 24%; height: 160px; opacity: .58; }
+
+.scene-object { position: absolute; z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 9px; }
+.scene-rect { left: 16%; top: 34%; }
+.scene-orb { left: 63%; top: 52%; }
+.scene-label { display: grid; gap: 1px; padding: 5px 8px; border-radius: 7px; background: rgba(255,255,255,.74); border: 1px solid rgba(16,23,34,.08); color: var(--studio-muted); font-size: 9.5px; line-height: 1.35; text-align: center; box-shadow: 0 2px 8px rgba(16,28,46,.04); backdrop-filter: blur(8px); }
+.scene-label b { color: var(--studio-ink); font-size: 10px; font-weight: 650; }
+.scene-note { position: absolute; z-index: 4; left: 6%; bottom: 24px; display: flex; align-items: center; gap: 7px; padding: 6px 9px; border-radius: 8px; background: rgba(255,255,255,.7); border: 1px solid rgba(16,23,34,.08); color: var(--studio-muted); font-size: 10px; backdrop-filter: blur(8px); }
+.scene-note b { color: var(--studio-ink); font-weight: 600; }
+.scene-note .ic { width: 14px; height: 14px; color: var(--accent); }
+.scene-edge { position: absolute; z-index: 2; top: 0; right: 0; bottom: 0; width: 1px; background: repeating-linear-gradient(to bottom, rgba(16,23,34,.18) 0 5px, transparent 5px 10px); }
+.scene-edge-label { position: absolute; z-index: 4; right: 12px; bottom: 24px; color: var(--studio-muted); font-size: 9.5px; writing-mode: vertical-rl; letter-spacing: .08em; }
+.scene-dock { position: absolute; z-index: 5; top: 43%; right: 0; display: flex; align-items: center; gap: 8px; }
+.scene-dock .scene-label { margin-right: 8px; }
+.scene-dock-rail { margin-right: -1px; }
+
+/* ─────────────────────────────  anatomy rows  ───────────────────────────── */
+.split { display: grid; grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr); gap: 16px; align-items: stretch; }
+.panel { padding: 18px; border-radius: 22px; background: rgba(255,255,255,.74); border: 1px solid rgba(16,23,34,.08); box-shadow: 0 1px 2px rgba(16,28,46,.03); backdrop-filter: blur(12px); }
+.anatomy-stage { position: relative; height: 300px; border-radius: 18px; overflow: hidden; background: radial-gradient(300px 220px at 50% 48%, rgba(31,111,235,.12), transparent 68%), linear-gradient(145deg, #f8fbff, #eef4fb); border: 1px solid var(--line); display: grid; place-items: center; }
+.anatomy-stage::before { content: ""; position: absolute; inset: 0; background-image: radial-gradient(rgba(16,23,34,.12) .6px, transparent .6px); background-size: 16px 16px; opacity: .3; }
+.anatomy-orb { position: relative; z-index: 2; transform: scale(2.25); }
+.anatomy-card { position: relative; z-index: 2; transform: scale(1.52); transform-origin: center; }
+.measure { position: absolute; z-index: 4; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: 5px; background: rgba(255,255,255,.9); border: 1px solid var(--line); color: var(--studio-muted); font-family: var(--font-mono); font-size: 8.5px; box-shadow: 0 2px 6px rgba(16,28,46,.04); }
+.measure::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+.m-orb-top { top: 18px; left: 50%; transform: translateX(-50%); }
+.m-orb-left { left: 20px; top: 50%; transform: translateY(-50%); }
+.m-orb-right { right: 20px; top: 50%; transform: translateY(-50%); }
+.m-card-top { top: 14px; left: 50%; transform: translateX(-50%); }
+.m-card-right { right: 16px; top: 50%; transform: translateY(-50%); }
+.m-card-bottom { bottom: 14px; left: 50%; transform: translateX(-50%); }
+.anatomy-copy { padding: 2px 2px 0; display: flex; flex-direction: column; gap: 9px; }
+.anatomy-copy h3 { margin: 0; font-family: var(--font-display); font-size: 16px; letter-spacing: -.02em; }
+.anatomy-copy > p { margin: 0; color: var(--studio-muted); font-size: 11.5px; line-height: 1.6; }
+.spec-list { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 4px 0 0; }
+.spec-item { padding: 8px 9px; border-radius: 10px; background: rgba(255,255,255,.56); border: 1px solid rgba(16,23,34,.065); }
+.spec-item dt { color: var(--studio-muted); font-size: 8.5px; font-weight: 750; letter-spacing: .09em; text-transform: uppercase; }
+.spec-item dd { margin: 2px 0 0; color: var(--studio-ink); font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; }
+.change-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: auto; padding-top: 4px; }
+.change-chip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-deep); font-size: 9.5px; font-weight: 600; }
+.change-chip.neutral { background: rgba(16,23,34,.055); color: var(--studio-muted); }
+.change-chip .ic { width: 11px; height: 11px; }
+
+.state-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
+.state-card { min-width: 0; padding: 10px; border-radius: 16px; background: rgba(255,255,255,.7); border: 1px solid rgba(16,23,34,.075); box-shadow: 0 1px 2px rgba(16,28,46,.03); }
+.state-visual { position: relative; height: 200px; border-radius: 12px; overflow: hidden; display: grid; place-items: center; background: radial-gradient(240px 160px at 50% 44%, rgba(31,111,235,.1), transparent 68%), linear-gradient(145deg, #f8fbff, #eef4fb); border: 1px solid var(--line-soft); }
+.state-visual.orb-visual { height: 144px; }
+.state-visual::before { content: ""; position: absolute; inset: 0; background-image: radial-gradient(rgba(16,23,34,.12) .6px, transparent .6px); background-size: 15px 15px; opacity: .25; }
+.state-card h3 { margin: 9px 2px 0; font-family: var(--font-display); font-size: 12.5px; font-weight: 700; letter-spacing: -.01em; }
+.state-card p { margin: 2px 2px 0; color: var(--studio-muted); font-size: 10.5px; line-height: 1.45; }
+.state-tag { display: inline-flex; align-items: center; gap: 3px; margin-left: 5px; padding: 1px 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-deep); font-family: var(--font-mono); font-size: 7.5px; font-weight: 700; letter-spacing: .03em; vertical-align: 1px; }
+.state-tag.keep { background: rgba(16,23,34,.055); color: var(--studio-muted); }
+
+/* ─────────────────────────────  orb  ───────────────────────────── */
+.orb {
+  position: relative;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background:
+    radial-gradient(circle at 30% 18%, rgba(132,190,255,.9) 0 4%, transparent 30%),
+    linear-gradient(145deg, #4b9bff 0%, #1f75ef 36%, #0d56cb 68%, #083b8f 100%);
+  box-shadow:
+    inset 0 1px 1px rgba(255,255,255,.52),
+    inset 0 -11px 18px rgba(3,19,55,.3),
+    0 14px 26px -10px rgba(9,62,150,.72),
+    0 2px 6px -1px rgba(9,40,100,.36),
+    0 0 0 1px rgba(255,255,255,.17);
+  transition: transform .18s cubic-bezier(.2,.8,.2,1), box-shadow .18s ease;
+  flex: none;
+}
+.orb::before { content: ""; position: absolute; inset: -8px; border-radius: 50%; border: 1px solid rgba(31,111,235,.26); animation: orb-breathe 4.2s ease-in-out infinite; pointer-events: none; }
+.orb::after { content: ""; position: absolute; inset: 1px; border-radius: 50%; background: linear-gradient(145deg, rgba(255,255,255,.3), transparent 34%); pointer-events: none; }
+.orb .mark { width: 30px; height: 30px; position: relative; z-index: 1; }
+.orb .orb-badges { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.orb-badge { position: absolute; top: -5px; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 999px; display: grid; place-items: center; border: 2px solid #eef3f9; color: #fff; font-family: var(--font-mono); font-size: 9px; font-weight: 800; line-height: 1; }
+.orb-badge.notif { left: -5px; background: var(--notif); }
+.orb-badge.devices { right: -5px; background: var(--ok); }
+.orb.is-hover { transform: scale(1.04); box-shadow: inset 0 1px 1px rgba(255,255,255,.55), inset 0 -11px 18px rgba(3,19,55,.3), 0 18px 32px -10px rgba(9,62,150,.8), 0 2px 6px -1px rgba(9,40,100,.36), 0 0 0 1px rgba(255,255,255,.2); }
+.orb.is-hover::before { inset: -12px; border-color: rgba(31,111,235,.34); }
+.orb.is-drag { box-shadow: inset 0 1px 1px rgba(255,255,255,.55), inset 0 -11px 18px rgba(3,19,55,.26), 0 0 0 3px rgba(31,111,235,.22), 0 18px 34px -10px rgba(9,62,150,.78); }
+.orb.is-drag::before { inset: -7px; border: 2px solid var(--accent); animation: orb-breathe .8s ease-in-out infinite; }
+.orb.is-offline { filter: grayscale(.92) saturate(.3); box-shadow: inset 0 1px 1px rgba(255,255,255,.35), inset 0 -10px 18px rgba(3,19,55,.22), 0 12px 22px -12px rgba(40,50,66,.45), 0 0 0 1px rgba(255,255,255,.12); }
+.orb.is-offline::before { display: none; }
+.orb.is-offline .orb-badge.devices, .orb.is-empty .orb-badges { display: none; }
+.orb-drop { position: absolute; z-index: 6; top: calc(100% + 12px); left: 50%; transform: translateX(-50%); padding: 5px 8px; border-radius: 7px; background: #101722; color: #fff; font-size: 9.5px; font-weight: 600; white-space: nowrap; box-shadow: 0 8px 18px -8px rgba(0,0,0,.5); }
+.orb-drop::before { content: ""; position: absolute; left: 50%; top: -4px; width: 8px; height: 8px; transform: translateX(-50%) rotate(45deg); background: #101722; border-radius: 2px; }
+.orb-dock-mock { position: relative; width: 78px; height: 74px; display: grid; place-items: center; }
+.orb-dock-mock .orb { transform: translateX(-4px); }
+.orb-dock-mock .mock-edge { position: absolute; z-index: 4; top: -12px; right: 0; bottom: -12px; width: 40px; background: linear-gradient(to right, rgba(228,237,247,0), #e1e9f3 58%, #dfe7f2 100%); border-left: 1px dashed rgba(16,23,34,.2); }
+.orb-dock-mock .mock-edge::after { content: "屏幕边缘"; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); color: var(--studio-muted); font-size: 8px; writing-mode: vertical-rl; }
+.orb-dock-mock .orb-badge.notif { left: -5px; top: 5px; }
+.orb-dock-mock .orb-badge.devices { left: -5px; top: 34px; right: auto; }
+@keyframes orb-breathe { 0%,100% { transform: scale(.92); opacity: .62; } 50% { transform: scale(1.13); opacity: .15; } }
+
+/* ─────────────────────────────  rectangular card  ───────────────────────────── */
+.rq-wrap { position: relative; display: flex; align-items: flex-start; gap: 10px; width: 206px; }
+.rq-body { position: relative; width: 176px; flex: none; }
+.rq-card { position: relative; width: 176px; height: 134px; padding: 8px; display: flex; flex-direction: column; gap: 4px; overflow: hidden; border-radius: 18px; background: linear-gradient(180deg, #ffffff 0%, #f9fbff 100%); border: 1px solid var(--line); box-shadow: var(--shadow-card), inset 0 1px 0 rgba(255,255,255,.9); transition: transform .18s cubic-bezier(.2,.8,.2,1), box-shadow .18s ease, border-color .18s ease; }
+.rq-card.is-hover { transform: translateY(-2px); box-shadow: 0 22px 42px -16px rgba(16,28,46,.34), 0 4px 10px -3px rgba(16,28,46,.12), inset 0 1px 0 rgba(255,255,255,.9); }
+.rq-card.is-drag { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(31,111,235,.13), 0 18px 36px -16px rgba(16,28,46,.32), inset 0 1px 0 rgba(255,255,255,.9); background: linear-gradient(180deg, #fff 0%, #f3f8ff 100%); }
+.rq-card.is-drag::after { content: ""; position: absolute; inset: 5px; border-radius: 14px; border: 1px dashed rgba(31,111,235,.4); pointer-events: none; }
+.rq-card.is-offline { filter: grayscale(.35); opacity: .92; }
+.rq-badges { position: absolute; z-index: 6; top: -5px; left: -5px; right: -5px; display: flex; justify-content: space-between; pointer-events: none; }
+.rq-badge { min-width: 20px; height: 20px; padding: 0 5px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; border: 2px solid var(--surface); color: #fff; font-family: var(--font-mono); font-size: 9.5px; font-weight: 800; line-height: 1; box-shadow: 0 3px 8px -3px rgba(16,28,46,.35); }
+.rq-badge.notif { background: var(--notif); }
+.rq-badge.devices { background: var(--ok); }
+.rq-head { flex: none; height: 31px; padding: 0 1px 4px; border-bottom: 1px solid var(--line-soft); display: grid; gap: 2px; }
+.rq-headtop { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.rq-logo { width: 22px; height: 22px; border-radius: 7px; flex: none; display: grid; place-items: center; color: #fff; background: linear-gradient(145deg, #4b9bff, #0d56cb); box-shadow: inset 0 1px 0 rgba(255,255,255,.3); }
+.rq-logo .mark { width: 13px; height: 13px; }
+.rq-name { flex: 1; min-width: 0; color: var(--ink); font-family: var(--font-display); font-size: 10.5px; font-weight: 700; letter-spacing: -.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rq-live { width: 4px; height: 4px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px var(--ok-soft); flex: none; }
+.rq-card.is-offline .rq-live { background: var(--dim); box-shadow: none; }
+.rq-page { margin-left: auto; height: 16px; padding: 0 4px; border-radius: 4px; display: inline-flex; align-items: center; background: var(--surface-2); color: var(--muted); font-family: var(--font-mono); font-size: 8px; font-weight: 600; white-space: nowrap; }
+.rq-meta { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
+.rq-ip { flex: 1; min-width: 0; color: var(--muted); font-family: var(--font-mono); font-size: 8.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rq-count { flex: none; color: var(--muted); font-family: var(--font-mono); font-size: 8.5px; }
+.rq-viewport { position: relative; height: 83px; overflow: hidden; }
+.rq-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; align-content: start; }
+.rq-up { grid-column: 1 / -1; height: 24px; display: flex; align-items: center; gap: 5px; padding: 0 3px; border-radius: 6px; color: var(--accent-deep); font-size: 9.5px; font-weight: 600; background: var(--accent-soft); }
+.rq-up .ic { width: 12px; height: 12px; }
+.rq-item { height: 30px; min-width: 0; display: flex; align-items: center; gap: 4px; padding: 1px 2px; border-radius: 6px; color: var(--ink); }
+.rq-item:hover { background: var(--accent-soft); }
+.rq-ic { width: 12px; height: 12px; flex: none; color: var(--accent); }
+.rq-ic.folder { color: var(--warn); }
+.rq-ic.image { color: var(--ok); }
+.rq-ic.video, .rq-ic.zip { color: var(--violet); }
+.rq-itxt { min-width: 0; display: grid; gap: 1px; }
+.rq-iname { min-width: 0; font-family: var(--font-display); font-size: 10.5px; font-weight: 600; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rq-imeta { color: var(--muted); font-family: var(--font-mono); font-size: 8.5px; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rq-empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; text-align: center; color: var(--muted); }
+.rq-empty .ic { width: 17px; height: 17px; opacity: .55; }
+.rq-empty b { color: var(--ink); font-size: 9.5px; font-weight: 600; }
+.rq-empty span { max-width: 118px; font-size: 8.5px; line-height: 1.35; }
+.rq-drop { position: absolute; z-index: 4; left: 8px; right: 8px; bottom: 8px; padding: 5px 6px; border-radius: 7px; background: #101722; color: #fff; text-align: center; font-size: 9px; font-weight: 600; box-shadow: 0 8px 18px -8px rgba(0,0,0,.5); }
+.rq-dots { width: 20px; height: 67px; flex: none; align-self: center; border-radius: 999px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; background: rgba(255,255,255,.8); border: 1px solid var(--line); box-shadow: 0 6px 16px -9px rgba(16,28,46,.35); opacity: .68; transition: opacity .18s ease; }
+.rq-wrap:hover .rq-dots, .rq-wrap.show-dots .rq-dots { opacity: 1; }
+.rq-dot { width: 6px; height: 6px; border-radius: 50%; background: #c8d2df; }
+.rq-dot.is-current { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* docked rail */
+.rq-dock { position: relative; width: 47px; height: 134px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 7px 5px; background: linear-gradient(180deg, #fff, #f7faff); border: 1px solid var(--line); border-radius: 18px 0 0 18px; box-shadow: -10px 0 24px -12px rgba(16,28,46,.24), inset 1px 0 0 #fff; }
+.rq-dock.left { border-radius: 0 18px 18px 0; box-shadow: 10px 0 24px -12px rgba(16,28,46,.24), inset -1px 0 0 #fff; }
+.rq-dock-logo { width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; color: #fff; background: linear-gradient(145deg, #4b9bff, #0d56cb); flex: none; }
+.rq-dock-logo .mark { width: 14px; height: 14px; }
+.rq-dock-name { max-height: 54px; color: var(--ink); font-size: 9px; font-weight: 650; writing-mode: vertical-rl; text-orientation: mixed; white-space: nowrap; overflow: hidden; }
+.rq-dock-ip { max-height: 42px; color: var(--muted); font-family: var(--font-mono); font-size: 7.5px; writing-mode: vertical-rl; text-orientation: mixed; white-space: nowrap; overflow: hidden; }
+.rq-dock .rq-badge { position: absolute; min-width: 16px; height: 16px; padding: 0 3px; border-width: 1.5px; border-radius: 5px; font-size: 8px; }
+.rq-dock .rq-badge.notif { top: 5px; right: -4px; }
+.rq-dock .rq-badge.devices { bottom: 5px; right: -4px; }
+.rq-dock.left .rq-badge.notif { right: auto; left: -4px; }
+.rq-dock.left .rq-badge.devices { right: auto; left: -4px; }
+.rq-card .rq-badge { pointer-events: none; }
+
+.dock-shelf { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+.dock-sample { position: relative; height: 220px; border-radius: 18px; overflow: hidden; display: flex; align-items: center; background: radial-gradient(280px 180px at 60% 30%, rgba(31,111,235,.12), transparent 68%), linear-gradient(145deg, #f8fbff, #eaf2fa); border: 1px solid var(--line); }
+.dock-sample.right { justify-content: flex-end; }
+.dock-sample.left { justify-content: flex-start; }
+.dock-sample::before { content: ""; position: absolute; top: 0; bottom: 0; width: 1px; background: repeating-linear-gradient(to bottom, rgba(16,23,34,.18) 0 5px, transparent 5px 10px); }
+.dock-sample.right::before { right: 0; }
+.dock-sample.left::before { left: 0; }
+.dock-sample .rq-dock { position: relative; z-index: 2; }
+.dock-sample-label { position: absolute; left: 14px; bottom: 12px; display: grid; gap: 1px; color: var(--studio-muted); font-size: 9.5px; }
+.dock-sample-label b { color: var(--studio-ink); font-size: 10.5px; }
+.dock-sample.right .dock-sample-label { left: auto; right: 58px; text-align: right; }
+.dock-sample.left .dock-sample-label { left: 58px; }
+
+/* ─────────────────────────────  behavior + specs  ───────────────────────────── */
+.behavior-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.behavior-card { padding: 16px; border-radius: 16px; background: rgba(255,255,255,.68); border: 1px solid rgba(16,23,34,.075); box-shadow: 0 1px 2px rgba(16,28,46,.03); }
+.behavior-card .b-ico { width: 31px; height: 31px; border-radius: 9px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-deep); margin-bottom: 10px; }
+.behavior-card:nth-child(2n) .b-ico { background: var(--ok-soft); color: var(--ok-deep); }
+.behavior-card:nth-child(3n) .b-ico { background: var(--warn-soft); color: var(--warn-deep); }
+.behavior-card .b-ico .ic { width: 17px; height: 17px; }
+.behavior-card h3 { margin: 0; font-family: var(--font-display); font-size: 13px; font-weight: 700; letter-spacing: -.01em; }
+.behavior-card p { margin: 4px 0 0; color: var(--studio-muted); font-size: 10.5px; line-height: 1.5; }
+.behavior-card .keep { display: inline-flex; margin-top: 8px; padding: 2px 6px; border-radius: 4px; background: rgba(16,23,34,.05); color: var(--studio-muted); font-family: var(--font-mono); font-size: 8px; font-weight: 650; letter-spacing: .04em; }
+
+.footprint { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.footprint-card { padding: 15px 16px; border-radius: 16px; background: rgba(255,255,255,.64); border: 1px solid rgba(16,23,34,.075); }
+.footprint-card .f-kicker { color: var(--studio-muted); font-size: 8.5px; font-weight: 750; letter-spacing: .14em; text-transform: uppercase; }
+.footprint-card h3 { margin: 5px 0 8px; font-family: var(--font-display); font-size: 14px; letter-spacing: -.015em; }
+.footprint-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 5px 0; border-top: 1px solid rgba(16,23,34,.06); color: var(--studio-muted); font-size: 10.5px; }
+.footprint-row b { color: var(--studio-ink); font-family: var(--font-mono); font-size: 10px; font-weight: 600; }
+.footprint-note { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(31,111,235,.06); border: 1px solid rgba(31,111,235,.1); color: var(--studio-muted); font-size: 10.5px; line-height: 1.55; }
+.footprint-note b { color: var(--accent-deep); font-weight: 650; }
+.studio-foot { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-top: 34px; padding: 16px 4px 0; border-top: 1px solid rgba(16,23,34,.08); color: var(--studio-muted); font-size: 10.5px; }
+.studio-foot b { color: var(--studio-ink); }
+.studio-foot .right { display: flex; gap: 6px; }
+.badge { display: inline-flex; align-items: center; height: 22px; padding: 0 7px; border-radius: 6px; background: rgba(16,23,34,.05); color: var(--studio-muted); font-size: 9.5px; font-weight: 600; }
+.badge.blue { background: var(--accent-soft); color: var(--accent-deep); }
+.badge.green { background: var(--ok-soft); color: var(--ok-deep); }
+.badge.amber { background: var(--warn-soft); color: var(--warn-deep); }
+
+@media (max-width: 1180px) {
+  .state-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 980px) {
+  .studio { padding: 24px 18px 42px; }
+  .masthead { flex-direction: column; gap: 16px; }
+  .mast-actions { align-items: flex-start; }
+  .section-head { grid-template-columns: 1fr; align-items: start; gap: 8px; }
+  .split { grid-template-columns: 1fr; }
+  .state-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .behavior-grid, .footprint { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .desktop-scene { height: 620px; }
+  .scene-rect { left: 9%; top: 26%; }
+  .scene-orb { left: 55%; top: 56%; }
+  .dock-shelf { grid-template-columns: 1fr; }
+}
+@media (max-width: 620px) {
+  .studio { padding: 18px 10px 34px; }
+  .brand-mark { width: 46px; height: 46px; border-radius: 14px; }
+  .state-grid, .behavior-grid, .footprint { grid-template-columns: 1fr; }
+  .desktop-scene { height: 700px; }
+  .scene-rect { left: 50%; top: 12%; transform: translateX(-50%); }
+  .scene-orb { left: 50%; top: 50%; transform: translateX(-50%); }
+  .scene-dock { top: auto; bottom: 12%; }
+  .scene-note { max-width: 210px; font-size: 9px; }
+  .dock-sample { height: 190px; }
+  .anatomy-stage { height: 260px; }
+  .anatomy-card { transform: scale(1.25); }
+  .studio-foot { flex-direction: column; align-items: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6V3Z"/><path d="M14 3v5h5"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m5.5 17 4.4-4.4a1.4 1.4 0 0 1 2 0l1.4 1.4 1.6-1.6a1.4 1.4 0 0 1 2 0l1.6 1.6"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m10 9 5 3-5 3V9Z"/></symbol>
+    <symbol id="i-zip" viewBox="0 0 24 24"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9M12 3v9"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V6M6 12l6-6 6 6"/></symbol>
+    <symbol id="i-pointer" viewBox="0 0 24 24"><path d="m6 3 12 9-5.2 1.4L15 20l-3 1-3.2-6.6L6 18V3Z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-drag" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9"/><path d="m18 15 3 3-3 3M21 18h-6"/></symbol>
+    <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 3v11M7 10l5 5 5-5M5 20h14"/></symbol>
+    <symbol id="i-pages" viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></symbol>
+    <symbol id="i-dock" viewBox="0 0 24 24"><path d="M4 4h16v16H4V4Z"/><path d="M15 4v16"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></symbol>
+  </defs>
+</svg>
+
+<div class="studio">
+  <header class="masthead">
+    <div class="brand-cluster">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3.1" fill="currentColor" stroke="none"/>
+          <ellipse cx="12" cy="12" rx="9" ry="4.3" transform="rotate(-28 12 12)"/>
+          <ellipse cx="12" cy="12" rx="9" ry="4.3" transform="rotate(32 12 12)" opacity=".62"/>
+          <circle cx="18.6" cy="6.2" r="1.35" fill="currentColor" stroke="none"/>
+        </svg>
+      </div>
+      <div>
+        <div class="eyebrow"><span class="dot"></span> OrbDrop · Floating Forms <span style="color:#a5b1c0">/</span> Design V2</div>
+        <h1>悬浮球与悬浮窗，也统一了。</h1>
+        <p class="lede">保留现有 <strong>62px 球、176×134 卡片、47px 贴边</strong>的骨架，只重做材质、层级、状态和手势反馈。桌面宿主独立于共享 AppShell，但视觉语言与它一致。</p>
+      </div>
+    </div>
+    <div class="mast-actions">
+      <a class="back-link" href="index.html"><svg class="ic"><use href="#i-arrow-left"/></svg>返回统一界面</a>
+      <div class="studio-meta">
+        <span class="pill"><b>DESKTOP ONLY</b></span>
+        <span class="pill">62 / 176×134 / 47</span>
+      </div>
+    </div>
+  </header>
+
+  <nav class="anchor-nav" aria-label="悬浮形态设计章节">
+    <a href="#scene" class="active">桌面场景</a>
+    <a href="#orb">悬浮球</a>
+    <a href="#rect">矩形窗</a>
+    <a href="#behavior">手势</a>
+    <a href="#spec">规格</a>
+    <span class="spacer"></span>
+    <span class="note">骨架不变 · 材质与状态重做</span>
+  </nav>
+
+  <main>
+    <section class="section" id="scene">
+      <div class="section-head">
+        <div><div class="kicker"><span class="tag"></span>Live surface</div><h2>桌面上的两个常驻形态</h2></div>
+        <p>实际尺寸展示。悬浮球和矩形窗都保持独立窗口与现有拖放逻辑；视觉上只借用新 UI 的蓝、表面、圆角和角标语义。</p>
+      </div>
+
+      <div class="desktop-scene" aria-label="桌面悬浮形态实际尺寸场景">
+        <div class="fake-window fw-code" aria-hidden="true">
+          <div class="traffic"><i></i><i></i><i></i></div>
+          <div class="fake-body"><div class="line short"></div><div class="line"></div><div class="line med"></div><div class="line"></div><div class="line short"></div></div>
+        </div>
+        <div class="fake-window fw-misc" aria-hidden="true">
+          <div class="traffic"><i></i><i></i><i></i></div>
+          <div class="fake-body"><div class="line med"></div><div class="line"></div><div class="line short"></div></div>
+        </div>
+
+        <div class="scene-object scene-rect">
+          <div data-card="local"></div>
+          <div class="scene-label"><b>矩形悬浮窗</b><span>176 × 134 · 实际大小</span></div>
+        </div>
+
+        <div class="scene-object scene-orb">
+          <div data-orb="default"></div>
+          <div class="scene-label"><b>悬浮球</b><span>62 × 62 · 实际大小</span></div>
+        </div>
+
+        <div class="scene-dock">
+          <div class="scene-label"><b>贴边收起</b><span>47px 露出</span></div>
+          <div class="scene-dock-rail" data-dock="right"></div>
+        </div>
+
+        <div class="scene-note"><svg class="ic"><use href="#i-drop"/></svg><span><b>拖入</b> 即共享 · <b>拖出</b> 即落地</span></div>
+        <div class="scene-edge" aria-hidden="true"></div>
+        <div class="scene-edge-label">屏幕边缘</div>
+      </div>
+    </section>
+
+    <section class="section" id="orb">
+      <div class="section-head">
+        <div><div class="kicker"><span class="tag"></span>01 / Orbit ball</div><h2>悬浮球：更安静，但状态更清楚</h2></div>
+        <p>球体只做材质与光圈升级。两颗角标仍然分别代表「待处理」和「长连接设备数」，含义、位置、颜色都不变。</p>
+      </div>
+
+      <div class="split">
+        <article class="panel">
+          <div class="anatomy-stage">
+            <span class="measure m-orb-top">62 px · 2.25× 细节</span>
+            <span class="measure m-orb-left">30 px mark</span>
+            <span class="measure m-orb-right">18 px badge</span>
+            <div class="anatomy-orb" data-orb="anatomy"></div>
+          </div>
+          <div class="anatomy-copy">
+            <h3>一个球，六个状态</h3>
+            <p>默认、Hover、拖入、离线、贴边、无角标。外圈是状态环，不是装饰：Hover 放大、拖入变主色、离线消失。</p>
+            <dl class="spec-list">
+              <div class="spec-item"><dt>Body</dt><dd>62 × 62 / 窗口 90</dd></div>
+              <div class="spec-item"><dt>Ring</dt><dd>−8 px / 4.2 s</dd></div>
+              <div class="spec-item"><dt>Mark</dt><dd>30 px / 白</dd></div>
+              <div class="spec-item"><dt>Badges</dt><dd>18 px / 2 px 描边</dd></div>
+            </dl>
+            <div class="change-row">
+              <span class="change-chip"><svg class="ic"><use href="#i-check"/></svg>轨道高光</span>
+              <span class="change-chip"><svg class="ic"><use href="#i-check"/></svg>状态环</span>
+              <span class="change-chip"><svg class="ic"><use href="#i-check"/></svg>拖入描边</span>
+              <span class="change-chip neutral">几何不变</span>
+            </div>
+          </div>
+        </article>
+
+        <div class="state-grid">
+          <article class="state-card"><div class="state-visual orb-visual"><div data-orb="default"></div></div><h3>默认 <span class="state-tag keep">KEEP</span></h3><p>两颗角标：左橙待处理 3，右绿长连接 2。</p></article>
+          <article class="state-card"><div class="state-visual orb-visual"><div data-orb="hover"></div></div><h3>Hover <span class="state-tag">NEW</span></h3><p>轻微放大，状态环从 −8 px 扩到 −12 px。</p></article>
+          <article class="state-card"><div class="state-visual orb-visual"><div data-orb="drag"></div></div><h3>拖入 <span class="state-tag">NEW</span></h3><p>主色双环 + 下方提示，松手即共享。</p></article>
+          <article class="state-card"><div class="state-visual orb-visual"><div data-orb="offline"></div></div><h3>离线 <span class="state-tag keep">KEEP</span></h3><p>去饱和、停脉冲；绿色链路角标隐藏。</p></article>
+          <article class="state-card"><div class="state-visual orb-visual"><div data-orb="docked"></div></div><h3>贴边 <span class="state-tag keep">KEEP</span></h3><p>只露 47 px，两颗角标转到可见弧上。</p></article>
+          <article class="state-card"><div class="state-visual orb-visual"><div data-orb="empty"></div></div><h3>空闲 <span class="state-tag keep">KEEP</span></h3><p>没有待处理事项时，只留下干净的品牌球。</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="rect">
+      <div class="section-head">
+        <div><div class="kicker"><span class="tag"></span>02 / Rect card</div><h2>矩形窗：一张更清楚的桌面便签</h2></div>
+        <p>头部改成「图标 + 名称 + 状态 + 页码」，内容用带语义色的小图标；分页点仍在右侧，但当前页改成主色。</p>
+      </div>
+
+      <div class="split">
+        <article class="panel">
+          <div class="anatomy-stage">
+            <span class="measure m-card-top">176 × 134 · 1.52× 细节</span>
+            <span class="measure m-card-right">分页点 20 × 67</span>
+            <span class="measure m-card-bottom">18 px 圆角</span>
+            <div class="anatomy-card" data-card="local"></div>
+          </div>
+          <div class="anatomy-copy">
+            <h3>骨架不变，信息层级重排</h3>
+            <p>卡片仍然是 2 列 × 2.5 行、双击打开、拖出落地。新增页数、状态点、语义色图标和更明确的悬停态。</p>
+            <dl class="spec-list">
+              <div class="spec-item"><dt>Card</dt><dd>176 × 134 / 圆角 18</dd></div>
+              <div class="spec-item"><dt>Header</dt><dd>31 px / 2 行</dd></div>
+              <div class="spec-item"><dt>Grid</dt><dd>2 列 × 2.5 行</dd></div>
+              <div class="spec-item"><dt>Dots</dt><dd>20 × 67 / 主色当前页</dd></div>
+            </dl>
+            <div class="change-row">
+              <span class="change-chip"><svg class="ic"><use href="#i-check"/></svg>页码</span>
+              <span class="change-chip"><svg class="ic"><use href="#i-check"/></svg>状态点</span>
+              <span class="change-chip"><svg class="ic"><use href="#i-check"/></svg>语义色图标</span>
+              <span class="change-chip neutral">手势不变</span>
+            </div>
+          </div>
+        </article>
+
+        <div class="state-grid">
+          <article class="state-card"><div class="state-visual"><div data-card="local"></div></div><h3>本机 <span class="state-tag keep">KEEP</span></h3><p>共享项、文件夹与文件混排；第 3 行露出一半提示可滚动。</p></article>
+          <article class="state-card"><div class="state-visual"><div data-card="peer"></div></div><h3>设备页 <span class="state-tag">NEW</span></h3><p>头部显示设备名、IP、页数和在线状态点。</p></article>
+          <article class="state-card"><div class="state-visual"><div data-card="nested"></div></div><h3>嵌套目录 <span class="state-tag keep">KEEP</span></h3><p>路径替代 IP；顶部是整行「上一级」出口。</p></article>
+          <article class="state-card"><div class="state-visual"><div data-card="hover"></div></div><h3>Hover <span class="state-tag">NEW</span></h3><p>卡片抬 2 px，分页点从 68% 淡入到 100%。</p></article>
+          <article class="state-card"><div class="state-visual"><div data-card="drag"></div></div><h3>拖入 <span class="state-tag">NEW</span></h3><p>主色描边 + 内部虚线，底部提示松手会共享到哪。</p></article>
+          <article class="state-card"><div class="state-visual"><div data-card="offline"></div></div><h3>离线 / 空 <span class="state-tag keep">KEEP</span></h3><p>头部状态点变灰，内容给出一句下一步。</p></article>
+        </div>
+      </div>
+
+      <div class="dock-shelf">
+        <article class="dock-sample right">
+          <div class="rq-dock" data-dock="right"></div>
+          <div class="dock-sample-label"><b>贴右收起</b><span>屏幕边只露 47px，悬停滑回整卡</span></div>
+        </article>
+        <article class="dock-sample left">
+          <div class="rq-dock left" data-dock="left"></div>
+          <div class="dock-sample-label"><b>贴左收起</b><span>镜像布局，设备名与 IP 跟着转向</span></div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="behavior">
+      <div class="section-head">
+        <div><div class="kicker"><span class="tag"></span>03 / Behavior</div><h2>只重画皮肤，不改肌肉记忆</h2></div>
+        <p>现有手势、拖放、右键、滚轮和贴边逻辑全部保留。设计只让反馈更明确，不增加第二套操作。</p>
+      </div>
+      <div class="behavior-grid">
+        <article class="behavior-card"><span class="b-ico"><svg class="ic"><use href="#i-pointer"/></svg></span><h3>单击 / 双击</h3><p>单击球或卡片空白展开面板；双击内容格打开文件或钻入目录。</p><span class="keep">KEEP</span></article>
+        <article class="behavior-card"><span class="b-ico"><svg class="ic"><use href="#i-menu"/></svg></span><h3>右键 / 菜单</h3><p>内容格右键打开当前项的桌面菜单；空白区域不抢菜单。</p><span class="keep">KEEP</span></article>
+        <article class="behavior-card"><span class="b-ico"><svg class="ic"><use href="#i-drag"/></svg></span><h3>拖出 / 落地</h3><p>内容格直接拖进资源管理器 / 访达；对端项按需拉字节。</p><span class="keep">KEEP</span></article>
+        <article class="behavior-card"><span class="b-ico"><svg class="ic"><use href="#i-drop"/></svg></span><h3>拖入 / 共享</h3><p>球或卡片显示主色描边与提示；松手登记共享或推送到会话。</p><span class="keep">KEEP</span></article>
+        <article class="behavior-card"><span class="b-ico"><svg class="ic"><use href="#i-pages"/></svg></span><h3>滚轮 / 分页</h3><p>列表内滚动，到边后翻页；点列 Hover 出现，当前页用主色。</p><span class="keep">KEEP</span></article>
+        <article class="behavior-card"><span class="b-ico"><svg class="ic"><use href="#i-dock"/></svg></span><h3>贴边 / 收起</h3><p>左右贴边只露 47px；角标与设备名转向可见边。</p><span class="keep">KEEP</span></article>
+      </div>
+    </section>
+
+    <section class="section" id="spec">
+      <div class="section-head">
+        <div><div class="kicker"><span class="tag"></span>04 / Footprint</div><h2>尺寸不变，窗口与落位不用重算</h2></div>
+        <p>所有几何都沿用现有常量：球 62、窗口 90；卡片 176×134、点列 20×67、窗口 236×162；贴边 47。</p>
+      </div>
+      <div class="footprint">
+        <article class="footprint-card"><div class="f-kicker">Orbit</div><h3>悬浮球</h3><div class="footprint-row"><span>球体</span><b>62 × 62</b></div><div class="footprint-row"><span>窗口</span><b>90 × 90</b></div><div class="footprint-row"><span>角标</span><b>18 / 2 border</b></div><div class="footprint-row"><span>光圈</span><b>−8 px / 4.2 s</b></div></article>
+        <article class="footprint-card"><div class="f-kicker">Rect</div><h3>矩形悬浮窗</h3><div class="footprint-row"><span>卡片</span><b>176 × 134</b></div><div class="footprint-row"><span>点列</span><b>20 × 67</b></div><div class="footprint-row"><span>窗口</span><b>236 × 162</b></div><div class="footprint-row"><span>贴边</span><b>47 px</b></div></article>
+        <article class="footprint-card"><div class="f-kicker">Type / Surface</div><h3>卡片文字</h3><div class="footprint-row"><span>设备名</span><b>10.5 / 700</b></div><div class="footprint-row"><span>IP / 项数</span><b>8.5 mono</b></div><div class="footprint-row"><span>条目名</span><b>10.5 / 600</b></div><div class="footprint-row"><span>圆角</span><b>18 card / 7 badge</b></div></article>
+      </div>
+      <div class="footprint-note"><b>保留的骨架：</b>球 62、卡片 176×134、点列 20×67、窗口 90 与 236×162、贴边 47、拖动阈值 4px、翻页 400ms。新设计只改变表面材质、头部层级、状态反馈和图标语义，避免窗口落位、贴边判定与已保存位置需要重算。</div>
+    </section>
+  </main>
+
+  <footer class="studio-foot">
+    <span><b>OrbDrop Floating Forms V2</b> · 悬浮球 / 矩形窗设计稿 · dev 分支</span>
+    <span class="right"><span class="badge blue">DESKTOP ONLY</span><span class="badge green">SAME LANGUAGE</span><span class="badge amber">FOOTPRINT LOCKED</span></span>
+  </footer>
+</div>
+
+<script>
+'use strict';
+
+const I = (name, cls = '') => `<svg class="ic ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const LOGO = () => `<svg class="mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <circle cx="12" cy="12" r="3.1" fill="currentColor" stroke="none"/>
+  <ellipse cx="12" cy="12" rx="9" ry="4.3" transform="rotate(-28 12 12)"/>
+  <ellipse cx="12" cy="12" rx="9" ry="4.3" transform="rotate(32 12 12)" opacity=".62"/>
+  <circle cx="18.6" cy="6.2" r="1.35" fill="currentColor" stroke="none"/>
+</svg>`;
+
+const localItems = [
+  { name: '项目资料', meta: '12 项', type: 'folder' },
+  { name: '设计素材', meta: '24 项', type: 'folder' },
+  { name: '品牌手册.pdf', meta: '2.4 MB', type: 'file' },
+  { name: '演示视频.mp4', meta: '86 MB', type: 'video' },
+  { name: '截图 12-08.png', meta: '2.1 MB', type: 'image' },
+  { name: '旧项目.zip', meta: '240 MB', type: 'zip' },
+];
+
+const peerItems = [
+  { name: '交付物', meta: '3 项', type: 'folder' },
+  { name: '品牌规范.pdf', meta: '12.8 MB', type: 'file' },
+  { name: '演示.mp4', meta: '86 MB', type: 'video' },
+  { name: '设计素材', meta: '24 项', type: 'folder' },
+  { name: '验收单.pdf', meta: '420 KB', type: 'file' },
+];
+
+const nestedItems = [
+  { name: '验收单.pdf', meta: '420 KB', type: 'file' },
+  { name: '演示.mp4', meta: '86 MB', type: 'video' },
+  { name: '说明.txt', meta: '1.2 KB', type: 'file' },
+  { name: '旧版本', meta: '3 项', type: 'folder' },
+];
+
+const cardVariants = {
+  local: { name: '本机', ip: '192.168.1.23:3890', count: 6, page: 1, pages: 3, items: localItems },
+  peer: { name: '书房·MacBook', ip: '192.168.1.8:3890', count: 5, page: 2, pages: 3, items: peerItems },
+  nested: { name: '项目资料', ip: '项目资料 / 最终版', count: 4, page: 2, pages: 3, items: nestedItems, up: '项目资料' },
+  hover: { name: '书房·MacBook', ip: '192.168.1.8:3890', count: 5, page: 2, pages: 3, items: peerItems, state: 'is-hover' },
+  drag: { name: '本机', ip: '192.168.1.23:3890', count: 6, page: 1, pages: 3, items: localItems, state: 'is-drag', drop: '松开共享到「本机」' },
+  offline: { name: '设计工作站', ip: '未连接', count: 0, page: 2, pages: 3, items: [], state: 'is-offline', empty: ['还没有向本机广播', '等对方上线或打开广播'] },
+};
+
+function itemHTML(item) {
+  const icon = { folder: 'folder', image: 'image', video: 'video', zip: 'zip', file: 'file' }[item.type] || 'file';
+  return `<div class="rq-item">
+    ${I(icon, `rq-ic ${item.type}`)}
+    <span class="rq-itxt"><span class="rq-iname">${item.name}</span><span class="rq-imeta">${item.meta}</span></span>
+  </div>`;
+}
+
+function dotsHTML(page, pages) {
+  return `<div class="rq-dots" aria-hidden="true">${Array.from({ length: pages }, (_, i) =>
+    `<span class="rq-dot ${i === page - 1 ? 'is-current' : ''}"></span>`).join('')}</div>`;
+}
+
+function cardHTML(variant) {
+  const d = cardVariants[variant] || cardVariants.local;
+  const state = d.state || '';
+  const head = `<header class="rq-head">
+    <div class="rq-headtop">
+      <span class="rq-logo">${LOGO()}</span>
+      <span class="rq-name" title="${d.name}">${d.name}</span>
+      <span class="rq-live"></span>
+      ${d.pages > 1 ? `<span class="rq-page">${d.page}/${d.pages}</span>` : ''}
+    </div>
+    <div class="rq-meta"><span class="rq-ip" title="${d.ip}">${d.ip}</span><span class="rq-count">${d.count} 项</span></div>
+  </header>`;
+
+  let body;
+  if (d.items.length === 0) {
+    const [title, sub] = d.empty || ['还没有共享项', '拖入文件或文件夹即可添加'];
+    body = `<div class="rq-empty">${I('folder')}<b>${title}</b><span>${sub}</span></div>`;
+  } else {
+    body = `<div class="rq-grid">${d.up ? `<div class="rq-up">${I('up')}上一级 · ${d.up}</div>` : ''}${d.items.map(itemHTML).join('')}</div>`;
+  }
+
+  return `<div class="rq-wrap ${variant === 'hover' ? 'show-dots' : ''}">
+    <div class="rq-body">
+      <div class="rq-badges"><span class="rq-badge notif">3</span>${d.state === 'is-offline' ? '' : '<span class="rq-badge devices">2</span>'}</div>
+      <div class="rq-card ${state}">
+        ${head}
+        <div class="rq-viewport">${body}</div>
+        ${d.drop ? `<div class="rq-drop">${d.drop}</div>` : ''}
+      </div>
+    </div>
+    ${d.pages > 1 ? dotsHTML(d.page, d.pages) : ''}
+  </div>`;
+}
+
+function orbHTML(state) {
+  const stateClass = state === 'anatomy' ? '' : `is-${state}`;
+  if (state === 'docked') {
+    return `<div class="orb-dock-mock">
+      <div class="orb is-docked">
+        ${LOGO()}
+        <span class="orb-badges"><span class="orb-badge notif">3</span><span class="orb-badge devices">2</span></span>
+      </div>
+      <span class="mock-edge"></span>
+    </div>`;
+  }
+  const badges = state !== 'empty'
+    ? `<span class="orb-badges"><span class="orb-badge notif">3</span>${state === 'offline' ? '' : '<span class="orb-badge devices">2</span>'}</span>`
+    : '';
+  return `<div class="orb ${stateClass}">
+    ${LOGO()}
+    ${badges}
+    ${state === 'drag' ? '<span class="orb-drop">松开即共享</span>' : ''}
+  </div>`;
+}
+
+function render() {
+  document.querySelectorAll('[data-orb]').forEach((node) => { node.innerHTML = orbHTML(node.dataset.orb); });
+  document.querySelectorAll('[data-card]').forEach((node) => { node.innerHTML = cardHTML(node.dataset.card); });
+  document.querySelectorAll('[data-dock]').forEach((node) => {
+    const side = node.dataset.dock;
+    const rail = `<div class="rq-dock ${side}">
+      <span class="rq-dock-logo">${LOGO()}</span>
+      <span class="rq-dock-name">书房·MacBook</span>
+      <span class="rq-dock-ip">192.168.1.8</span>
+      <span class="rq-badge notif">3</span>
+      <span class="rq-badge devices">2</span>
+    </div>`;
+    node.innerHTML = node.classList.contains('rq-dock') ? rail.replace(/^<div class="rq-dock[^"]*">|<\/div>$/g, '') : rail;
+  });
+}
+
+render();
+
+</script>
+</body>
+</html>
