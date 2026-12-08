@@ -1,34 +1,34 @@
 {
-  "version": "0.3.6",
-  "versionCode": 3006,
-  "notes": "变更：**引用图片消息时，引用框里直接显示那张图**。引用框与输入行预览按被引用消息的 id 在本机会话里回查：还在且是图片，就按与原消息图片相同的尺寸（最大 168px）摊开（点它仍是跳到原消息）；消息被裁剪 / 清空 / 图片文件不在时退回原来的文字快照（`[图片] 名字`）。桌面端与安卓端同一套。\n\n修复：**点引用块跳回原消息时整个主界面上移、顶部按钮点不到**。`scrollIntoView()` 会把外层 `overflow: hidden` 的 `.panel` / `body` 一起程序化滚动；现在只改会话记录区自己的 `scrollTop`（`centerInScroller`），外层一动不动。",
-  "pubDate": "2026-12-01T07:32:01Z",
+  "version": "0.3.7",
+  "versionCode": 3007,
+  "notes": "新增：**会话表情包收藏 + 输入联想**。输入行的「＋」菜单新增「表情」：两行横向滑动、左上角「＋」从本机多选添加、hover/长按大图预览、仅「管理」多选删除，点一张立即按普通图片消息发送并收起收藏框；收藏只在本机，静态图压到最长边 512px / 512KB（透明通道保留，动画超限明确拒绝，不静默压成静态），缩略图单独缓存。桌面端与安卓端共用一套面板与存储。图片消息右键 / 长按另有「收藏为表情」。设置里的「联网补足表情」开关（默认关）只控制斗图啦；本地 ChineseBQB 候选始终先显示、不等网络。输入停顿 300ms 后在输入框上方浮一条可左右滑动的候选，本地候选之后，联网开关打开时追加斗图啦全部结果（无 API key、不经过开发者服务器；目标站点会看到本机 IP；表情网络请求直连、不走系统代理，斗图啦单次最多等 4s），无角标、无左右箭头，点选直接发送且不清空输入文字。候选层每次出新结果都滚到最左（第一张左侧保留面板内边距）；点选后立即收起；候选条按滚动分批显示、不设总数上限；只有进入可视区的条目才后台预取原图并压成发送副本（并发 2），点选通常不再等下载/压缩；每张缩略图标「本地 / 联网」；桌面 hover / 安卓长按弹大图，移动到下一条自动切换；鼠标可按住拖动横滑，滚轮仍然可用。",
+  "pubDate": "2026-12-08T10:24:23Z",
   "desktop": {
     "windows-x86_64": {
-      "size": 18859008,
-      "sha256": "7f87390837369bbec22ddf28945b19896b876ef4f0d8ce40139656ae36a3a9db",
-      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NHI5Y3hwamk5ZmZsL0cyS0gyY25BaUQzN2FXaG55M3N6Z0FoMDVneHVlMXlzTWhjSGhYdXhhSDd6bjlIUldkejNDR1l4T0IxbStORktURVlzSWRGNlF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MTEwMzIxCWZpbGU6b3JiZHJvcC5leGUKWmpTZUxWemFJSGZMTG5tTjhNVkpxV3Vqcm1XSTlLM29jeFJ1YmsxRU0zR3JzOTF2cjFGc2w3THVrK1hsWUpncVpmQUFvOEhGbklRU2wxRFJQaUZkQnc9PQo=",
+      "size": 19033600,
+      "sha256": "8b8e652c270ec8c3014c4cca40ca3e99c5b9e2a1f5025582f5873d509c5c9856",
+      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NGdIYnNFQWNEQkNkN0oycG4rN1hpS1YyQWZqaDRXeFd1azVxVWtyNDYyeVNuNC9wZ0FPemVKTnp4QjZLYWMzOVg0SlNNM3JWZzNUSGZvcXltZks0cndzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NzI1NDYzCWZpbGU6b3JiZHJvcC5leGUKQjZOVVhnc0RoeVp3ZHI2emd3eXZ1M3Z0YVdFYklWbFNpTnV0SjltVGpiSG5vSWRkcmd0czRlRXRYLytsQzRmODhxVi95TUUrZi90SytWVXhMSVVxQ3c9PQo=",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.3.6/OrbDrop_0.3.6_windows_x64.exe",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.3.6/OrbDrop_0.3.6_windows_x64.exe"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.3.7/OrbDrop_0.3.7_windows_x64.exe",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.3.7/OrbDrop_0.3.7_windows_x64.exe"
       ]
     }
   },
   "android": {
     "universal": {
-      "size": 31800343,
-      "sha256": "ef6f00eee4166bd8d6797c96bf4b91f2a0a0e6b5c1f626c6176c4ca3cc54fc16",
+      "size": 32109655,
+      "sha256": "57cd72fbfb4e39cb717f6adfd0e89316b94f442f6df608d992b29fda557e1fe8",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.3.6/OrbDrop_0.3.6_android_universal.apk",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.3.6/OrbDrop_0.3.6_android_universal.apk"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.3.7/OrbDrop_0.3.7_android_universal.apk",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.3.7/OrbDrop_0.3.7_android_universal.apk"
       ]
     },
     "arm64-v8a": {
-      "size": 9815735,
-      "sha256": "354a551ae2c376ce1dd20a75d942ba47393bfbde6240a1ba13663175a5059d13",
+      "size": 9921799,
+      "sha256": "699b26ea4e6e4a4c59b64532bd7490357c57ff841e057f7a48c2f6b2fbd44f21",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.3.6/OrbDrop_0.3.6_android_arm64.apk",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.3.6/OrbDrop_0.3.6_android_arm64.apk"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.3.7/OrbDrop_0.3.7_android_arm64.apk",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.3.7/OrbDrop_0.3.7_android_arm64.apk"
       ]
     }
   }
