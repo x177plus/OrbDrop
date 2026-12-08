@@ -206,8 +206,8 @@ input { font: inherit; }
 .orb-badge {
   position: absolute;
   top: -4px; right: -4px;
-  width: 22px; height: 22px;
-  border-radius: 50%;
+  min-width: 22px; height: 22px; padding: 0 5px;
+  border-radius: 999px;
   background: rgb(0, 94, 51);
   color: var(--surface);
   display: flex; align-items: center; justify-content: center;
@@ -315,9 +315,12 @@ input { font: inherit; }
      两端各让 8 之后干净区还有 51px，够当前页 + 上下各一颗邻点都完整可读。 */
   --rq-track-h: 67px;
   --rq-track-fade: 8px;
-  /* 角标（宽体圆角矩形）：高度自卡片上沿下探到设备名底部，宽度按卡片宽高比推导（176:134） */
+  /* 角标（宽体圆角矩形）：高度自卡片上沿下探到设备名底部；宽度略窄于卡片宽高比，
+     让设备名与列表文字列更齐，同时保留与圆球圆形角标的家族差异。 */
   --rq-badge-h: 28px;
-  --rq-badge-w: calc(var(--rq-badge-h) * 1.31);
+  /* 1.31 是卡片宽高比；收窄到 1.12 后设备名左移约 5px，和列表文字列更齐，
+     同时仍保留「宽体角标」与圆球圆形角标的家族差异。 */
+  --rq-badge-w: calc(var(--rq-badge-h) * 1.12);
   --rq-badge-r: 12px;
   --rq-badge-fs: 13px;
   /* 贴边收起态那两列的宽度与间距（`.rq-dock`：**图标 + 设备名同一列** / `ip:port` 一列）：
@@ -374,7 +377,7 @@ input { font: inherit; }
 .rq-head { display: grid; gap: 1px; min-height: var(--rq-head-h); padding: 0 2px; }
 /* 设备名左右各让出角标压住的那一段：角标内侧侵占宽度 = 角标宽 − 5px 出格，再留 5px 间距 */
 /* 左上角那一格是**常驻位**：没通知时是项目 logo，有通知时让位给数字。通知角标
-   （`.rq-shellbadge.is-alert`：`top/left: -5px`、28 高 × 1.31 宽、圆角 12）正落在设备名行左边
+   （`.rq-shellbadge.is-alert`：`top/left: -5px`、28 高 × 1.12 宽、圆角 12）正落在设备名行左边
    那段让位里 —— 角标一出现就**整个盖住** logo，这是刻意的，不是 bug。
    所以 logo 只能取 12px 再上提 1px：行盒（实测 y 9–24.2、高 15.2）的中心比角标矩形
    （y −5–23）低，12px 直接居中的话右下角会切进角标的右下圆弧 0.06px；上提 1px 后四角

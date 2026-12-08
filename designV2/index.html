@@ -107,9 +107,6 @@ h1 { margin: 0; font-family: var(--font-display); font-size: clamp(28px, 3.1vw, 
 .studio-meta { display: flex; align-items: center; gap: 8px; color: var(--studio-muted); font-size: 11px; }
 .studio-meta .pill { padding: 3px 8px; border-radius: 999px; background: rgba(255,255,255,.62); border: 1px solid rgba(16,23,34,.07); }
 .studio-meta .pill b { color: var(--studio-ink); font-weight: 650; }
-.studio-link { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px; background: var(--accent-soft); border: 1px solid rgba(31,111,235,.16); color: var(--accent-deep); font-size: 11px; font-weight: 650; }
-.studio-link:hover { background: #dcecff; }
-.studio-link .ic { width: 13px; height: 13px; }
 
 .screen-nav { display: flex; gap: 5px; align-items: center; padding: 6px; margin: 0 0 18px; overflow-x: auto; scrollbar-width: none; background: rgba(255,255,255,.62); border: 1px solid rgba(16,23,34,.08); border-radius: 15px; box-shadow: 0 4px 16px -12px rgba(16,28,46,.2); backdrop-filter: blur(16px); }
 .screen-nav::-webkit-scrollbar { display: none; }
@@ -164,12 +161,12 @@ h1 { margin: 0; font-family: var(--font-display); font-size: clamp(28px, 3.1vw, 
 .orb-wrap { position: absolute; left: 8px; bottom: 118px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .orb-link { position: absolute; left: 68px; bottom: 166px; width: 74px; height: 1px; background: repeating-linear-gradient(to right, rgba(16,23,34,.18) 0 4px, transparent 4px 8px); transform: rotate(-16deg); transform-origin: left center; }
 .orb-link::after { content: ""; position: absolute; right: -2px; top: -3px; width: 6px; height: 6px; border-top: 1px solid rgba(16,23,34,.25); border-right: 1px solid rgba(16,23,34,.25); transform: rotate(45deg); }
-.orb { position: relative; width: 62px; height: 62px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: linear-gradient(145deg, #3b8ef8, #1260d8 54%, #0a3c8d); box-shadow: 0 14px 26px -10px rgba(15, 70, 160, .72), inset 0 1px 0 rgba(255,255,255,.34), 0 0 0 1px rgba(255,255,255,.25); }
-.orb::before { content: ""; position: absolute; inset: -9px; border-radius: 50%; border: 1px solid rgba(31,111,235,.22); animation: breathe 4.2s ease-in-out infinite; }
-.orb svg { width: 31px; height: 31px; }
-.orb-badge { position: absolute; top: -4px; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 999px; display: grid; place-items: center; border: 2px solid #eef3f9; color: #fff; font-family: var(--font-mono); font-size: 9px; font-weight: 800; line-height: 1; }
-.orb-badge.left { left: -5px; background: var(--warn); }
-.orb-badge.right { right: -5px; background: var(--ok); }
+.orb { position: relative; width: 62px; height: 62px; border-radius: 50%; display: grid; place-items: center; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); }
+.orb::before { content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 1px solid var(--accent); opacity: .65; animation: breathe 3.2s ease-in-out infinite; }
+.orb svg { width: 30px; height: 30px; }
+.orb-badge { position: absolute; top: -4px; min-width: 22px; height: 22px; padding: 0 5px; border-radius: 999px; display: grid; place-items: center; border: 2px solid var(--surface); color: #fff; font-family: var(--font-mono); font-size: 12px; font-weight: 700; line-height: 1; }
+.orb-badge.left { left: -4px; background: var(--warn); }
+.orb-badge.right { right: -4px; background: var(--ok); }
 .orb-note { color: var(--studio-muted); font-size: 10px; font-weight: 600; letter-spacing: .03em; text-align: center; line-height: 1.35; }
 .orb-note b { display: block; color: var(--studio-ink); font-size: 10.5px; }
 
@@ -772,7 +769,6 @@ button.row:active { background: #f1f5f9; }
         <span class="pill">448 × 620 panel</span>
         <span class="pill">390 × 844 phone</span>
       </div>
-      <a class="studio-link" href="floating.html">悬浮窗设计 <svg class="ic"><use href="#i-external"/></svg></a>
     </div>
   </header>
 
@@ -808,15 +804,13 @@ button.row:active { background: #f1f5f9; }
       <div class="desktop-stage">
         <div class="orb-wrap" aria-label="悬浮球保持现状">
           <div class="orb">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>
-              <ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(-28 12 12)"/>
-              <ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(32 12 12)" opacity=".6"/>
+            <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+              <path fill-rule="evenodd" clip-rule="evenodd" d="M16 2.6A13.4 13.4 0 1 0 16 29.4A13.4 13.4 0 1 0 16 2.6ZM13 9.4H16.4A6.6 6.6 0 0 1 16.4 22.6H13Z" fill="var(--accent)"/>
             </svg>
             <span class="orb-badge left">3</span>
             <span class="orb-badge right">2</span>
           </div>
-          <div class="orb-note"><b>悬浮形态独立设计</b>见「悬浮窗设计」</div>
+          <div class="orb-note"><b>悬浮窗保持原样</b>拖入即共享</div>
         </div>
         <div class="orb-link" aria-hidden="true"></div>
         <div class="panel-window">
