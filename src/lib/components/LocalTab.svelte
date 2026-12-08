@@ -10,6 +10,7 @@
   import { fetchTree } from '$lib/api';
   import type { ShareItem } from '$lib/types';
   import { t } from '$lib/i18n.svelte';
+  import Icon from '$lib/components/Icon.svelte';
 
   let {
     onToast,
@@ -137,110 +138,110 @@
   const ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h8l5 5v13H6V3Z"/></svg>';
 </script>
 
-<button class="dropzone" onclick={onAddShare}>
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M12 3v12M6 9l6 6 6-6M5 19h14"/>
-  </svg>
-  {t('拖入文件或文件夹，点击添加共享项')}
-</button>
+<div class="ua-page ua-local">
+  <section class="ua-section">
+    <div class="ua-drop-hint">
+      <Icon name="download" />
+      {t('拖入文件或文件夹到悬浮球，也可在这里添加共享项')}
+    </div>
+    <button class="ua-btn ua-btn-primary ua-btn-block ua-add-share" type="button" onclick={onAddShare}>
+      <Icon name="plus" />
+      {t('添加共享项')}
+    </button>
+    {#if connectedDevices.length > 0}
+      <p class="ua-inline-note">
+        <span class="ua-dot live"></span>
+        <span>{t('{names} 已连接：在共享项上打开广播开关，对端才能看到', { names: connectedDevices.map(d => t('「{name}」', { name: deviceShortName(d) })).join(t('、')) })}</span>
+      </p>
+    {/if}
+  </section>
 
-<!-- 文案按**实际行为**写：`add_share` 落盘时 `broadcastEnabled` 是 false（`config.rs` 的
-     `ShareItem::new`），所以"添加即自动广播"是不成立的 —— 要让人看到得自己打开那一项的开关。 -->
-{#if connectedDevices.length > 0}
-  <p class="bcast-hint">
-    <span class="dot live"></span>
-    <span>{t('{names} 已连接：在共享项上打开广播开关，对端才能看到', { names: connectedDevices.map(d => t('「{name}」', { name: deviceShortName(d) })).join(t('、')) })}</span>
-  </p>
-{/if}
+  <section class="ua-section">
+    <header class="ua-section-head">
+      <span>{t('本机共享')}</span>
+      <span class="num">{t('{n} 项', { n: totalShares })}</span>
+    </header>
 
-<div class="list-label">
-  <span>{t('本机共享')}</span>
-  <span class="num">{t('{n} 项', { n: totalShares })}</span>
-</div>
-
-{#if totalShares === 0}
-  <div class="empty">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v11Z"/>
-    </svg>
-    <p>{t('还没有共享项')}</p>
-    <p class="e-sub">{t('拖入文件或文件夹到悬浮球即可添加共享项，并可选择广播至长连接设备。')}</p>
-  </div>
-{:else}
-  <ul class="share-list">
-    {#each shares as share (share.id)}
-      {@const dir = share.isDir}
-      {@const ts = treeState(share.id)}
-      <li
-        class="share-item"
-        class:folder={dir}
-        class:open={ts.expanded}
-        data-id={share.id}
-        oncontextmenu={(e) => openCtx(e, e.currentTarget, share)}
-      >
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          class="share-row"
-          title={dir ? t('双击展开「{name}」', { name: share.name }) : t('双击打开「{name}」', { name: share.name })}
-          ondblclick={(e) => shareDblClick(e, share)}
-          use:dragOut={{ source: { shareId: share.id, path: '', name: share.name, isDir: dir }, onMessage: onToast }}
-        >
-          {#if dir}
-            <button class="chev" onclick={() => toggleTree(share.id)} aria-label={t('展开')}>{@html ICON_CHEVRON}</button>
-          {:else}
-            <button class="chev" style="visibility:hidden">{@html ICON_CHEVRON}</button>
-          {/if}
-          <span class="f-icon">{@html dir ? ICON_FOLDER : ICON_FILE}</span>
-          <div class="s-main">
-            <div class="s-name">{share.name}</div>
-            <div class="s-meta">
-              <span class="num">{share.path}</span>
-            </div>
-          </div>
-          <div class="s-acts">
-            {#if connectedDevices.length > 0 && share.broadcastEnabled}
-              <span class="bcast-chip" title={t('自动广播至 {names}', { names: connectedDevices.map(d => t('「{name}」', { name: deviceShortName(d) })).join(t('、')) })}>
-                <span class="dot live"></span>{t('{n}台设备', { n: connectedDevices.length })}
-              </span>
-            {/if}
-            <label class="switch" title={t('向设备广播')}>
-              <input
-                type="checkbox"
-                checked={share.broadcastEnabled}
-                onchange={(e) => void handleBroadcastToggle(
-                  share.id,
-                  (e.currentTarget as HTMLInputElement).checked,
-                  e.currentTarget as HTMLInputElement,
-                )}
-              />
-              <span class="track"></span>
-            </label>
-          </div>
+    {#if totalShares === 0}
+      <div class="ua-card">
+        <div class="ua-empty">
+          <Icon name="folder" />
+          <p>{t('还没有共享项')}</p>
+          <p class="ua-empty-sub">{t('拖入文件或文件夹到悬浮球即可添加共享项，并可选择广播至长连接设备。')}</p>
         </div>
-
-        {#if dir}
-          <div class="tree">
-            <div class="tree-inner">
-              {#if ts.loading}
-                <div class="node"><span class="n-name" style="color:var(--muted)">{t('加载中…')}</span></div>
-              {:else if ts.error}
-                <div class="node"><span class="n-name" style="color:var(--warn)">{ts.error}</span></div>
-              {:else if ts.expanded && ts.entries.length === 0}
-                <div class="node"><span class="n-name" style="color:var(--muted)">{t('空目录')}</span></div>
-              {:else if ts.expanded}
-                {#each ts.entries as entry (entry.name)}
-                  <TreeNode
-                    shareId={share.id}
-                    {entry}
-                    level={1}
-                    {refreshSignal}
-                  />
-                {/each}
+      </div>
+    {:else}
+      <ul class="ua-card ua-list ua-share-list">
+        {#each shares as share (share.id)}
+          {@const dir = share.isDir}
+          {@const ts = treeState(share.id)}
+          <li
+            class="share-item ua-share-item"
+            class:folder={dir}
+            class:open={ts.expanded}
+            data-id={share.id}
+            oncontextmenu={(e) => openCtx(e, e.currentTarget, share)}
+          >
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              class="ua-share-row"
+              title={dir ? t('双击展开「{name}」', { name: share.name }) : t('双击打开「{name}」', { name: share.name })}
+              ondblclick={(e) => shareDblClick(e, share)}
+              use:dragOut={{ source: { shareId: share.id, path: '', name: share.name, isDir: dir }, onMessage: onToast }}
+            >
+              {#if dir}
+                <button class="ua-rowchev" class:open={ts.expanded} type="button" onclick={() => toggleTree(share.id)} aria-label={t('展开')}>
+                  <Icon name="chev" />
+                </button>
+              {:else}
+                <span class="ua-rowchev" aria-hidden="true"></span>
               {/if}
+              <span class="ua-filetile" class:folder={dir}>
+                <Icon name={dir ? 'folder' : 'file'} />
+              </span>
+              <span class="ua-rowmain">
+                <span class="ua-rowtitle">{share.name}</span>
+                <span class="ua-rowsub num">{share.path}</span>
+              </span>
+              <span class="ua-share-actions">
+                <label class="switch" title={t('向设备广播')}>
+                  <input
+                    type="checkbox"
+                    checked={share.broadcastEnabled}
+                    onchange={(e) => void handleBroadcastToggle(
+                      share.id,
+                      (e.currentTarget as HTMLInputElement).checked,
+                      e.currentTarget as HTMLInputElement,
+                    )}
+                  />
+                  <span class="track"></span>
+                </label>
+                <button class="ua-iconbtn" type="button" aria-label={t('共享项操作')} title={t('共享项操作')} onclick={(e) => openCtx(e, e.currentTarget, share)}>
+                  <Icon name="more" />
+                </button>
+              </span>
             </div>
-          </div>
-        {/if}
-      </li>
-    {/each}
-  </ul>
-{/if}
+
+            {#if dir}
+              <div class="tree" class:open={ts.expanded}>
+                <div class="tree-inner">
+                  {#if ts.loading}
+                    <div class="node"><span class="n-name" style="color:var(--muted)">{t('加载中…')}</span></div>
+                  {:else if ts.error}
+                    <div class="node"><span class="n-name" style="color:var(--warn)">{ts.error}</span></div>
+                  {:else if ts.expanded && ts.entries.length === 0}
+                    <div class="node"><span class="n-name" style="color:var(--muted)">{t('空目录')}</span></div>
+                  {:else if ts.expanded}
+                    {#each ts.entries as entry (entry.name)}
+                      <TreeNode shareId={share.id} {entry} level={1} {refreshSignal} />
+                    {/each}
+                  {/if}
+                </div>
+              </div>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+</div>

@@ -53,9 +53,11 @@
   {/if}
 
   {#if selected}
-    {#key selected.id}
-      <PeerTab device={selected} headless {onToast} />
-    {/key}
+    <section class="ua-section">
+      {#key selected.id}
+        <PeerTab device={selected} headless {onToast} />
+      {/key}
+    </section>
   {:else}
     <div class="ua-empty">
       <Icon name="devices" />

@@ -330,5 +330,6 @@
   "正在读取下载目录…": "Reading the download folder…",
   "还没有接收的文件": "No received files yet",
   "到设置里选择一个下载目录。": "Choose a download folder in Settings.",
-  "收件目录由设置里的「下载目录」决定。": "The inbox follows the download folder in Settings."
+  "收件目录由设置里的「下载目录」决定。": "The inbox follows the download folder in Settings.",
+  "拖入文件或文件夹到悬浮球，也可在这里添加共享项": "Drop files or folders onto the floating orb, or add a shared item here."
 }

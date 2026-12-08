@@ -199,17 +199,22 @@
 </div>
 {/if}
 
-<div class="list-label">
-  <span>{t('共享项')}</span>
-  <span class="browse-label-actions">
-    <span class="num">{t('{n} 项', { n: shares.items.length })}</span>
-    {#if headless}
-      <button class="icon-btn" onclick={refresh} aria-label={t('刷新共享项')} title={t('刷新共享项')}>
+{#if headless}
+  <div class="ua-section-head">
+    <span>{t('共享项')}</span>
+    <span class="ua-head-actions">
+      <span class="num">{t('{n} 项', { n: shares.items.length })}</span>
+      <button class="ua-iconbtn" onclick={refresh} aria-label={t('刷新共享项')} title={t('刷新共享项')}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>
       </button>
-    {/if}
-  </span>
-</div>
+    </span>
+  </div>
+{:else}
+  <div class="list-label">
+    <span>{t('共享项')}</span>
+    <span class="num">{t('{n} 项', { n: shares.items.length })}</span>
+  </div>
+{/if}
 
 {#if shares.error}
   <div class="empty">

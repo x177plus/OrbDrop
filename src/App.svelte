@@ -4481,7 +4481,7 @@
             {t('本机')}{#if localCount > 0}<span class="num">{localCount}</span>{/if}
           </button>
           <button class="ua-seg" class:active={panelSeg === 'browse'} type="button" role="tab" aria-selected={panelSeg === 'browse'} onclick={() => (panelSeg = 'browse')}>
-            {t('浏览')}{#if browsers.length > 0}<span class="num">{browsers.length}</span>{/if}
+            {t('浏览')}
           </button>
         </div>
       {/if}

@@ -206,10 +206,6 @@
       <span>{t('已接收文件')}</span>
       <span class="ua-head-actions">
         <span class="num">{t('{n} 个', { n: received.length })}</span>
-        <button class="ua-textbtn" type="button" onclick={() => void loadReceived()}>{t('刷新')}</button>
-        {#if receivedDir}
-          <button class="ua-textbtn" type="button" onclick={() => void openReceivedDir()}>{t('打开目录')}</button>
-        {/if}
       </span>
     </header>
 
@@ -241,6 +237,11 @@
         <Icon name="inbox" />
         <p>{t('还没有接收的文件')}</p>
         <p class="ua-empty-sub">{receivedDir ? t('下载目录：{dir}', { dir: receivedDir }) : t('到设置里选择一个下载目录。')}</p>
+      </div>
+    {/if}
+    {#if receivedDir}
+      <div class="ua-inbox-foot">
+        <button class="ua-textbtn" type="button" onclick={() => void openReceivedDir()}>{t('打开目录')}</button>
       </div>
     {/if}
   </section>
