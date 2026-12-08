@@ -5,7 +5,7 @@
   import { t, setLanguagePreference, adoptLanguagePreference, normalizePreference, type Locale } from "$lib/i18n.svelte";
   import type { AppSettings, KeepAliveState, RelayTraffic } from "$lib/types";
   import * as devices from "$lib/stores/devices.svelte";
-  import {
+    import {
     getLocalSendStatus,
     localSendStatusView,
     refreshLocalSendStatus,
@@ -53,6 +53,8 @@
    */
   let deviceSubdir = $state(true);
   let autoBroadcast = $state(false);
+  /** 本地候选不足时是否联网用斗图啦补足（后端 `AppSettings.stickerSuggestEnabled`，默认关）。 */
+  let stickerSuggest = $state(false);
   /**
    * 「传输」两项（后端 `AppSettings.transferWorkers` / `transferBlockMb`）：与下载模式同一路数 ——
    * 不在 `store.form()` 里，是本页自己的编辑态，保存时夹进后端的取值域再写回。
@@ -165,6 +167,7 @@
     autoAcceptPaired = next.autoAcceptPaired;
     deviceSubdir = next.deviceSubdir;
     autoBroadcast = next.autoBroadcastNew;
+    stickerSuggest = next.stickerSuggestEnabled ?? false;
     // 一颗开关两条后端位：任一条开着就显示成开（与桌面端读法一致）。
     relay = next.allowRelay || next.groupRelay;
     transferWorkers = String(next.transferWorkers);
@@ -349,6 +352,7 @@
       autoAcceptPaired,
       deviceSubdir,
       autoBroadcastNew: autoBroadcast,
+      stickerSuggestEnabled: stickerSuggest,
       online,
       // 一颗开关管两条路（与桌面端同一个口径）：替其它设备盲转字节 + 替群聊转消息。
       groupRelay: relay,
@@ -745,6 +749,27 @@
             </label>
           </div>
           <p class="shelp">{t("只影响之后新添加的共享项；已经在列表里的开关一个都不动。")}</p>
+        </div>
+        <div class="srow">
+          <div class="srow-top">
+            <span class="slabel">{t("联网补足表情")}</span>
+            <label class="switch">
+              <input
+                type="checkbox"
+                checked={stickerSuggest}
+                aria-label={t("联网补足表情")}
+                onchange={(e: Event) => {
+                  stickerSuggest = (e.currentTarget as HTMLInputElement).checked;
+                  if (stickerSuggest) {
+                    store.toast(t("开启后，本地候选先显示，斗图啦的搜索结果随后联网追加；目标站点会看到本机 IP。"), "check");
+                  }
+                  scheduleSave();
+                }}
+              />
+              <span class="track"></span>
+            </label>
+          </div>
+          <p class="shelp">{t("本地 ChineseBQB 始终可用并先显示；打开后联网搜索斗图啦，结果追加在后面。")}</p>
         </div>
       </div>
     </div>

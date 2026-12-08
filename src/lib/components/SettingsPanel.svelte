@@ -7,8 +7,9 @@
   import LanguageSelect from '$lib/components/LanguageSelect.svelte';
   import UpdateNotes from '$lib/components/UpdateNotes.svelte';
   import Logo from '$lib/components/Logo.svelte';
+  import ShortcutRecorder from '$lib/components/ShortcutRecorder.svelte';
   import { getSettings, loadSettings, updateSettings } from '$lib/stores/settings.svelte';
-  import {
+    import {
     getLocalSendStatus,
     localSendStatusView,
     refreshLocalSendStatus,
@@ -93,11 +94,24 @@
   let languagePref = $state<Locale>(normalizePreference(null));
   let autoStart = $state(true);
   /**
+   * 全局显隐快捷键（后端 `AppSettings.toggleShortcut`，F-03）：空串 = 禁用。
+   *
+   * 与其它设置项不同，它**不参与 `update_settings` 的整份保存**：注册是系统动作，
+   * 要「先注册成功再落盘、失败保留旧键」，见 `ShortcutRecorder` 与后端 `shortcut::set`。
+   */
+  let toggleShortcut = $state('');
+  /**
    * 新添加的目录/文件默认开播（后端 `AppSettings.autoBroadcastNew`，默认关）。
    * 只影响之后新登记的共享项，已在列表里的开关不受影响。
    */
   let autoBroadcastNew = $state(false);
-/**
+  /**
+   * 本地候选不足时是否联网用斗图啦补足（后端 `AppSettings.stickerSuggestEnabled`，**默认关**）。
+   *
+   * 本地 ChineseBQB 始终可用，不受这颗开关影响；关着时只是不把输入发给任何站点。
+   */
+  let stickerSuggestEnabled = $state(false);
+  /**
    * 允许本机替别人中转（后端 `AppSettings.allowRelay` + `groupRelay`，**默认开**）。
    *
    * **一个开关管住"本机替别人做事"的两条路**：① 替其它设备盲转字节（两台设备单播不通但
@@ -279,7 +293,9 @@
     languagePref = normalizePreference(s.language);
     adoptLanguagePreference(s.language);
     autoStart = s.autoStart;
+    toggleShortcut = s.toggleShortcut ?? '';
     autoBroadcastNew = s.autoBroadcastNew;
+    stickerSuggestEnabled = s.stickerSuggestEnabled ?? false;
     relay = s.allowRelay || s.groupRelay;
     transferWorkers = s.transferWorkers;
     transferBlockMb = s.transferBlockMb;
@@ -432,6 +448,7 @@
       language: languagePref,
       autoStart,
       autoBroadcastNew,
+      stickerSuggestEnabled,
       // 一颗开关管两条路：替其它设备盲转字节 + 替群聊转消息（`allowRelay` / `groupRelay`）。
       groupRelay: relay,
       allowRelay: relay,
@@ -755,6 +772,18 @@
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
     <div class="field">
+      <label>{t('全局快捷键')}<Hint>
+        {t('按下可展开或收起主面板。Windows / Linux 默认 Alt + `，macOS 默认 Control + Option + `；这些组合刻意避开输入法、微信截图、VS Code 终端等常用键。点击后按下新的组合键。')}
+      </Hint></label>
+      <ShortcutRecorder
+        {open}
+        value={toggleShortcut}
+        onChanged={(s) => (toggleShortcut = s.toggleShortcut ?? '')}
+        onToast={onToast}
+      />
+    </div>
+    <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="field">
       <label>{t('开机自启')}</label>
       <div style="display:flex; align-items:center; justify-content:space-between;">
         <span style="font-size:var(--fs-sm); color:var(--muted);">{t('登录后自动启动 OrbDrop')}</span>
@@ -787,6 +816,32 @@
             data-autobroadcast
             onchange={(e: Event) => {
               autoBroadcastNew = (e.currentTarget as HTMLInputElement).checked;
+              scheduleSave();
+            }}
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+    </div>
+    <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="field">
+      <label>{t('联网补足表情')}<Hint>
+        {t('本地 ChineseBQB 始终可用：在输入框上方先显示本地候选，点一张就按普通图片消息直接发送，不等网络。')}<br />
+        {t('打开后，本地候选先显示，斗图啦 HTML 搜索的结果随后追加在后面；不设数量上限（只读公开页面，可能受对方反爬影响；某些查询没有结果）。')}<br />
+        {t('默认关闭；关着时不会把输入发给任何站点，本地候选照常显示。首次使用会下载一次本地索引（约 3.3 MB，7 天缓存），与这颗开关无关。')}
+      </Hint></label>
+      <div style="display:flex; align-items:center; justify-content:space-between;">
+        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('本地候选之后追加联网结果')}</span>
+        <label class="switch">
+          <input
+            type="checkbox"
+            checked={stickerSuggestEnabled}
+            data-sticker-suggest
+            onchange={(e: Event) => {
+              stickerSuggestEnabled = (e.currentTarget as HTMLInputElement).checked;
+              if (stickerSuggestEnabled) {
+                onToast(t('开启后，本地候选先显示，斗图啦的搜索结果随后联网追加；目标站点会看到本机 IP。'));
+              }
               scheduleSave();
             }}
           />

@@ -378,9 +378,9 @@ export async function stopOutgoingFile(msg: ChatFileMsg): Promise<void> {
 /**
  * 刚选好、等着落进输入区的那几张图（`null` = 没有）。
  *
- * **为什么要过 store 这一道**：选图片是由底板（`AttachSheet`）发起的，而"把图插进输入框"
- * 只有会话子屏做得到（`contenteditable` 那个元素在它手上，见 `ChatScreen.svelte`）。底板因此
- * 只把结果放这儿，由会话子屏取走 —— 比让 store 攥着一个 DOM 回调干净，也比让底板自己去
+ * **为什么要过 store 这一道**：选图片是由会话里那颗「＋」的菜单发起的，而"把图插进输入框"
+ * 只有会话子屏做得到（`contenteditable` 那个元素在它手上，见 `ChatScreen.svelte`）。菜单因此
+ * 只把结果放这儿，由会话子屏取走 —— 比让 store 攥着一个 DOM 回调干净，也比让菜单自己去
  * `querySelector` 找那个输入框牢靠。
  *
  * **带着 `key` 一起存**：等结果回来时用户可能已经退到别的会话去了（选图那一步在系统选择器
@@ -1044,7 +1044,6 @@ export type Sheet =
   | { kind: "remarkDevice"; peerId: string }
   | { kind: "fileActions"; entry: InboxEntry }
   | { kind: "chatActions"; key: string }
-  | { kind: "attach" }
   | { kind: "appPicker" }
   | { kind: "convo" }
   | { kind: "editRecipients"; key: string }

@@ -2062,13 +2062,78 @@ input { font: inherit; }
 .chat-quote-draft .cqd-x svg { width: 12px; height: 12px; }
 .chat-plus, .chat-send { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; transition: background 0.15s ease, color 0.15s ease, transform 0.06s ease, opacity 0.15s ease; }
 .chat-plus { background: var(--fg-soft); color: var(--muted); }
-.chat-plus:hover { background: rgba(23, 121, 225, 0.14); color: var(--accent); }
+.chat-plus:hover { background: rgba(14, 18, 23, 0.10); color: var(--fg); }
 .chat-send { background: var(--accent-deep); color: var(--surface); }
 .chat-send:hover { background: var(--accent-deeper); }
 .chat-send:disabled { opacity: 0.38; cursor: default; }
 .chat-plus:active, .chat-send:not(:disabled):active { transform: scale(0.94); }
-.chat-plus svg { width: 16px; height: 16px; }
+.chat-plus svg { width: 16px; height: 16px; transition: transform 0.16s ease; }
 .chat-send svg { width: 15px; height: 15px; }
+/* 「＋」展开时：按钮进入激活态，图标转成 × —— 再点一下就是收起（非模态菜单，没有别的关闭键）。 */
+.chat-plus.on { position: relative; z-index: 32; background: var(--accent-soft); color: var(--accent-deep); }
+.chat-plus.on svg { transform: rotate(45deg); }
+/* 发送方式菜单：锚在加号上方、右对齐；浮在消息区上，**不改变输入行与消息区的高度**。
+   `right: 48px` = 12px 内边距 + 30px 发送键 + 6px 间距 —— 右边缘与加号对齐。
+   外面那个透明全屏按钮负责"点别处收起"，z-index 在菜单之下。 */
+.attach-scrim {
+  position: fixed; inset: 0; z-index: 30;
+  margin: 0; padding: 0; border: 0; background: transparent; cursor: default;
+}
+/* 层级：遮罩 30 < 加号 32 < 菜单 33。加号必须压在遮罩上面 —— 第二次点它才会落到按钮自己
+   身上（`toggleAttach` 收起），而不是只被遮罩关掉、又被随后的 click 重新打开。 */
+.attach-menu {
+  position: absolute; right: 48px; bottom: calc(100% + 8px); z-index: 33;
+  width: min(300px, calc(100% - 60px));
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface); color: var(--fg);
+  box-shadow: 0 18px 42px -20px rgba(14, 18, 23, 0.35), 0 2px 8px -2px rgba(14, 18, 23, 0.12);
+  transform-origin: 100% 100%;
+  animation: attach-pop 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes attach-pop {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+}
+/* 说明只占一行：图片是草稿，其余是立即发送 —— 这条区别不写出来，用户只能靠试。 */
+.attach-note {
+  grid-column: 1 / -1;
+  margin: 0 2px 2px; padding: 3px 4px 5px;
+  font-size: var(--fs-xxs); line-height: 1.45; text-align: center; color: var(--muted);
+}
+.attach-cell {
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  gap: 7px; padding: 8px 4px 9px;
+  border: 0; border-radius: 9px; background: none;
+  color: inherit; font: inherit; cursor: pointer;
+}
+.attach-cell:hover { background: var(--fg-soft); }
+.attach-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.attach-cell:disabled { opacity: 0.42; cursor: default; }
+.attach-cell:disabled:hover { background: none; }
+.attach-ic {
+  flex: none; width: 32px; height: 32px; border-radius: 9px;
+  display: grid; place-items: center;
+  background: var(--fg-soft); color: var(--muted);
+}
+.attach-ic svg { width: 17px; height: 17px; }
+.attach-ic.image { background: var(--accent-soft); color: var(--accent-deep); }
+.attach-ic.folder { background: rgba(198, 108, 0, 0.12); color: rgb(134, 71, 0); }
+.attach-ic.sticker { background: rgba(24, 160, 120, 0.14); color: rgb(17, 117, 89); }
+.attach-lbl { font-family: var(--font-display); font-size: var(--fs-sm); font-weight: 600; line-height: 1.2; white-space: nowrap; }
+/* 输入联想条：浮在输入行上方，不占输入行高度；宽同会话，高度由组件自己定。
+   `--ss-u` 桌面端 1px（移动端在那边覆盖成 `var(--u)`）。 */
+.sticker-strip-wrap {
+  position: absolute; left: 12px; right: 12px; bottom: calc(100% + 6px); z-index: 20;
+  --ss-u: 1px;
+}
+/* 表情底板：与「＋」菜单同一套锚点；层级 遮罩 30 < 加号 32 < 底板 33。 */
+.sticker-pop {
+  position: absolute; left: 12px; right: 12px; bottom: calc(100% + 8px); z-index: 33;
+  --st-u: 1px;
+  transform-origin: 100% 100%;
+  animation: attach-pop 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
 /* 圆角**钉死 16px**（= 折叠态那 32px 高的一半）：单行时与原来的胶囊一模一样，撑大之后
    一直是 16px 的圆角矩形。写成 `999px` 的话半径会被高度钳到"半个高"——输入区一长高，
    左右两端就跟着变成半圆（胶囊），越拉越不像聊天软件的输入框。 */
@@ -2212,6 +2277,7 @@ input { font: inherit; }
 .chat-compose.bc .chat-input { border-color: rgb(220, 181, 170); }
 .chat-compose.bc .chat-input:focus { box-shadow: 0 0 0 2px var(--bc-soft); border-color: var(--bc); }
 .chat-plus.bc:hover { background: var(--bc-soft); color: var(--bc-deep); }
+.chat-plus.bc.on { background: var(--bc-soft); color: var(--bc-deep); }
 .chat-send.bc { background: var(--bc-deep); }
 .chat-send.bc:hover { background: var(--bc-deeper); }
 
@@ -2242,6 +2308,11 @@ input { font: inherit; }
 
 @media (prefers-reduced-motion: reduce) {
   .orb-stage, .panel, .orb, .orb-arm, .orb-badge, .rq, .rq-card, .rq-dock, .rq-dots, .rq-dotlist, .rq-dot, .rq-shellbadge, .toast, .ctx, .sheet, .dialog, .tree, .chev, .cart-caret, .p-bar i, .pulse, .state-chip .dot, .overlay, .picker-layer, .picker, .pk-spin, .chat-msg, .convo-pop, .foot-msg, .chat-receipt, .mode-opt, .cm-act, .chat-to-latest { transition: none !important; animation: none !important; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attach-menu, .sticker-pop { animation: none; }
+  .chat-plus svg { transition: none; }
 }
 
 /* ↓↓↓ 生成区：高保真颜色（Chrome 111+），老引擎整块跳过 —— 见 scripts/gen-color-tokens.mjs ↓↓↓ */
@@ -2338,7 +2409,6 @@ input { font: inherit; }
   .chat-msg.peer .chat-bubble { background: color-mix(in oklab, var(--fg) 6%, transparent); }
   .chat-msg.picked .chat-bubble { box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 45%, transparent); }
   .chat-per .per.failed { color: color-mix(in oklab, var(--warn) 78%, black); }
-  .chat-plus:hover { background: color-mix(in oklab, var(--accent) 14%, transparent); }
   .convo-mode .cm-act { border: 1px solid color-mix(in oklab, currentColor 38%, transparent); }
   .convo-mode .cm-act:hover { background: color-mix(in oklab, currentColor 14%, transparent); }
   .chat-note { color: color-mix(in oklab, var(--warn) 62%, black); background: color-mix(in oklab, var(--warn) 8%, transparent); }

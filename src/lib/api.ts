@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { ShareItem, AppSettings, PeerDevice, PeerShareItem, TreeEntry, PushInvite, PushBatch, BcTarget, BcStatus, DragOutSource, DragTicket, FsDrive, FsListing, LocalPick, PickerFavorite, PickedFile, InstalledApp, ChatFileMsg, ChatQuote, ChatSnapshot, InboxEntry, SavedFile, RelayTraffic, UpdateState, KeepAliveState, OpenedPage, NotifyState, LocalSendStatus, AndroidShareState, AndroidShareRoot, AndroidShareListing, ShareUpdateEntry } from './types';
+import type { ShareItem, AppSettings, PeerDevice, PeerShareItem, TreeEntry, PushInvite, PushBatch, BcTarget, BcStatus, DragOutSource, DragTicket, FsDrive, FsListing, LocalPick, PickerFavorite, PickedFile, InstalledApp, ChatFileMsg, ChatQuote, ChatSnapshot, InboxEntry, SavedFile, RelayTraffic, UpdateState, KeepAliveState, OpenedPage, NotifyState, LocalSendStatus, ShortcutStatus, AndroidShareState, AndroidShareRoot, AndroidShareListing, ShareUpdateEntry, StickerItem, StickerSearch, StickerSync, StickerFetch, StickerAddInput } from './types';
 import type { ScreenMetrics, ScreenRect } from './orbLayout';
 
 // Share management
@@ -57,7 +57,7 @@ export function getSettings(): Promise<AppSettings> {
   return invoke('get_settings');
 }
 
-export function updateSettings(s: Partial<AppSettings> & { port: number; downloadDir: string; deviceSubdir: boolean; autoAcceptPaired: boolean; downloadMode: string; deviceName: string; language: string; autoStart: boolean; bcExePath: string; autoBroadcastNew: boolean; groupRelay: boolean; allowRelay: boolean; relayMemory: boolean; transferWorkers: number; transferBlockMb: number }): Promise<AppSettings> {
+export function updateSettings(s: Partial<AppSettings> & { port: number; downloadDir: string; deviceSubdir: boolean; autoAcceptPaired: boolean; downloadMode: string; deviceName: string; language: string; autoStart: boolean; bcExePath: string; autoBroadcastNew: boolean; stickerSuggestEnabled?: boolean; groupRelay: boolean; allowRelay: boolean; relayMemory: boolean; transferWorkers: number; transferBlockMb: number }): Promise<AppSettings> {
   return invoke('update_settings', { req: s });
 }
 
@@ -97,6 +97,29 @@ export function localsendRetry(): Promise<void> {
  */
 export function setLanguage(preference: string): Promise<AppSettings> {
   return invoke('set_language', { preference });
+}
+
+// 全局显隐快捷键（F-03）：注册、状态与录制。
+// 与 `updateSettings` 分开：注册是**系统动作**，失败要保留旧键；整份设置保存不该把它
+// 悄悄改掉。设置页的录制流程 = begin → 前端收键 → end（成功保存 / 失败或取消恢复旧键）。
+
+export function getShortcutStatus(): Promise<ShortcutStatus> {
+  return invoke('get_shortcut_status');
+}
+
+/** 改键；空串 = 禁用。后端先注册成功再落盘，失败时旧键继续可用。 */
+export function setToggleShortcut(shortcut: string): Promise<AppSettings> {
+  return invoke('set_toggle_shortcut', { shortcut });
+}
+
+/** 录制开始：临时卸下当前热键，避免按下旧组合时直接触发面板切换。 */
+export function beginShortcutCapture(): Promise<void> {
+  return invoke('begin_shortcut_capture');
+}
+
+/** 录制结束：`shortcut = null` 取消并恢复旧键；空串 = 明确禁用。 */
+export function endShortcutCapture(shortcut: string | null): Promise<AppSettings> {
+  return invoke('end_shortcut_capture', { shortcut });
 }
 
 // 自更新（桌面端 + 安卓端共用同一套后端逻辑，见 `src-tauri/src/update/`）。
@@ -374,6 +397,49 @@ export function savePastedImage(data: string, ext: string): Promise<string> {
 /** 一张落盘的图片 → `data:` URL（会话里的缩略图与「看大图」都用它）。 */
 export function readImageDataUrl(path: string): Promise<string> {
   return invoke('read_image_data_url', { path });
+}
+
+// ── 表情包：本机收藏 + 联想数据源 ────────────────────────────────────────
+
+/** 收藏列表（按最近使用倒序）。 */
+export function stickerList(): Promise<StickerItem[]> {
+  return invoke('sticker_list');
+}
+
+/** 写入一份前端 canvas 压缩后的收藏（原图 + 128px 缩略图）。 */
+export function stickerAdd(item: StickerAddInput): Promise<StickerItem> {
+  return invoke('sticker_add', { ...item });
+}
+
+/** 删除收藏（只删本机文件与索引，不影响已发送的消息）。 */
+export function stickerRemove(ids: string[]): Promise<void> {
+  return invoke('sticker_remove', { ids });
+}
+
+/** 发送/使用后刷新「最近使用」排序。 */
+export function stickerTouch(id: string): Promise<void> {
+  return invoke('sticker_touch', { id });
+}
+
+/** 同步 ChineseBQB 索引（默认 7 天内直接用缓存；force = 强制重下）。 */
+export function stickerBqbSync(force = false): Promise<StickerSync> {
+  return invoke('sticker_bqb_sync', { force });
+}
+
+/** 本地 ChineseBQB 查询：不联网，先展示它，不等斗图啦。 */
+export function stickerSearchLocal(query: string, limit = 8): Promise<StickerSearch> {
+  return invoke('sticker_search_local', { query, limit });
+}
+
+/** 联网补足：只查斗图啦 HTML 搜索；本地结果已经展示后再调。 */
+export function stickerSearchRemote(query: string, limit = 8): Promise<StickerSearch> {
+  return invoke('sticker_search_remote', { query, limit });
+}
+
+
+/** 下载远程表情到临时文件（前端随后读出来压缩/发送）。 */
+export function stickerFetch(source: string, url: string): Promise<StickerFetch> {
+  return invoke('sticker_fetch', { source, url });
 }
 
 /**
@@ -991,6 +1057,17 @@ export function startDragOut(ticket: string): Promise<void> {
 // 悬浮球窗口几何（展开方向 / 夹取）
 export function orbScreenMetrics(): Promise<ScreenMetrics> {
   return invoke('orb_screen_metrics');
+}
+
+/**
+ * 把悬浮球窗口叫到前台并聚焦（见 `orb_window::raise`）。
+ *
+ * 全局热键/托盘落到一条会话时显式叫一次：窗口可见并不意味着它在前台 —— 用户正在别的
+ * 程序里时，面板展开了、键盘焦点却还在原来那个程序（后端热键那条路只在窗口被藏起来/
+ * 最小化时才叫回窗口）。
+ */
+export function orbFocus(): Promise<void> {
+  return invoke('orb_focus');
 }
 
 export function orbSetRect(rect: ScreenRect): Promise<void> {

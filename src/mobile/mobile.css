@@ -531,7 +531,11 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 .cbtn { flex: none; width: calc(40 * var(--u)); height: calc(40 * var(--u)); border-radius: 50%; display: grid; place-items: center; transition: background .15s ease, transform .08s ease; }
 .cbtn .ic { width: calc(19 * var(--u)); height: calc(19 * var(--u)); }
 .cplus { background: var(--fg-soft); color: var(--muted); }
-.cplus:hover { background: var(--accent-soft); color: var(--accent-deep); }
+.cplus:hover { background: rgba(14, 18, 23, .10); color: var(--fg); }
+/* 展开时：按钮进入激活态，+ 转成 ×（再点一下收起；菜单没有另画关闭键）。 */
+.cplus.on { position: relative; z-index: 10; background: var(--accent-soft); color: var(--accent-deep); }
+.cplus .ic { transition: transform .16s ease; }
+.cplus.on .ic { transform: rotate(45deg); }
 .csend { background: var(--accent-deep); color: #fff; }
 .csend:hover { background: var(--accent-deeper); }
 .csend:disabled { opacity: .38; }
@@ -546,6 +550,78 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 }
 .cinput::placeholder { color: var(--muted); }
 .cinput:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+
+/* ── 「＋」的发送方式菜单 ──────────────────────────────────────────────
+   锚在加号上方、右对齐；浮在消息区上，不改变输入行与消息区的高度。
+   `right: 60u` = 12u 内边距 + 40u 发送键 + 8u 间距（与加号右边缘对齐）。
+   外面那颗透明全屏按钮负责"点别处收起"，z-index 在菜单之下。 */
+.attach-scrim {
+  position: absolute; inset: 0; z-index: 8;
+  margin: 0; padding: 0; border: 0; background: transparent;
+  -webkit-tap-highlight-color: transparent;
+}
+.attach-menu {
+  position: absolute; right: calc(60 * var(--u)); bottom: calc(100% + calc(8 * var(--u)));
+  z-index: 11;
+  width: min(calc(320 * var(--u)), calc(100% - calc(72 * var(--u))));
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: calc(4 * var(--u));
+  padding: calc(6 * var(--u));
+  border: 1px solid var(--border); border-radius: calc(16 * var(--u));
+  background: var(--surface); color: var(--fg);
+  box-shadow: 0 calc(18 * var(--u)) calc(42 * var(--u)) calc(-20 * var(--u)) rgba(14, 18, 23, .35),
+    0 calc(2 * var(--u)) calc(8 * var(--u)) calc(-2 * var(--u)) rgba(14, 18, 23, .12);
+  transform-origin: 100% 100%;
+  animation: attach-pop .16s cubic-bezier(.2, .8, .2, 1);
+}
+@keyframes attach-pop {
+  from { opacity: 0; transform: translateY(calc(4 * var(--u))) scale(.98); }
+}
+/* 说明只占一行：图片是草稿，其余是立即发送 —— 这条区别不写出来，用户只能靠试。 */
+.attach-note {
+  grid-column: 1 / -1;
+  margin: 0 calc(2 * var(--u)) calc(2 * var(--u));
+  padding: calc(3 * var(--u)) calc(4 * var(--u)) calc(5 * var(--u));
+  font-size: calc(11 * var(--u)); line-height: 1.4; text-align: center; color: var(--muted);
+}
+.attach-cell {
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  gap: calc(8 * var(--u)); padding: calc(9 * var(--u)) calc(2 * var(--u)) calc(10 * var(--u));
+  border: 0; border-radius: calc(12 * var(--u)); background: none;
+  color: inherit; font: inherit; text-align: center;
+  -webkit-tap-highlight-color: transparent;
+}
+.attach-cell:hover, .attach-cell:active { background: var(--fg-soft); }
+.attach-cell:disabled { opacity: .42; }
+.attach-cell:disabled:hover, .attach-cell:disabled:active { background: none; }
+.attach-ic {
+  flex: none; width: calc(42 * var(--u)); height: calc(42 * var(--u)); border-radius: calc(12 * var(--u));
+  display: grid; place-items: center;
+  background: var(--fg-soft); color: var(--muted);
+}
+.attach-ic .ic { width: calc(21 * var(--u)); height: calc(21 * var(--u)); }
+/* 四个图标的光学高度拉齐：文档本身画得更高（3..21），图片/文件夹略矮（约 5..20）。
+   统一到同一档视觉高度，别让「文件」看起来比旁边三个大一截。 */
+.attach-ic.file .ic { width: calc(19 * var(--u)); height: calc(19 * var(--u)); }
+.attach-ic.image .ic, .attach-ic.folder .ic { width: calc(22 * var(--u)); height: calc(22 * var(--u)); }
+.attach-ic.image { background: var(--accent-soft); color: var(--accent-deep); }
+.attach-ic.folder { background: rgba(180, 98, 0, .14); color: rgb(106, 55, 0); }
+.attach-ic.app { background: var(--bc-soft); color: var(--bc-deep); }
+.attach-ic.sticker { background: rgba(24, 160, 120, .14); color: rgb(17, 117, 89); }
+.attach-lbl { font-size: var(--fs-sm); font-weight: 600; line-height: 1.2; white-space: nowrap; }
+/* 表情联想条：浮在输入行上方，不占输入行高度。 */
+.sticker-strip-wrap {
+  position: absolute; left: calc(12 * var(--u)); right: calc(12 * var(--u));
+  bottom: calc(100% + calc(6 * var(--u))); z-index: 7;
+  --ss-u: var(--u);
+}
+/* 表情底板：与「＋」菜单同一层锚点；遮罩 8 < 加号 10 < 底板 11。 */
+.sticker-pop {
+  position: absolute; left: calc(12 * var(--u)); right: calc(12 * var(--u));
+  bottom: calc(100% + calc(8 * var(--u))); z-index: 11;
+  --st-u: var(--u);
+  transform-origin: 100% 100%;
+  animation: attach-pop .16s cubic-bezier(.2, .8, .2, 1);
+}
 
 /* 富输入区（`.cx`）：里面除了文字还可能有图，所以高度自适应。上下留白取 7u —— 一行文字的
    行盒（约 25.6u）加上它正好落回 40u（`min-height`）：**空着的时候与原来的单行输入一模一样

@@ -9,12 +9,14 @@
   import {
     adoptDomImages,
     applyComposer,
+    captureCaret,
     imageFiles,
     insertImagePicks,
     insertImages,
     isImageName,
     noteComposition,
     paintWhenNotComposing,
+    restoreCaret,
     serializeComposer,
     setCaretEnd,
   } from "$lib/composer";
@@ -24,7 +26,13 @@
   import TransferRing from "$lib/components/TransferRing.svelte";
   import MessageActionsPopover from "./components/MessageActionsPopover.svelte";
   import { t } from "$lib/i18n.svelte";
-  import { untrack } from "svelte";
+  import { getSettings } from "$lib/stores/settings.svelte";
+  import StickerTray from "$lib/components/StickerTray.svelte";
+  import StickerStrip from "$lib/components/StickerStrip.svelte";
+  import StickerPreview from "$lib/components/StickerPreview.svelte";
+  import * as stickers from "$lib/stores/stickers.svelte";
+  import type { PickedFile, StickerItem, StickerPreviewItem, StickerResult } from "$lib/types";
+  import { onDestroy, untrack } from "svelte";
 
   let { convoKey }: { convoKey: string } = $props();
 
@@ -60,6 +68,32 @@
 
   let logEl = $state<HTMLDivElement | null>(null);
   let inputEl = $state<HTMLDivElement | null>(null);
+  /** 输入行右侧那颗「＋」展开的发送方式菜单。 */
+  let attachOpen = $state(false);
+  /** 「表情」底板（收藏 / 添加 / 管理）是否开着；与「＋」菜单互斥。 */
+  let stickerPanelOpen = $state(false);
+  /** 输入法组合中：组合期间不查表情，避免把拼音当 query。 */
+  let composing = $state(false);
+  /** 设置里的「联网补足」：只控制斗图啦，本地 ChineseBQB 始终查。 */
+  const stickerNetworkOn = $derived(!!getSettings()?.stickerSuggestEnabled);
+  /** 输入框里此刻有没有联想用的文字（让结果条能在"无结果"时也露一句）。 */
+  let stickerTextActive = $state(false);
+  const stickerBqbPreparing = $derived(stickers.isBqbPreparing());
+  const stickerFavorites = $derived(stickers.getFavorites());
+  const stickerFavoritesLoading = $derived(stickers.favoritesAreLoading());
+  const stickerFavoritesError = $derived(stickers.favoritesErrorText());
+  const stickerSuggestions = $derived(stickers.getSuggestions());
+  const stickerSuggestionRev = $derived(stickers.suggestionsRevision());
+  const stickerSearching = $derived(stickers.isSearching());
+  const stickerSearchError = $derived(stickers.suggestionError());
+  /** 大图预览：桌面 hover 是临时层，安卓长按是 modal。 */
+  let stickerPreview = $state<{
+    items: StickerPreviewItem[];
+    index: number;
+    modal: boolean;
+  } | null>(null);
+  /** 打开菜单那一刻输入区里的光标/选区（「图片」选完按原位置插）。不参与渲染。 */
+  let savedAttachRange: Range | null = null;
   /** 正开着大图的那条（点缩略图进去，见 `ImageViewer`；`null` = 没开）。 */
   let viewing = $state<ChatItem | null>(null);
   /** 刚点引用块跳过去的那条（闪一下；`''` = 没在闪）。 */
@@ -82,6 +116,11 @@
   const peers = $derived(devices.devicesById(participants));
   /** 有长连接的那几台（"长连接"是这一档唯一的判据）。 */
   const linked = $derived(peers.filter((d) => d.connected).length);
+  /**
+   * 此刻真的能推的那几台：与 `sendFilesToConvo` 的 `d.online` 同一条判据。
+   * 「＋」菜单里的文件 / 文件夹 / 应用靠它置灰；图片永远可用 —— 它只是进草稿，不发网络。
+   */
+  const liveCount = $derived(peers.filter((d) => d.online).length);
   /**
    * **送得到吗**：与设备页那颗点同一档 —— 在线（探活过的）与经中转都算送得到，
    * 只有"离线・无路"才算送不到（那时消息会排队，见 F-95）。
@@ -203,6 +242,10 @@
    * 这里只管界面上的两件事：把输入区重画成 store 里剩下的那几段，以及报结果。
    */
   async function send(): Promise<void> {
+    // 回车/发送键落在「＋」菜单还开着的时候（硬件键盘可以不经过遮罩）：发消息就把菜单收掉。
+    if (attachOpen) closeAttach();
+    stickers.clearSuggestions();
+    stickerTextActive = false;
     try {
       const res = await (localSendThread
         ? chat.sendLocalSendComposer(convoKey)
@@ -264,6 +307,8 @@
    * 字会跑到框首去（图前那一段文字就废了）。
    */
   async function onInput(): Promise<void> {
+    endStickerHover();
+    if (attachOpen) closeAttach();
     const el = inputEl;
     if (!el || adopting) return;
     adopting = true;
@@ -273,6 +318,7 @@
       adopting = false;
     }
     syncDraft();
+    scheduleStickerSuggest();
   }
 
   /** `Ctrl+V` / 长按粘贴里带图时（浏览器那条路给的是字节，安卓给的多半是 `<img>`）：两条都认。 */
@@ -436,16 +482,26 @@
     copyText: string;
     /** LocalSend 会话没有引用这套线上协议：`null` = 小气泡里不摆「引用」。 */
     quote: ChatQuote | null;
+    /** 图片消息的落盘图：非空 = 小气泡里摆「收藏为表情」。 */
+    sticker: { path: string; name: string } | null;
     layout: { left?: number; right?: number; top?: number; bottom?: number };
     above: boolean;
     side: "l" | "r";
   } | null>(null);
 
-  // 安卓返回键先收这颗小气泡（见 `store.setBackCloser`）：它不属于 store，回调由这一屏挂着 ——
-  // 这一屏卸载时（退列表 / 换会话）回调跟着摘掉，返回键照旧退回 tab。回调里读 `msgActions`
-  // 发生在 effect 之外，不会把"开关状态"变成这个 effect 的依赖。
+  // 安卓返回键先收这颗小气泡 / 「＋」菜单（见 `store.setBackCloser`）：它们不属于 store，
+  // 回调由这一屏挂着 —— 这一屏卸载时（退列表 / 换会话）回调跟着摘掉，返回键照旧退回 tab。
+  // 回调里读 `msgActions` / `attachOpen` 发生在 effect 之外，不会把"开关状态"变成依赖。
   $effect(() => {
     store.setBackCloser(() => {
+      if (attachOpen) {
+        closeAttach();
+        return true;
+      }
+      if (stickerPanelOpen) {
+        closeStickerPanel();
+        return true;
+      }
       if (!msgActions) return false;
       closeMessageActions();
       return true;
@@ -525,6 +581,10 @@
     const copyText = chat.copyTextOf(item);
     // 长按不选字（`mobile.css` 关掉了系统选字）：引用的是整条消息；LocalSend 不支持引用。
     const quote = localSendThread ? null : chat.quoteOf(item);
+    const sticker =
+      item.path && (item.kind === "file" ? isImageName(item.name) : item.image)
+        ? { path: item.path, name: item.name ?? "" }
+        : null;
     // 消息可能在按住这 500ms 里被重画掉（列表按 id 复用，理论上还在）：量一个已卸载的节点
     // 只会得到全零矩形，小气泡就跑到左上角去了。
     if (!copyText || !el.isConnected) return;
@@ -546,6 +606,7 @@
     msgActions = {
       copyText,
       quote,
+      sticker,
       side,
       above,
       layout: {
@@ -562,9 +623,171 @@
     };
   }
 
+  /** 小气泡里的「收藏为表情」：把这条图片消息的落盘图压一份进本机表情库。 */
+  function saveMessageSticker(): void {
+    const target = msgActions?.sticker;
+    closeMessageActions();
+    if (!target) return;
+    void stickers
+      .addFavoriteFromPath(target.path, target.name || t("表情"), "chat")
+      .then(() => store.toast(t("已收藏为表情"), "check"))
+      .catch((e) =>
+        store.toast(
+          t("收藏为表情失败：{error}", { error: e instanceof Error ? e.message : String(e) }),
+          "x",
+        ),
+      );
+  }
+
   /** 收起那颗「复制」小气泡（点别处 / 滚记录 / 换尺寸都走这一条）。 */
   function closeMessageActions(): void {
     msgActions = null;
+  }
+
+  /** 收起「＋」菜单（点外面 / Esc / 换会话）。 */
+  function closeAttach(): void {
+    attachOpen = false;
+    savedAttachRange = null;
+  }
+
+  function favoritePreviewItems(): StickerPreviewItem[] {
+    return stickerFavorites.map((item) => ({
+      id: item.id,
+      name: item.name,
+      source: "favorite" as const,
+      path: item.path,
+    }));
+  }
+
+  function suggestionPreviewItems(): StickerPreviewItem[] {
+    return stickerSuggestions.map((item) => ({
+      id: item.id,
+      name: item.title || t("表情"),
+      source: item.source,
+      imageUrl: item.imageUrl,
+      thumbUrl: item.thumbUrl,
+    }));
+  }
+
+  function showFavoritePreview(item: StickerItem, modal: boolean): void {
+    const items = favoritePreviewItems();
+    const index = Math.max(0, items.findIndex((it) => it.id === item.id));
+    stickerPreview = { items, index, modal };
+  }
+
+  function showSuggestionPreview(item: StickerResult, modal: boolean): void {
+    const items = suggestionPreviewItems();
+    const index = Math.max(0, items.findIndex((it) => it.id === item.id));
+    stickerPreview = { items, index, modal };
+  }
+
+  function closeStickerPreview(): void {
+    stickerPreview = null;
+  }
+
+  function endStickerHover(): void {
+    if (stickerPreview && !stickerPreview.modal) stickerPreview = null;
+  }
+
+  function moveStickerPreview(index: number): void {
+    if (stickerPreview) stickerPreview = { ...stickerPreview, index };
+  }
+
+  /** 收起表情底板（不动输入区焦点）。 */
+  function closeStickerPanel(): void {
+    stickerPanelOpen = false;
+    closeStickerPreview();
+  }
+
+  /** 打开表情底板：收「＋」菜单、读收藏；索引在后台同步（失败不挡收藏）。 */
+  function openStickerPanel(): void {
+    closeAttach();
+    closeMessageActions();
+    closeStickerPreview();
+    stickerPanelOpen = true;
+    stickers.clearSuggestions();
+    void stickers.loadFavorites().catch(() => {});
+    stickers.ensureBqbIndex();
+  }
+
+  /** 点「＋」：开/收菜单。开的时候记下输入区光标，图片要按原位置插入。 */
+  function toggleAttach(): void {
+    if (attachOpen) {
+      closeAttach();
+      return;
+    }
+    // 底板开着时，再点「＋」先收底板 —— 与"第二次点加号关掉 pop"同一条规则。
+    if (stickerPanelOpen) {
+      closeStickerPanel();
+      return;
+    }
+    closeMessageActions();
+    attachOpen = true;
+    savedAttachRange = inputEl ? captureCaret(inputEl) : null;
+  }
+
+  /** 加收藏：借系统照片选择器，选中一张压一张；失败逐张 toast。 */
+  async function addStickerFromPicker(): Promise<void> {
+    let files: PickedFile[];
+    try {
+      files = await api.pickFiles("image");
+    } catch (e) {
+      store.failed(t("选择表情图片"), e);
+      return;
+    }
+    for (const f of files) {
+      try {
+        await stickers.addFavoriteFromPath(f.path, f.name || "sticker", "upload");
+      } catch (e) {
+        store.toast(`${f.name || t("表情")}：${e instanceof Error ? e.message : String(e)}`, "x");
+      }
+    }
+  }
+
+  /** 点收藏：立即按普通图片消息发送；失败 toast，底板不关。 */
+  async function sendSticker(item: StickerItem): Promise<void> {
+    closeStickerPanel();
+    try {
+      await stickers.sendFavorite(convoKey, item);
+    } catch (e) {
+      store.failed(t("发送表情"), e);
+    }
+  }
+
+  /** 点联想结果：先收起候选层（视觉上立即完成），再发一条普通图片消息。 */
+  async function sendStickerSuggestion(item: StickerResult): Promise<void> {
+    closeStickerPreview();
+    // 候选层立刻消失；发送走 store 的预取副本，通常只剩一条 chat_send_image。
+    stickers.clearSuggestions();
+    stickerTextActive = false;
+    try {
+      await stickers.sendSuggestion(convoKey, item);
+    } catch (e) {
+      store.failed(t("发送表情"), e);
+    }
+  }
+
+  /** 删除收藏：交给 store 落盘，成功后清缩略图缓存；失败原样抛给底板去报。 */
+  async function deleteStickers(ids: string[]): Promise<void> {
+    await stickers.removeFavorites(ids);
+    closeStickerPreview();
+  }
+
+  /**
+   * 菜单里的一项：图片进输入区，文件 / 文件夹当场推送。
+   *
+   * 先收菜单再叫 store：系统选择器是另一个 Activity，菜单在它后面只会先闪一下；
+   * 图片那条走 `pendingImages`，由这一屏的 effect 在回来以后插进输入区。
+   */
+  function chooseAttach(kind: "image" | "file" | "folder"): void {
+    closeAttach();
+    void store.pickAttach(kind);
+  }
+
+  /** 「应用」：关菜单，开应用表（推送安装包，仍然是会话里这一条路）。 */
+  function chooseApp(): void {
+    closeAttach();
+    store.openSheet({ kind: "appPicker" });
   }
 
   /** 小气泡里的「引用」：挂到输入区上方，收起小气泡并把焦点送回输入框。 */
@@ -608,6 +831,13 @@
     viewing = null;
     jumpId = "";
     clearTimeout(jumpTimer);
+    // 「＋」菜单 / 表情底板 / 联想条只属于当前这条会话：换会话就一起收掉。
+    closeAttach();
+    stickerPanelOpen = false;
+    stickers.clearSuggestions();
+    stickerTextActive = false;
+    stickerPreview = null;
+    composing = false;
     paintWhenNotComposing(el, paintComposer);
   });
 
@@ -623,8 +853,37 @@
 
   /** 输入法组合开始 / 结束：组合期间不许重画输入区（见 `composer.noteComposition`）。 */
   function onComposition(start: boolean): void {
+    composing = start;
     if (inputEl) noteComposition(inputEl, start);
+    if (!start) scheduleStickerSuggest();
   }
+
+  /** 输入框里的纯文字（联想 query）：图片节点不参与；换行折成空格。 */
+  function stickerQuery(): string {
+    return (inputEl?.innerText ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
+  }
+
+  /** 每次输入 / 组合结束后排一次防抖联想；底板或「＋」菜单开着时不查（条被盖着）。 */
+  function scheduleStickerSuggest(): void {
+    const q = stickerQuery();
+    const visible = !composing && !stickerPanelOpen && !attachOpen;
+    stickerTextActive = visible && q.length > 0;
+    if (!visible) {
+      stickers.clearSuggestions();
+      return;
+    }
+    // 本地 BQB 不受联网开关影响；开关只决定本地不足时要不要请求斗图啦。
+    stickers.scheduleSuggest(q, stickerNetworkOn);
+  }
+
+  // 开关 / 底板 / 「＋」菜单 / 组合状态一变就重新安排联想：关掉或盖住时立刻清空（不发请求）。
+  $effect(() => {
+    const visible = !composing && !stickerPanelOpen && !attachOpen;
+    if (!visible) {
+      stickers.clearSuggestions();
+      stickerTextActive = false;
+    } else scheduleStickerSuggest();
+  });
 
   /**
    * 底板上刚选好的那几张图：从 store 里取过来插进输入区（F-118）。
@@ -641,21 +900,39 @@
     if (!el) return;
     const picks = store.takePendingImages(convoKey);
     if (!picks || picks.length === 0) return;
+    const range = savedAttachRange;
+    savedAttachRange = null;
     void (async () => {
+      // 打开菜单那一刻的光标：系统选择器回来时选区已经不在框里，先恢复再插。
+      restoreCaret(el, range);
       const ok = await insertImagePicks(el, picks, (msg) => store.toast(msg, "x"));
       if (!ok) return;
       syncDraft();
       el.focus();
-      setCaretEnd(el);
     })();
+  });
+
+  // 离开会话时把候选层和"索引同步完成后补跑"的意图一起清掉，别在列表页后台发搜索。
+  onDestroy(() => {
+    stickers.clearSuggestions();
+    stickerPreview = null;
   });
 </script>
 
 <!-- 小气泡的落点是打开那一刻按气泡位置量出来的：屏幕一换尺寸（转屏 / 输入法顶起视口）就不准了，
-     直接收起；Esc 同理（外接键盘）。 -->
+     直接收起；Esc 同理（外接键盘）。「＋」菜单也归 Esc 收。 -->
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === "Escape" && msgActions) closeMessageActions();
+    if (e.key !== "Escape") return;
+    if (attachOpen) {
+      closeAttach();
+      return;
+    }
+    if (stickerPanelOpen) {
+      closeStickerPanel();
+      return;
+    }
+    if (msgActions) closeMessageActions();
   }}
   onresize={closeMessageActions}
 />
@@ -959,6 +1236,27 @@
      进来的那个 `<img>` 由 `onInput` 认领成一份本机暂存文件（见 `lib/composer.ts`）。
      交给 Svelte 管的只有"哪条会话 / 哪个节点"，框里的内容由 `lib/composer.ts` 直接读写 DOM
      —— 受控的话每敲一个字光标都会被拽回最前。 -->
+{#if attachOpen}
+  <!-- 点外面收起：透明全屏按钮，只负责关菜单。用 click（不是 pointerdown）——
+       遮罩留到这一击走完再消失，底下的消息/发送键不会在同一击里被再点一次。
+       加号本身在 CSS 里压在遮罩上面，所以第二次点加号由 `toggleAttach` 直接收起。 -->
+  <button
+    class="attach-scrim"
+    type="button"
+    tabindex="-1"
+    aria-label={t("关闭")}
+    onclick={closeAttach}
+  ></button>
+{/if}
+{#if stickerPanelOpen}
+  <button
+    class="attach-scrim"
+    type="button"
+    tabindex="-1"
+    aria-label={t("关闭")}
+    onclick={closeStickerPanel}
+  ></button>
+{/if}
 <div class="compose-wrap">
   <button
     class="chat-to-latest"
@@ -971,6 +1269,19 @@
   >
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14" /><path d="m6 13 6 6 6-6" /></svg>
   </button>
+  {#if !stickerPanelOpen && !attachOpen && !draftQuote && stickerTextActive}
+    <div class="sticker-strip-wrap">
+      <StickerStrip
+        items={stickerSuggestions}
+        resetKey={stickerSuggestionRev}
+        loading={stickerSearching || stickerBqbPreparing}
+        error={stickerSearchError}
+        onSend={(item) => void sendStickerSuggestion(item)}
+        onPreview={showSuggestionPreview}
+        onPreviewEnd={endStickerHover}
+      />
+    </div>
+  {/if}
   {#if draftQuote}
     {@const draftAuthor = chat.quoteDraftAuthorOf(draftQuote)}
     {@const draftName = chat.shortQuoteName(draftAuthor)}
@@ -1026,21 +1337,54 @@
     onpaste={onPaste}
     onkeydown={onKey}
   ></div>
-  <!-- 那颗「＋」（F-118 / F-119 / F-120）：桌面端它就在输入框与发送键之间（`ConvoPanel.svelte` 的
-       `chat-plus`），安卓端同一个位置、同一个意思 —— 点开一张底板选「图片 / 文件 / 文件夹 / 应用」。
+  <!-- 那颗「＋」（F-118 / F-119 / F-120）：桌面端它就在输入框与发送键之间，安卓端同一个位置、
+       同一套交互 —— 点开一块贴着输入行的发送方式菜单，点外面 / 再点一下收起。
+       图片进输入区当草稿；文件、文件夹、应用当场推送。
        手机上没有桌面那种自绘的本机文件浏览器可用（分区存储不给"按路径列共享存储"，非媒体文件连读都
        读不到），所以图片、文件与文件夹借系统的照片 / 文件 / 目录选择器，选中的东西由原生那一跳拷成
        暂存文件或目录（见 `PickFilePlugin.kt`）；「应用」不用借谁 —— 包管理器直接查得到，那张表由我们
        自己画（见 `AppPickerSheet.svelte`）。 -->
   <button
     class="cbtn cplus"
+    class:on={attachOpen || stickerPanelOpen}
     type="button"
-    aria-label={localSendThread ? t("发送文件或文件夹到 LocalSend 设备") : t("发送文件、文件夹、图片或应用")}
-    title={localSendThread ? t("发送文件或文件夹到 LocalSend 设备") : t("选图片（落进输入区）、选文件或文件夹（当场推送）或发送一个应用")}
-    onclick={() => store.openSheet({ kind: "attach" })}
+    aria-label={t("发送方式")}
+    title={t("发送方式")}
+    aria-expanded={attachOpen || stickerPanelOpen}
+    aria-controls="chat-attach-menu"
+    onclick={toggleAttach}
   >
     <Icon name="plus" />
   </button>
+  {#if attachOpen}
+    <div class="attach-menu" id="chat-attach-menu" role="group" aria-label={t("发送方式")}>
+      <p class="attach-note">
+        {liveCount > 0
+          ? t("图片插入输入框；文件类立即发送")
+          : t("没有在线设备；图片仍可插入输入框")}
+      </p>
+      <button class="attach-cell" type="button" onclick={() => chooseAttach("image")}>
+        <span class="attach-ic image"><Icon name="image" /></span>
+        <span class="attach-lbl">{t("图片")}</span>
+      </button>
+      <button class="attach-cell" type="button" onclick={openStickerPanel}>
+        <span class="attach-ic sticker"><Icon name="smile" /></span>
+        <span class="attach-lbl">{t("表情")}</span>
+      </button>
+      <button class="attach-cell" type="button" disabled={liveCount === 0} onclick={() => chooseAttach("file")}>
+        <span class="attach-ic file"><Icon name="file" /></span>
+        <span class="attach-lbl">{t("文件")}</span>
+      </button>
+      <button class="attach-cell" type="button" disabled={liveCount === 0} onclick={() => chooseAttach("folder")}>
+        <span class="attach-ic folder"><Icon name="folder" /></span>
+        <span class="attach-lbl">{t("文件夹")}</span>
+      </button>
+      <button class="attach-cell" type="button" disabled={liveCount === 0} onclick={chooseApp}>
+        <span class="attach-ic app"><Icon name="apps" /></span>
+        <span class="attach-lbl">{t("应用")}</span>
+      </button>
+    </div>
+  {/if}
   <button
     class="cbtn csend"
     type="submit"
@@ -1050,6 +1394,31 @@
     <Icon name="send" />
   </button>
   </form>
+  {#if stickerPanelOpen}
+    <div class="sticker-pop">
+      <StickerTray
+        items={stickerFavorites}
+        loading={stickerFavoritesLoading}
+        error={stickerFavoritesError}
+        onAdd={() => void addStickerFromPicker()}
+        onSend={(item) => void sendSticker(item)}
+        onDelete={deleteStickers}
+        onPreview={showFavoritePreview}
+        onPreviewEnd={endStickerHover}
+        onClose={closeStickerPanel}
+        onError={(msg) => store.toast(msg, "x")}
+      />
+    </div>
+  {/if}
+  {#if stickerPreview}
+    <StickerPreview
+      items={stickerPreview.items}
+      index={stickerPreview.index}
+      modal={stickerPreview.modal}
+      onIndex={moveStickerPreview}
+      onClose={closeStickerPreview}
+    />
+  {/if}
 </div>
 
 <!-- 长按一条消息后贴着气泡弹出的「复制」小气泡（见 `openMessageActions`）：

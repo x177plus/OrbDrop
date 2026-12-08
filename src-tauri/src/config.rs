@@ -459,6 +459,11 @@ pub struct AppSettings {
     /// 不会原样交给界面。
     pub language: String,
     pub auto_start: bool,
+    /// 全局显隐快捷键（桌面端）：按下展开/收起主面板。空串 = 禁用。
+    ///
+    /// 存**解析器规范形式**（如 `alt+Backquote`），不是界面上的 `Alt + \``：
+    /// 后端按它注册，前端只负责把它画成人话。见 `crate::shortcut`。
+    pub toggle_shortcut: String,
     /// BeyondCompare 可执行文件路径；空 = 自动探测（注册表 / 常见安装路径）。
     pub bc_exe_path: String,
     /// 本机「在线 / 离线」状态（面板右上角那个状态框）。见 `Config::online`。
@@ -472,6 +477,9 @@ pub struct AppSettings {
     pub orb_shape: OrbShape,
     /// 新添加的目录/文件是否默认开播（设置里的「添加后自动共享」，默认关）。见 `Config::auto_broadcast_new`。
     pub auto_broadcast_new: bool,
+    /// 本地表情候选不足时是否联网用斗图啦补足（设置里的「联网补足表情」，**默认关**）。
+    /// 本地 ChineseBQB 始终可用；这颗开关只控制是否把输入发给目标站点。
+    pub sticker_suggest_enabled: bool,
     /// 是否允许本机为群聊**中转**消息（跨网段那一档，默认开）。见 `Config::group_relay`。
     pub group_relay: bool,
     /// 是否允许本机**替其它设备中转字节**（F-106，默认开）。见 `Config::allow_relay`。
@@ -495,11 +503,13 @@ impl Default for AppSettings {
             device_name: default_device_name(),
             language: default_language(),
             auto_start: true,
+            toggle_shortcut: default_toggle_shortcut(),
             bc_exe_path: String::new(),
             online: true,
             localsend_enabled: false,
             orb_shape: OrbShape::default(),
             auto_broadcast_new: false,
+            sticker_suggest_enabled: false,
             group_relay: default_relay_enabled(),
             allow_relay: default_relay_enabled(),
             relay_memory: true,
@@ -641,6 +651,17 @@ pub struct Config {
     pub language: String,
     #[serde(default = "default_auto_start")]
     pub auto_start: bool,
+    /// 全局显隐快捷键（F-03）：按下展开/收起主面板。空串 = 禁用。
+    ///
+    /// 默认按平台取左侧修饰键，不依赖右 Alt：
+    /// - Windows / Linux：`alt+Backquote`（Alt + 反引号）；
+    /// - macOS：`control+alt+Backquote`（Control + Option + 反引号）——
+    ///   `Option+\`` 是重音死键，且 macOS 15 起对仅 Option/Shift+Option 的全局热键有系统限制。
+    ///
+    /// 落盘的是 `global-hotkey` 解析器的规范形式；旧配置缺这一项时按平台默认值读，
+    /// 不因升级丢设置。注册失败不影响启动，状态由 `shortcut::status()` 报给设置页。
+    #[serde(default = "default_toggle_shortcut")]
+    pub toggle_shortcut: String,
     #[serde(default)]
     pub shares: Vec<ShareItem>,
     /// BeyondCompare 可执行文件（留空 = 自动探测）。便携版 BC 不在注册表里，只能靠这项。
@@ -698,6 +719,12 @@ pub struct Config {
     /// 和「在线 / 离线」「开机自启」同一个道理。
     #[serde(default)]
     pub auto_broadcast_new: bool,
+    /// 本地表情候选不足时是否联网用斗图啦补足（设置里的「联网补足表情」，**默认关**）。
+    ///
+    /// 本地 ChineseBQB 始终可用并先显示；打开后联网补足斗图啦，关闭时不会把输入发给站点。
+    /// 它是用户意图，跨重启有效。
+    #[serde(default)]
+    pub sticker_suggest_enabled: bool,
     /// 「后台保活」首次引导（F-87）给他看过了没有：**移动端**用，界面起来时问一次。
     ///
     /// 为什么在配置文件里而不是 webview 的 localStorage（与 `picker_favorites` 同一个理由）：
@@ -853,6 +880,29 @@ fn default_auto_start() -> bool {
     true
 }
 
+/// 全局显隐快捷键的平台默认值（F-03）。
+///
+/// 都用**左侧**修饰键：右手在鼠标上时左手单手可按，且不依赖右 Alt（不少 60% 键盘没有）。
+/// macOS 不用 `Option+\``：它是重音死键；加 Control 后既避开死键，也避开 `Cmd+\``
+/// （同应用窗口轮换）与 `Ctrl+\``（VS Code 终端）。
+#[cfg(desktop)]
+pub fn default_toggle_shortcut() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        "control+alt+Backquote".to_string()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "alt+Backquote".to_string()
+    }
+}
+
+/// 移动端没有全局热键：默认禁用（字段仍随配置走，桌面端复制配置文件时才会用到）。
+#[cfg(mobile)]
+pub fn default_toggle_shortcut() -> String {
+    String::new()
+}
+
 fn new_device_id() -> String {
     Uuid::new_v4().to_string()
 }
@@ -868,6 +918,7 @@ impl Config {
             device_name: self.device_name.clone(),
             language: crate::i18n::canonical_preference(&self.language),
             auto_start: self.auto_start,
+            toggle_shortcut: self.toggle_shortcut.clone(),
             bc_exe_path: self
                 .bc_exe_path
                 .as_ref()
@@ -877,6 +928,7 @@ impl Config {
             localsend_enabled: self.localsend_enabled,
             orb_shape: self.orb_shape,
             auto_broadcast_new: self.auto_broadcast_new,
+            sticker_suggest_enabled: self.sticker_suggest_enabled,
             group_relay: self.group_relay,
             allow_relay: self.allow_relay,
             relay_memory: self.relay_memory,
@@ -1185,6 +1237,7 @@ impl Default for Config {
             device_name: default_device_name(),
             language: default_language(),
             auto_start: true,
+            toggle_shortcut: default_toggle_shortcut(),
             shares: Vec::new(),
             bc_exe_path: None,
             device_id: new_device_id(),
@@ -1196,6 +1249,7 @@ impl Default for Config {
             online: true,
             localsend_enabled: false,
             auto_broadcast_new: false,
+            sticker_suggest_enabled: false,
             keepalive_guided: false,
             group_relay: default_relay_enabled(),
             allow_relay: default_relay_enabled(),
@@ -1831,6 +1885,14 @@ impl ShareItem {
 mod tests {
     use super::*;
 
+    /// 旧配置没有 `toggleShortcut`（本次升级之前写的）时按平台默认值读，不能因为
+    /// 新增字段就让整份配置解析失败（那样 `load_config` 会改名成 `.toml.bad`）。
+    #[test]
+    fn toggle_shortcut_defaults_when_missing() {
+        let config: Config = toml::from_str("deviceId = \"device-1\"\n").unwrap();
+        assert_eq!(config.toggle_shortcut, default_toggle_shortcut());
+    }
+
     /// 私钥文件从临时文件那一刻就是 0600（rename 之后也是）；普通 write_atomic 不改
     /// 既有行为。
     #[cfg(unix)]
@@ -2092,6 +2154,7 @@ mod tests {
             device_name: "TestPC".into(),
             language: "en".into(),
             auto_start: false,
+            toggle_shortcut: "alt+Backquote".into(),
             device_id: "device-test-1".into(),
             peers: vec![],
             bc_exe_path: Some(PathBuf::from("D:/Tools/BCompare/BCompare.exe")),
@@ -2103,6 +2166,7 @@ mod tests {
             online: false,
             localsend_enabled: false,
             auto_broadcast_new: true,
+            sticker_suggest_enabled: false,
             keepalive_guided: true,
             group_relay: true,
             allow_relay: false,

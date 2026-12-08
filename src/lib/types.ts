@@ -130,6 +130,13 @@ export interface AppSettings {
    */
   language: string;
   autoStart: boolean;
+  /**
+   * 全局显隐快捷键（桌面端，F-03）：按下展开/收起主面板。空串 = 禁用。
+   *
+   * 存后端解析器的规范形式（如 `alt+Backquote`），界面只负责把它画成人话；
+   * 默认 Windows/Linux `alt+Backquote`，macOS `control+alt+Backquote`。
+   */
+  toggleShortcut: string;
   /** BeyondCompare 可执行文件路径；'' = 自动探测。 */
   bcExePath: string;
   /**
@@ -149,6 +156,11 @@ export interface AppSettings {
    * `broadcastEnabled` 的初值，已经在列表里的开关一个都不动。
    */
   autoBroadcastNew: boolean;
+  /**
+   * 是否在本地候选之后联网用斗图啦补足（设置里的「联网补足表情」，**默认关**）。
+   * 本地 ChineseBQB 始终可用；关闭时不会把输入发给目标站点。
+   */
+  stickerSuggestEnabled: boolean;
   /**
    * 本机是否替群聊**中转**消息（设置里的「允许中转」那颗开关管的第二条路，默认 `true`）。
    *
@@ -198,6 +210,19 @@ export interface AppSettings {
    * 图片/文件是 LocalSend 文件传输（普通文件仍需确认）。
    */
   localsendEnabled: boolean;
+}
+
+/**
+ * 全局显隐快捷键的注册状态（后端 `shortcut::ShortcutStatus`）。
+ *
+ * `configured` 是落盘值，`active` 是**真正注册成功**的那一个；`error` 非空时
+ * 两者通常不一致 —— 设置页要明确告诉用户"配了但没生效"，而不是只显示配置值。
+ */
+export interface ShortcutStatus {
+  configured: string;
+  active: string | null;
+  defaultShortcut: string;
+  error: string | null;
 }
 
 /** TCP 53317 独立监听的状态（后端 `localsend::StandardPortState`）。 */
@@ -912,6 +937,79 @@ export interface ChatSnapshot {
   pendingGroups: PendingGroup[];
   /** 全部未读（底栏那颗角标 / 悬浮球左上角那颗）：含群聊未读。 */
   unread: number;
+}
+
+/** 一份已收藏的表情（后端 `stickers::StickerItem`）。 */
+export interface StickerItem {
+  id: string;
+  name: string;
+  /** 压缩后原图的绝对路径（发送时交给图片消息链路）。 */
+  path: string;
+  /** 网格用的 128px 缩略图绝对路径。 */
+  thumbPath: string;
+  ext: string;
+  width: number;
+  height: number;
+  bytes: number;
+  animated: boolean;
+  source: string;
+  createdAt: number;
+  lastUsedAt: number;
+}
+
+/** 联想结果（ChineseBQB / 斗图啦）。缩略图和原图都是远程 HTTPS 地址。 */
+export interface StickerResult {
+  id: string;
+  title: string;
+  source: 'bqb' | 'doutula';
+  thumbUrl: string;
+  imageUrl: string;
+  width: number;
+  height: number;
+  animated: boolean;
+  bytes: number;
+}
+
+/** 大图预览的一项：收藏有本机 path，联想结果有远程 imageUrl/thumbUrl。 */
+export interface StickerPreviewItem {
+  id: string;
+  name: string;
+  source: 'favorite' | 'bqb' | 'doutula';
+  /** 收藏的本机原图路径。 */
+  path?: string;
+  /** 远程预览地址。 */
+  imageUrl?: string;
+  /** 远程缩略图，原图加载失败时兜底。 */
+  thumbUrl?: string;
+}
+
+export interface StickerSearch {
+  items: StickerResult[];
+  warnings: string[];
+}
+
+export interface StickerSync {
+  count: number;
+  cached: boolean;
+}
+
+export interface StickerFetch {
+  path: string;
+  name: string;
+  bytes: number;
+}
+
+/** 后端 `sticker_add` 的参数：前端 canvas 压缩后的原图与 128px 缩略图。 */
+export interface StickerAddInput {
+  data: string;
+  thumbData: string;
+  ext: string;
+  thumbExt: string;
+  name: string;
+  source: string;
+  width: number;
+  height: number;
+  animated: boolean;
 }
 
 /**

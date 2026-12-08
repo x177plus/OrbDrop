@@ -37,6 +37,7 @@ html.lgap .rc-list > * { margin: calc(6 * var(--u)) 0 0 calc(6 * var(--u)); }
 html.lgap .rc-dev > * + * { margin-left: calc(5 * var(--u)); }
 html.lgap .compose > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .chat-quote-draft > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .attach-cell > * + * { margin-top: calc(8 * var(--u)); }
 html.lgap .msgpop-btn > * + * { margin-left: calc(7 * var(--u)); }
 html.lgap .seg > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .seg-item > * + * { margin-left: calc(6 * var(--u)); }
@@ -88,11 +89,11 @@ html.lgap .mode input { margin: calc(3 * var(--u)) 0 0; }
  *   · 第 341 行 `.chatlog` 下的 `.chatlog > .empty` 自带 `margin: auto`（设计值，下面会原样再声明一遍保住它）
  *   · 第 365 行 `.chat-quote` 下的 `.chat-quote-draft` 自带 `margin: calc(8 * var(--u)) calc(12 * var(--u)) 0`（设计值，下面会原样再声明一遍保住它）
  *   · 第 472 行 `.rc-list`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 615 行 `.msgpop-btn` 下的 `.msgpop-btn + .msgpop-btn` 自带 `margin-left: calc(4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 683 行 `.perm-acts`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 712 行 `.t-meta`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 778 行 `.srow-top`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 836 行 `.radio` 下的 `.radio input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 918 行 `.mode` 下的 `.mode input` 自带 `margin: calc(3 * var(--u)) 0 0`（设计值，下面会原样再声明一遍保住它）
- *   · 第 931 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 691 行 `.msgpop-btn` 下的 `.msgpop-btn + .msgpop-btn` 自带 `margin-left: calc(4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 759 行 `.perm-acts`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 788 行 `.t-meta`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 854 行 `.srow-top`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 912 行 `.radio` 下的 `.radio input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 994 行 `.mode` 下的 `.mode input` 自带 `margin: calc(3 * var(--u)) 0 0`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1007 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
  */

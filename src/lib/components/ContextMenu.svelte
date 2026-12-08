@@ -19,6 +19,7 @@
     bcCompareEnabled = true,
     chatSel = false,
     chatQuote = false,
+    chatSticker = false,
     convoBrowse = false,
     convoThread = false,
     convoBc = false,
@@ -58,6 +59,7 @@
     onBcAddLeft,
     onChatCopy,
     onChatQuote,
+    onChatSticker,
     onConvoFiles,
     onConvoEdit,
     onConvoClear,
@@ -99,6 +101,8 @@
      * `onChatQuote` 不传 = 不画引用项。
      */
     chatQuote?: boolean;
+    /** 消息右键：这是一条有落盘图的图片消息，给「收藏为表情」。 */
+    chatSticker?: boolean;
     /** 会话菜单：「查看该设备文件」只在对方**正处在长连接**时给 —— 对端浏览标签只存在于长连接设备。 */
     convoBrowse?: boolean;
     /** 会话菜单：这是不是一个**多台会话**（群发 / 群聊）—— 决定有哪些项、又是哪几句话。 */
@@ -173,6 +177,8 @@
     onChatCopy: (which: 'all' | 'sel') => void;
     /** 引用会话里的一条消息：`all` = 整条，`sel` = 只引用选中的那段。不传 = 不画。 */
     onChatQuote?: (which: 'all' | 'sel') => void;
+    /** 把这条图片消息收藏为表情。不传 = 不画。 */
+    onChatSticker?: () => void;
     /** 会话菜单：切到那台设备的文件标签页（一对一才有）。 */
     onConvoFiles: () => void;
     /** 会话菜单：编辑收件人与名字（多台会话才有）。 */
@@ -266,6 +272,13 @@
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
 <div class="ctx" class:show={!pending} class:is-compact={compact} bind:this={root} data-od-id="ctx-menu" use:ctxPlacement={{ x, y, bounds: pinned ? null : bounds }} role="menu" tabindex="-1" onclick={onClose}>
   {#if kind === 'chat'}
+    {#if chatSticker && onChatSticker}
+      <button class="ctx-item" onclick={() => handleItem(onChatSticker)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.2 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8L12 3.5Z"/></svg>
+        {t('收藏为表情')}
+      </button>
+      <div class="ctx-sep"></div>
+    {/if}
     {#if chatQuote && onChatQuote}
       {#if chatSel}
         <button class="ctx-item" onclick={() => handleItem(() => onChatQuote('sel'))}>

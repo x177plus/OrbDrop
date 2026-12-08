@@ -50,9 +50,14 @@ pub mod relay;
 #[cfg(desktop)]
 pub mod resource;
 pub mod sas;
+/// 全局显隐快捷键（F-03）：托盘/设置之外的窗口外入口。
+#[cfg(desktop)]
+pub mod shortcut;
 pub mod server;
 pub mod share;
 pub mod state;
+/// 表情包：本机收藏 + ChineseBQB / 斗图啦数据源。
+pub mod stickers;
 /// IPv4 网段（CIDR）判定与自报（F-107 §5）。
 pub mod subnet;
 pub mod system_settings;
@@ -212,6 +217,10 @@ pub struct UpdateSettingsRequest {
     /// 字段缺失 = 沿用 `Config` 的缺省（关），不是替用户打开。
     #[serde(default)]
     pub auto_broadcast_new: bool,
+    /// 是否在本地候选之后联网用斗图啦补足（设置里的「联网补足表情」，默认关）。
+    /// `None` = 老界面没带这一项，保持原值。
+    #[serde(default)]
+    pub sticker_suggest_enabled: Option<bool>,
     /// 是否允许本机为群聊中转消息（设置里的「允许中转」那颗开关管的第二条路，默认开）。
     /// 缺省用配置的缺省（**开**）而不是 `bool::default()`（关）：老界面不带这个字段时，
     /// 不该把用户已经开着的开关悄悄关掉。
@@ -609,6 +618,45 @@ fn set_language(
     Ok(settings)
 }
 
+/// 全局显隐快捷键的当前状态（设置页显示"已生效 / 被占用"）。
+#[cfg(desktop)]
+#[tauri::command]
+fn get_shortcut_status(state: State<'_, Arc<AppState>>) -> shortcut::ShortcutStatus {
+    shortcut::status(state.inner())
+}
+
+/// 改全局显隐快捷键（空串 = 禁用）：先注册成功再落盘，失败保留旧键。
+#[cfg(desktop)]
+#[tauri::command]
+async fn set_toggle_shortcut(
+    shortcut: String,
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> Result<AppSettings, String> {
+    crate::shortcut::set(&app, state.inner(), &shortcut)
+}
+
+/// 录制新键前先卸下旧键（否则按下旧组合会直接触发面板切换，录制框收不到）。
+#[cfg(desktop)]
+#[tauri::command]
+fn begin_shortcut_capture(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> Result<(), String> {
+    crate::shortcut::begin_capture(&app, state.inner())
+}
+
+/// 结束录制：`shortcut = Some(...)` 保存新键，`None` 取消并恢复旧键。
+#[cfg(desktop)]
+#[tauri::command]
+async fn end_shortcut_capture(
+    shortcut: Option<String>,
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+) -> Result<AppSettings, String> {
+    crate::shortcut::end_capture(&app, state.inner(), shortcut)
+}
+
 #[tauri::command]
 async fn update_settings(
     req: UpdateSettingsRequest,
@@ -649,6 +697,9 @@ async fn update_settings(
             Some(PathBuf::from(req.bc_exe_path.trim())).filter(|p| !p.as_os_str().is_empty());
         config.orb_shape = req.orb_shape;
         config.auto_broadcast_new = req.auto_broadcast_new;
+        if let Some(enabled) = req.sticker_suggest_enabled {
+            config.sticker_suggest_enabled = enabled;
+        }
         config.group_relay = req.group_relay;
         config.allow_relay = req.allow_relay;
         config.localsend_enabled = new_localsend;
@@ -4260,6 +4311,17 @@ fn orb_screen_metrics(window: WebviewWindow) -> Result<orb_window::ScreenMetrics
     orb_window::metrics(&window)
 }
 
+/// 把悬浮球窗口叫到前台并聚焦（`orb_window::raise`）。
+///
+/// 全局热键那条路只在"窗口被藏起来/最小化"时才叫回窗口；窗口可见、用户正在别的程序里时
+/// 它只发事件。界面在这一次按键要落到会话上时显式要一下前台 —— 不然面板展开了，键盘
+/// 还在原来那个程序里（输入区那一下 focus 只是文档内的）。
+#[cfg(desktop)]
+#[tauri::command]
+fn orb_focus(window: WebviewWindow) -> Result<(), String> {
+    orb_window::raise(&window)
+}
+
 /// 一次性移动 + 缩放悬浮球窗口（物理像素）。
 #[cfg(desktop)]
 #[tauri::command]
@@ -4897,6 +4959,22 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init());
 
+    // 全局显隐快捷键（F-03）：插件负责系统级注册，处理函数只按一次（按下）转发给界面。
+    // 注册本身在 `setup` 里按配置做（见 `shortcut::setup`），这里先把手势接上。
+    #[cfg(desktop)]
+    let builder = builder.plugin(
+        tauri_plugin_global_shortcut::Builder::new()
+            .with_handler(|app, _shortcut, event| {
+                if matches!(
+                    event.state,
+                    tauri_plugin_global_shortcut::ShortcutState::Pressed
+                ) {
+                    shortcut::on_pressed(app);
+                }
+            })
+            .build(),
+    );
+
     // 收到消息的通知（F-108）：只有手机有通知栏。注册得在 `setup` 之前 —— 句柄在那一刻
     // 才拿得到，而收消息可能在 `setup` 之后任何一刻发生。
     #[cfg(mobile)]
@@ -4998,6 +5076,14 @@ pub fn run() {
             set_localsend_enabled,
             localsend_retry,
             set_language,
+            #[cfg(desktop)]
+            get_shortcut_status,
+            #[cfg(desktop)]
+            set_toggle_shortcut,
+            #[cfg(desktop)]
+            begin_shortcut_capture,
+            #[cfg(desktop)]
+            end_shortcut_capture,
             update_settings,
             #[cfg(desktop)]
             bc_status,
@@ -5050,6 +5136,14 @@ pub fn run() {
             push_batches,
             save_pasted_image,
             read_image_data_url,
+            stickers::sticker_list,
+            stickers::sticker_add,
+            stickers::sticker_remove,
+            stickers::sticker_touch,
+            stickers::sticker_bqb_sync,
+            stickers::sticker_search_local,
+            stickers::sticker_search_remote,
+            stickers::sticker_fetch,
             cancel_push_batch,
             accept_push,
             reject_push,
@@ -5149,6 +5243,8 @@ pub fn run() {
             #[cfg(desktop)]
             orb_screen_metrics,
             #[cfg(desktop)]
+            orb_focus,
+            #[cfg(desktop)]
             orb_set_rect,
             #[cfg(desktop)]
             orb_drag_start,
@@ -5225,6 +5321,12 @@ pub fn run() {
                 match tray::setup(app.handle()) {
                     Ok(()) => info!("托盘菜单已就绪（右键可退出）"),
                     Err(e) => warn!("托盘菜单挂载失败: {e}"),
+                }
+
+                // 全局显隐快捷键：与托盘同一批窗口外入口。注册失败不拦启动 ——
+                // 设置页会显示"未生效"，用户换一个组合即可（见 `shortcut::status`）。
+                if let Err(e) = shortcut::setup(app.handle()) {
+                    warn!("全局显隐快捷键未生效: {e}");
                 }
             }
 

@@ -49,6 +49,13 @@ let snapshot = $state<ChatSnapshot>(EMPTY_SNAPSHOT);
 let open = $state(false);
 /** 详情里开着哪个会话（`null` = 停在会话列表）。键见 `deviceKey` / `refOf`。 */
 let openKey = $state<string | null>(null);
+/**
+ * 「这次打开就是为了立刻打字」的请求序号。
+ *
+ * 托盘 / 全局热键落到未读会话时（`App.openTrayAlert`）人下一步就是回消息，输入区要当场拿到
+ * 焦点。用序号而不是布尔：同一条会话连着落到两次也得各聚焦一次 —— 布尔第二次就没变化了。
+ */
+let composerFocusSeq = $state(0);
 /** 还没发出去的草稿：**按会话**存，切来切去不丢（分段表，见 `lib/composer.ts`）。 */
 let draft = $state<Record<string, ComposerSeg[]>>({});
 /** 输入框上方那块引用预览：按会话存，与草稿同寿命（`null`/缺省 = 没有引用）。 */
@@ -893,6 +900,16 @@ export function isChatOpen(): boolean {
   return open;
 }
 
+/** 输入区聚焦请求的序号（`ConvoPanel` 的 effect 读它，见 `requestComposerFocus`）。 */
+export function composerFocusRequest(): number {
+  return composerFocusSeq;
+}
+
+/** 请求把焦点落进当前会话的输入区（托盘 / 热键落到未读会话那一下）。 */
+export function requestComposerFocus(): void {
+  composerFocusSeq += 1;
+}
+
 /**
  * 底栏那颗「会话」的开合。**打开一律落在会话列表**上 —— 每次开都先把会话键（`openKey`）清掉。
  *
@@ -1470,6 +1487,50 @@ export async function sendText(
     : await api.chatSend(peers, body, t.id, at, quote);
   replace(res.snapshot);
   return { id: res.id, batchId: res.batchId };
+}
+
+/**
+ * 立即发送一个表情包（本机已压缩好的图片文件）。
+ *
+ * 表情按**普通图片消息**走（`docs/stickers.md` §6）：
+ * - 一对一 LocalSend：`localsend_send_image`；
+ * - 群聊：`group_send_image`；
+ * - 一对一 / 群发：`chat_send_image`（群发带这份名单的 id）。
+ *
+ * 不走草稿，也不占用输入框文字；发送失败把后端原话抛给调用方。
+ */
+export async function sendSticker(
+  key: string,
+  path: string,
+  name: string,
+): Promise<void> {
+  const thread = threadOf(key);
+  if (!thread) throw new Error(t('这条会话已经不存在了'));
+  const lastAt = itemsOf(key).reduce((max, item) => Math.max(max, item.at), 0);
+  const at = Math.max(Date.now(), lastAt + 1);
+  if (thread.mode === 'group') {
+    const res = await api.groupSendImage(thread.id, path, name, at, null);
+    replace(res.snapshot);
+    return;
+  }
+  // 与 `sendText` 同一个取法：会话名册就是收件人，不筛设备表 —— 离线设备也要入队，
+  // 否则一条本来能等到它上线的消息会被这里判成"没人可发"。
+  if (thread.mode === 'direct' && localSendPeer(thread.participants[0])) {
+    const res = await api.localsendSendImage(thread.participants[0], path, name, at);
+    replace(res.snapshot);
+    return;
+  }
+  const peers = thread.participants.filter((id) => !localSendPeer(id));
+  if (!peers.length) throw new Error(t('这条会话里没有能送达的设备'));
+  const res = await api.chatSendImage(
+    peers,
+    path,
+    name,
+    at,
+    thread.mode === 'broadcast' ? thread.id : null,
+    null,
+  );
+  replace(res.snapshot);
 }
 
 /** `sendComposer` 的结果：界面据此报"发了几条 / 哪几条没发出去"。 */

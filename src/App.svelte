@@ -17,9 +17,10 @@
   import { getBcStatus, loadBcStatus, setLeft, compareWithLeft } from '$lib/stores/bc.svelte';
   import { loadPlatform } from '$lib/stores/platform.svelte';
   import * as chat from '$lib/stores/chat.svelte';
+  import * as stickerStore from '$lib/stores/stickers.svelte';
   import type { ConvoThread, ChatItem } from '$lib/stores/chat.svelte';
   import * as upd from '$lib/stores/update.svelte';
-  import { getActualPort, startHttpServer, setOnline, acceptPush, rejectPush, cancelPush, cancelPushBatch, cancelReceive, setPushReceivePaused, pushPaths, uploadToShare, pushBatches as pushBatchesApi, pathPicks, localAddresses, orbScreenMetrics, orbSetRect, orbSetHitRegion, orbDragStart, orbMouseDown, orbSaveCenter, traySetAlert, addPeer, pairStart, pairConfirm, pairInvite, cancelPairInvite, acceptPairInvite, rejectPairInvite, connectPeer, disconnectPeer, removePeer, forgetPeer, downloadFromPeer, openPeerFile, openPeerFolder, writebackPeerFile, shareUpdateHistory, downloadFile, shareDownloadUrl, openPath, fetchTree, peerTree, deleteShareEntry, deletePeerEntry, acceptLinkRequest, rejectLinkRequest, cancelLinkRequest } from '$lib/api';
+  import { getActualPort, startHttpServer, setOnline, acceptPush, rejectPush, cancelPush, cancelPushBatch, cancelReceive, setPushReceivePaused, pushPaths, uploadToShare, pushBatches as pushBatchesApi, pathPicks, localAddresses, orbScreenMetrics, orbSetRect, orbSetHitRegion, orbDragStart, orbMouseDown, orbSaveCenter, orbFocus, traySetAlert, addPeer, pairStart, pairConfirm, pairInvite, cancelPairInvite, acceptPairInvite, rejectPairInvite, connectPeer, disconnectPeer, removePeer, forgetPeer, downloadFromPeer, openPeerFile, openPeerFolder, writebackPeerFile, shareUpdateHistory, downloadFile, shareDownloadUrl, openPath, fetchTree, peerTree, deleteShareEntry, deletePeerEntry, acceptLinkRequest, rejectLinkRequest, cancelLinkRequest } from '$lib/api';
   import type { PushInvite, PushBatch, PushTarget, PeerDevice, TabKey, BcTarget, OrbDragInfo, LocalPick, RectPage, RectSlot, TreeEntry, OrbShape, ShareItem, PeerTransport, UploadDest, ShareUpdateEntry } from '$lib/types';
   import { shareMeta, updateStatusText, updateTitleText } from '$lib/types';
   import { adoptLanguagePreference, t } from '$lib/i18n.svelte';
@@ -149,7 +150,7 @@
   // 右键菜单：开在哪（窗口 CSS px）、开的是什么（`kind` 决定菜单画哪一组），外加一个"这次是
   // 折叠态卡片上开的那一份"的标记（`orb`，见 `orbCtxOpen`）。开与关只有两条路：面板里的各行
   // 派 `od:ctx` 事件（见 `handleCtx`），卡片那一档直接调 `openRectCtx`。
-  type CtxState = { x: number; y: number; kind: 'share' | 'device' | 'peer' | 'chat' | 'convo'; el?: HTMLElement; shareId?: string; shareName?: string; path?: string; isDir?: boolean; size?: number; deviceState?: string; deviceOnline?: boolean; deviceNeedsPair?: boolean; deviceId?: string; peerId?: string; name?: string; chatId?: string; chatFull?: string; chatSel?: string; chatKey?: string; chatQuote?: boolean; convoKey?: string; convoPeerId?: string; convoThread?: boolean; convoBc?: boolean; convoBrowse?: boolean; orb?: boolean; placed?: boolean; menuW?: number; menuH?: number };
+  type CtxState = { x: number; y: number; kind: 'share' | 'device' | 'peer' | 'chat' | 'convo'; el?: HTMLElement; shareId?: string; shareName?: string; path?: string; isDir?: boolean; size?: number; deviceState?: string; deviceOnline?: boolean; deviceNeedsPair?: boolean; deviceId?: string; peerId?: string; name?: string; chatId?: string; chatFull?: string; chatSel?: string; chatKey?: string; chatQuote?: boolean; chatStickerPath?: string; chatStickerName?: string; convoKey?: string; convoPeerId?: string; convoThread?: boolean; convoBc?: boolean; convoBrowse?: boolean; orb?: boolean; placed?: boolean; menuW?: number; menuH?: number };
   let ctxState = $state<CtxState | null>(null);
 
   type HistoryPanel = {
@@ -262,6 +263,16 @@
   let sizedShape = $state<OrbShape>('circle');
   let foldTimer: ReturnType<typeof setTimeout> | null = null;
   let opening = false;
+  /** 收起动画在飞（从 `collapse` 到 `revealDock` 落地）：与 `opening` 对称的闸门。 */
+  let closing = false;
+  /**
+   * 动画期间收到的最后一次「想开 / 想关」意图。
+   *
+   * `expand` / `collapse` 都要走好几步 `await`（SetWindowPos + 视口追赶），期间再按热键
+   * 若直接开第二趟，两趟会抢同一个窗口矩形，出现整窗空白或球落到错误位置。这里不并发，
+   * 只记最后一次意图，落地后 `flushPendingOpen` 再执行。
+   */
+  let pendingOpen: boolean | null = null;
   let settling = false;   // 落位判定进行中（含「等松手」轮询）：防止 move 事件重复起一轮
   // 三处转换的兜底定时器（见 `releaseStuckOrb`）：展开那一趟、收起那一趟、折叠态菜单撑窗那一趟。
   // 它们各自卡住的方式不同（`expand` 卡在 IPC/视口等待、`collapse` 卡在 settleCollapse、
@@ -636,9 +647,60 @@
     };
   });
 
+  /**
+   * 开/关的唯一入口：动画在飞时只记最后一次意图，不另起一趟。托盘双击、第二份进程、
+   * 悬浮球点击和全局热键最后都落到这里（热键多一层 `hotkeyMain` 把当前状态翻成意图）。
+   */
   function setOpen(v: boolean) {
-    if (v) void expand();
+    queueOpen(v);
+  }
+
+  function queueOpen(target: boolean) {
+    if (opening || closing) {
+      pendingOpen = target;
+      return;
+    }
+    pendingOpen = null;
+    if (target === expanded) return;
+    if (target) void expand();
     else collapse();
+  }
+
+  /**
+   * 全局显隐快捷键（F-03）：
+   * - 面板已展开（第二次按）→ 收起。
+   * - 展开动画中再按 → 记下"想收"，落地后收起（不并发抢窗口）。
+   * - 收起态且有提醒 → 和托盘单击同一条 `openTrayAlert()`，落到那件待处理的事上。
+   * - 收起态且没有提醒 → 展开主面板。
+   *
+   * 注意这里**不**把提醒判断放在最前面：面板已经展开时再按必须是"收起"，
+   * 否则有通知时就永远收不起面板（那正是方案 A 的代价）。
+   */
+  function hotkeyMain() {
+    if (opening) {
+      pendingOpen = false;
+      return;
+    }
+    if (expanded) {
+      queueOpen(false);
+      return;
+    }
+    if (orbNotifCount > 0) {
+      openTrayAlert();
+      return;
+    }
+    queueOpen(true);
+  }
+
+  /** 一趟开/关落地后执行排队里的最后一次意图。 */
+  function flushPendingOpen() {
+    if (opening || closing || pendingOpen === null) return;
+    const target = pendingOpen;
+    pendingOpen = null;
+    if (target !== expanded) {
+      if (target) void expand();
+      else collapse();
+    }
   }
 
   /**
@@ -1217,8 +1279,14 @@
    * 方向/落位以**悬浮体本体中心**（球心 / 卡片白底中心）为参考点，面板的可视盒角落在它上面：
    * 同一个中心，两种形态展开出的面板逐像素相同（见 `orbLayout.planExpansion`）。
    */
-  async function expand() {
-    if (opening || expanded) return;
+  async function expand(): Promise<boolean> {
+    if (opening) return false;
+    if (expanded) return true;
+    if (closing) {
+      // 收起还在飞：记下"想开"，等它落地后再走（见 `flushPendingOpen`）。
+      pendingOpen = true;
+      return false;
+    }
     opening = true;
     holdOrb = true;
     // 兜底（见 `releaseStuckOrb`）：这一趟中间是"故意的空窗"，卡在任一步 await 上都得让球回来
@@ -1231,6 +1299,7 @@
     ctxState = null;
     const menuShift = orbMenuGeo.shift;
     orbMenuGeo = { grown: false, shift: { x: 0, y: 0 } };
+    let opened = false;
     try {
       const sf = await appWindow.scaleFactor();
       const pos = await appWindow.outerPosition();
@@ -1267,15 +1336,22 @@
       await waitForViewport(EXPANDED.width, EXPANDED.height);
       expanded = true;
       holdOrb = false; // 悬浮球继续由 .open 隐藏，直到收起
+      opened = true;
     } catch (e) {
       console.error('展开悬浮球失败:', e);
       resetOrbDom();   // 窗口没长开，球别按展开偏移留在一个看不见的位置
       holdOrb = false;
-      toast(t('展开失败，请重试'));
+      // 热键是收起态的主入口：失败提示必须越过 `toast()` 的"收起态不弹"规则，
+      // 否则用户按了热键只看到没反应，不知道是失败了。
+      toastImportant(t('展开失败，请重试'));
     } finally {
       opening = false;
       if (stuckTimer) { clearTimeout(stuckTimer); stuckTimer = null; }
+      if (opened) flushPendingOpen();
+      // 展开失败时丢掉排队意图：再自动重试一趟只会无限循环，下一次按键由用户决定。
+      else pendingOpen = null;
     }
+    return opened;
   }
 
   /**
@@ -1304,9 +1380,11 @@
    * 不做"整趟回滚"：那一趟若只是慢（不是死），它自己会接着走完并盖掉这里的临时状态。
    */
   function releaseStuckOrb(why: string) {
-    if (!holdOrb && !opening && !orbMenuBusy) return;
+    if (!holdOrb && !opening && !closing && !orbMenuBusy) return;
     console.error(`${why}未在 ${STUCK_MS}ms 内落地：先把悬浮体放出来，避免整窗空白`);
     opening = false;
+    closing = false;
+    pendingOpen = null;   // 兜底后不自动再跑一趟：先让用户看到"球回来了"
     orbMenuBusy = false;
     holdOrb = false;
     // 面板没展开（卡在展开前半程）：球按"未贴边"折叠态露面 —— 窗口哪怕已经放大，球也在窗内。
@@ -1706,6 +1784,13 @@
    * 那一段滑动/旋转留在明处，不在 `holdOrb` 的隐藏期间偷偷跑完。
    */
   function collapse() {
+    if (closing) return;
+    if (opening) {
+      // 展开还没落地：别在这里抢窗口，记下"想收"，等 expand 的 finally 执行。
+      pendingOpen = false;
+      return;
+    }
+    closing = true;
     expanded = false;
     showSettings = false;
     ctxState = null;
@@ -1728,16 +1813,23 @@
       void (async () => {
         let settled: { plan: DockPlan | null; sf: number } | null = null;
         try {
-          if (anchor) settled = await settleCollapse(anchor, expanded);
-          else resetOrbDom();   // 没记下参考点（异常路径）：回到未贴边的折叠态
-        } catch (e) {
-          console.error('收起悬浮球失败:', e);
+          try {
+            if (anchor) settled = await settleCollapse(anchor, expanded);
+            else resetOrbDom();   // 没记下参考点（异常路径）：回到未贴边的折叠态
+          } catch (e) {
+            console.error('收起悬浮球失败:', e);
+          } finally {
+            holdOrb = false;      // 几何已 settle，球可以露面了
+          }
+          // 露面之后才滑出去 / 收进去 + 转角标（两档形态都有贴边这一档，`plan` 为 null 时才是异常路径）
+          if (settled?.plan) await revealDock(settled.plan, settled.sf);
         } finally {
-          holdOrb = false;      // 几何已 settle，球可以露面了
+          // 兜底定时器要留到 `revealDock` 也落地：它挂了的话 `closing` 必须由
+          // `releaseStuckOrb` 摘掉，否则热键从此被这道闸门永久挡住。
           if (foldFailsafe) { clearTimeout(foldFailsafe); foldFailsafe = null; }
+          closing = false;
+          flushPendingOpen();
         }
-        // 露面之后才滑出去 / 收进去 + 转角标（两档形态都有贴边这一档，`plan` 为 null 时才是异常路径）
-        if (settled?.plan) await revealDock(settled.plan, settled.sf);
       })();
     }, FOLD_MS);
   }
@@ -2030,7 +2122,7 @@
   }
 
   /**
-   * 推送（唯一入口：会话里那颗「＋」）：给这个会话的每台各开一条 —— **只开一次选择框**
+   * 推送（会话入口：那颗「＋」→「文件与文件夹」）：给这个会话的每台各开一条 —— **只开一次选择框**
    * （文件与文件夹混选、可跨目录累积），同一批文件并发给每台（各台一条邀请、各自同意、
    * 各自进度；清单只建一次）。1:1 会话就是单台推送。
    *
@@ -2227,6 +2319,12 @@
     if (key) {
       setOpen(true);
       chat.openConversation(key);
+      // 落到会话这一档人下一步就是回消息：焦点直接进输入区。窗口也要真的到前台 ——
+      // 全局热键那条路原先只在窗口被藏起来/最小化时才 `raise`，窗口可见但用户正在别的
+      // 程序里时面板会展开、键盘却还留在原来那个程序（见 `orb_focus`）。托盘那条路后端
+      // 已经叫过一次，这里重复一次是幂等的。
+      chat.requestComposerFocus();
+      void orbFocus().catch(() => {});
       return;
     }
     if (chat.pendingGroups().length > 0) {
@@ -2257,7 +2355,7 @@
   }
 
   /**
-   * 会话里「＋」：选文件就是推送（`requestPushMany` 那条路，一次选、分头发）。
+   * 会话里「＋」→「文件与文件夹」：选文件就是推送（`requestPushMany` 那条路，一次选、分头发）。
    *
    * 目标是**当前开着的那条会话**的参与者 —— 一对一发给这一台；群发那条会话发给名单上的
    * 每台，并把这批文件记到那份群发的记录里（`chatBatchId`）；群聊也是同一招：**拿群成员当
@@ -2361,6 +2459,11 @@
 
   function openMessageCtx(x: number, y: number, id: string, full: string, sel: string) {
     const th = chat.activeThread();
+    const item = th ? chat.itemsOf(th.key).find((it) => it.id === id) : undefined;
+    // 「收藏为表情」只对**有落盘图的图片消息**给（发的 / 收的都算；纯文字没有主语）。
+    const stickerPath = item && item.path && (item.kind === 'file' ? isImageName(item.name) : item.image)
+      ? item.path
+      : undefined;
     ctxState = {
       x,
       y,
@@ -2371,6 +2474,8 @@
       chatKey: th?.key,
       // LocalSend 没有引用这套线上协议：菜单里不摆「引用」这一档（见 `chat.canQuote`）。
       chatQuote: !!th && chat.canQuote(th.key),
+      chatStickerPath: stickerPath,
+      chatStickerName: item?.name ?? '',
     };
   }
 
@@ -2426,6 +2531,18 @@
       () => toast(which === 'sel' ? t('已复制所选文字') : t('已复制整条消息')),
       () => toast(t('复制失败，请手动选中文字后复制')),
     );
+  }
+
+  /** 消息菜单的「收藏为表情」：把这条图片消息的落盘图压一份进本机表情库。 */
+  function ctxChatSticker() {
+    const c = ctxState;
+    hideCtx();
+    if (!c?.chatStickerPath) return;
+    const name = c.chatStickerName || t('表情');
+    void stickerStore
+      .addFavoriteFromPath(c.chatStickerPath, name, 'chat')
+      .then(() => toast(t('已收藏为表情')))
+      .catch((e) => toast(t('收藏为表情失败：{error}', { error: e instanceof Error ? e.message : String(e) })));
   }
 
   /**
@@ -3987,6 +4104,15 @@
       setOpen(true);
     });
 
+    // 全局显隐快捷键（F-03）：后端只在系统层面判断"要不要先叫回窗口"，展开/收起/
+    // 落到通知都由这里决定（动画中排队，见 `hotkeyMain`）。
+    const unOrbHotkey = listen<{ wasHidden?: boolean }>('orb://hotkey', (ev) => {
+      // 展开着但被系统藏起来：后端已经 `raise` 回来了，这一次只负责让面板重新可见，
+      // 不能按"第二次按键"再收起。
+      if (ev.payload?.wasHidden && expanded) return;
+      hotkeyMain();
+    });
+
     // 托盘左键单击（**只在有事等处理时才发**）：落到"该看的那一件事"上。
     // 与上面那条分开：`orb://show` 是"打开主界面"（双击 / 第二份进程），这条是"打开该看的那件"，
     // 落到的视图不一样（见 `openTrayAlert`）。
@@ -4185,6 +4311,7 @@
       document.removeEventListener('keydown', escStatus);
       document.removeEventListener('keydown', escChat);
       unOrbShow.then(fn => fn());
+      unOrbHotkey.then(fn => fn());
       unTrayAlert.then(fn => fn());
       unPairDone.then(fn => fn());
       unPairInvite.then(fn => fn());
@@ -4876,6 +5003,7 @@
       bcCompareEnabled={bcMenu.compareEnabled}
       chatSel={!!ctxState.chatSel}
       chatQuote={ctxState.chatQuote === true}
+      chatSticker={!!ctxState.chatStickerPath}
       convoBrowse={ctxState.convoBrowse === true}
       convoThread={ctxState.convoThread === true}
       convoBc={ctxState.convoBc === true}
@@ -4900,6 +5028,7 @@
       onMessage={ctxMessage}
       onChatCopy={ctxChatCopy}
       onChatQuote={ctxChatQuote}
+      onChatSticker={ctxChatSticker}
       onConvoFiles={ctxConvoFiles}
       onConvoEdit={ctxConvoEdit}
       onConvoUpgrade={() => void ctxConvoUpgrade()}

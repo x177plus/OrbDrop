@@ -36,6 +36,9 @@ const IMAGE_EXTS: Record<string, true> = {
   avif: true,
 };
 
+/** 给系统文件选择框的图片扩展名（不带点，与 `openDialog.filters` 同一条口径）。 */
+export const IMAGE_EXTENSIONS: string[] = Object.keys(IMAGE_EXTS);
+
 /** MIME → 扩展名。认不出来 = `null`（那种要先用画布转成 PNG，见 `bytesOfBlob`）。 */
 function extOfMime(mime: string): string | null {
   switch (mime.toLowerCase().split(';')[0].trim()) {
@@ -146,6 +149,39 @@ export function setCaretEnd(el: HTMLElement): void {
   const range = document.createRange();
   range.selectNodeContents(el);
   range.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/**
+ * 记下输入区此刻的光标/选区（打开「＋」菜单那一刻用）。
+ *
+ * 菜单一开、焦点就可能离开输入区，等系统选择器回来时 `window.getSelection()` 已经不在框里；
+ * 不先记一份，选进来的图就只能追加到末尾。选区不在这个框里时返回 `null`。
+ */
+export function captureCaret(el: HTMLElement): Range | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return null;
+  return range.cloneRange();
+}
+
+/**
+ * 把焦点送回输入区，并恢复之前记下的光标。
+ *
+ * 没有可用的选区时落到框末 —— 调用方是「图片插入」，那时"追加到末尾"正是粘贴那条路在
+ * 失焦之后的既有行为。**先 focus 再设选区**：反过来，Chrome 会在获得焦点那一下把光标
+ * 重置到框首。
+ */
+export function restoreCaret(el: HTMLElement, range: Range | null): void {
+  el.focus();
+  if (!range || !el.contains(range.startContainer) || !el.contains(range.endContainer)) {
+    setCaretEnd(el);
+    return;
+  }
+  const sel = window.getSelection();
+  if (!sel) return;
   sel.removeAllRanges();
   sel.addRange(range);
 }

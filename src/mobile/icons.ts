@@ -142,6 +142,31 @@ export const ICONS = {
       }
     ]
   },
+  "smile": {
+    "viewBox": "0 0 24 24",
+    "prims": [
+      {
+        "tag": "circle",
+        "attrs": {
+          "cx": "12",
+          "cy": "12",
+          "r": "8.5"
+        }
+      },
+      {
+        "tag": "path",
+        "attrs": {
+          "d": "M8.5 10.2h.01M15.5 10.2h.01"
+        }
+      },
+      {
+        "tag": "path",
+        "attrs": {
+          "d": "M8.2 14.2c.9 1.4 2.2 2.2 3.8 2.2s2.9-.8 3.8-2.2"
+        }
+      }
+    ]
+  },
   "back": {
     "viewBox": "0 0 24 24",
     "prims": [
@@ -413,6 +438,51 @@ export const ICONS = {
         "tag": "path",
         "attrs": {
           "d": "M12 3v7"
+        }
+      }
+    ]
+  },
+  "apps": {
+    "viewBox": "0 0 24 24",
+    "prims": [
+      {
+        "tag": "rect",
+        "attrs": {
+          "x": "4",
+          "y": "4",
+          "width": "7",
+          "height": "7",
+          "rx": "1.8"
+        }
+      },
+      {
+        "tag": "rect",
+        "attrs": {
+          "x": "13",
+          "y": "4",
+          "width": "7",
+          "height": "7",
+          "rx": "1.8"
+        }
+      },
+      {
+        "tag": "rect",
+        "attrs": {
+          "x": "4",
+          "y": "13",
+          "width": "7",
+          "height": "7",
+          "rx": "1.8"
+        }
+      },
+      {
+        "tag": "rect",
+        "attrs": {
+          "x": "13",
+          "y": "13",
+          "width": "7",
+          "height": "7",
+          "rx": "1.8"
         }
       }
     ]

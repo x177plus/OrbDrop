@@ -420,6 +420,12 @@ pub mod ui {
     pub const LOCALSEND_STATUS: &str = "localsend://status";
     /// 第二份进程被启动 → 本实例被调到前台，悬浮球面板展开。
     pub const ORB_SHOW: &str = "orb://show";
+    /// 全局显隐快捷键（F-03）：载荷 `{ wasHidden: bool }`。
+    ///
+    /// 后端只回答"按之前窗口是不是被系统藏起来/最小化"，不存面板开没开、也不判断该开哪条
+    /// 通知：界面才知道 `expanded` / 角标，按同一套 `expand` / `collapse` / `openTrayAlert`
+    /// 路径决定"展开、收起还是落到那件待处理的事"。
+    pub const ORB_HOTKEY: &str = "orb://hotkey";
     /// 托盘左键**单击**、且此刻有事等处理 → 界面落到"该看的那一件事"上（未读会话 / 群邀请 /
     /// 通知气泡）。载荷为空：**哪一件事由界面自己判**（未读、邀请、通知都活在它的 store 里，
     /// 后端再存一份就是两处真相，见 `src-tauri/src/tray.rs` 的文件头）。
