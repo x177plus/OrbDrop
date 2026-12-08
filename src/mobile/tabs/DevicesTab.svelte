@@ -169,9 +169,12 @@
     </div>
   </div>
 
-  <div class="sec">
-    <button class="btn btn-primary btn-block" type="button" onclick={() => store.openSheet({ kind: "pair" })}>
+  <div class="sec btn-row">
+    <button class="btn btn-primary" type="button" onclick={() => store.openSheet({ kind: "pair" })}>
       <Icon name="link" />{t("配对设备")}
+    </button>
+    <button class="btn btn-secondary" type="button" onclick={() => store.openSheet({ kind: "convo" })}>
+      <Icon name="plus" />{t("新建会话")}
     </button>
   </div>
 
@@ -233,6 +236,7 @@
             onpointerleave={pressEnd}
             oncontextmenu={(e) => e.preventDefault()}
           >
+            <span class="d-av" aria-hidden="true">{devices.deviceDisplayName(d).charAt(0).toUpperCase()}</span>
             <span class="dmain">
               <!-- 名字与状态胶囊**同排**（胶囊跟着名字走）：胶囊原来自己占一整行，还被 grid 拉成
                    整列宽 —— 列一宽就是一条空壳。同排之后行少一行（无中转的行 92 → 71），

@@ -68,7 +68,8 @@
 
   {#if rows.length}
     <div class="sec">
-      <div class="stack">
+      <div class="sec-label"><span>{t("最近会话")}</span><span class="num">{rows.length}</span></div>
+      <div class="stack card list convo-list">
         {#each rows as row (row.key)}
           <button
             class="convo"

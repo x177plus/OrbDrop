@@ -128,7 +128,7 @@ a { color: inherit; text-decoration: none; }
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-body);
-  font-size: var(--fs-lg);
+  font-size: var(--fs-md);
   line-height: 1.55;
   overflow: hidden;
 }
@@ -137,21 +137,21 @@ a { color: inherit; text-decoration: none; }
   display: flex;
   align-items: flex-start;
   gap: calc(12 * var(--u));
-  padding: calc(16 * var(--u)) calc(18 * var(--u)) calc(12 * var(--u));
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
+  padding: calc(15 * var(--u)) calc(16 * var(--u)) calc(11 * var(--u));
+  background: rgba(255,255,255,.92);
+  border-bottom: 1px solid var(--line);
 }
 .ab-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.ab-title { margin: 0; font-family: var(--font-display); font-size: var(--fs-xl); font-weight: 650; letter-spacing: -0.02em; line-height: 1.15; }
+.ab-title { margin: 0; font-family: var(--font-display); font-size: calc(21 * var(--u)); font-weight: 700; letter-spacing: -0.025em; line-height: 1.12; }
 .ab-sub { margin: 0; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ab-acts { flex: none; display: flex; gap: calc(4 * var(--u)); margin-top: calc(3 * var(--u)); }
+.ab-acts { flex: none; display: flex; align-items: center; gap: calc(4 * var(--u)); padding-top: calc(2 * var(--u)); }
 
 .icon-btn {
   width: calc(40 * var(--u)); height: calc(40 * var(--u)); flex: none; border-radius: calc(11 * var(--u));
   display: grid; place-items: center; color: var(--muted);
   transition: background .15s ease, color .15s ease;
 }
-.icon-btn .ic { width: calc(21 * var(--u)); height: calc(21 * var(--u)); }
+.icon-btn .ic { width: calc(19 * var(--u)); height: calc(19 * var(--u)); }
 .icon-btn:hover { background: var(--fg-soft); color: var(--fg); }
 .icon-btn:active { transform: scale(.95); }
 
@@ -163,37 +163,40 @@ a { color: inherit; text-decoration: none; }
   flex: none;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 2px;
-  padding: calc(6 * var(--u)) calc(6 * var(--u)) calc(4 * var(--u));
-  background: var(--surface);
-  border-top: 1px solid var(--border);
+  gap: calc(3 * var(--u));
+  padding: calc(6 * var(--u)) calc(8 * var(--u)) calc(5 * var(--u));
+  background: rgba(255,255,255,.96);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 calc(-8 * var(--u)) calc(20 * var(--u)) calc(-18 * var(--u)) rgba(16,28,46,.28);
 }
 .tab-item {
   position: relative;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(3 * var(--u));
-  min-height: calc(54 * var(--u)); border-radius: calc(12 * var(--u));
-  color: var(--muted); font-size: calc(11 * var(--u)); font-weight: 560;
+  min-height: calc(50 * var(--u)); border-radius: calc(11 * var(--u));
+  color: var(--muted); font-size: calc(10 * var(--u)); font-weight: 600;
   transition: color .15s ease, background .15s ease;
 }
 .tab-item:hover { background: var(--fg-soft); color: var(--fg); }
 .tab-item.active { color: var(--accent-deep); background: var(--accent-soft); }
-.tab-item.active:hover { background: rgba(23, 121, 225, 0.18); color: var(--accent-deep); }
+.tab-item.active:hover { background: rgba(31, 111, 235, 0.18); color: var(--accent-deep); }
 .ti-ic { position: relative; display: grid; place-items: center; }
-.ti-ic .ic { width: calc(23 * var(--u)); height: calc(23 * var(--u)); }
+.ti-ic .ic { width: calc(21 * var(--u)); height: calc(21 * var(--u)); }
 .ti-badge {
-  position: absolute; top: calc(-4 * var(--u)); right: calc(-10 * var(--u));
-  min-width: calc(17 * var(--u)); height: calc(17 * var(--u)); padding: 0 calc(4 * var(--u));
+  position: absolute; top: calc(-5 * var(--u)); right: calc(-8 * var(--u));
+  min-width: calc(15 * var(--u)); height: calc(15 * var(--u)); padding: 0 calc(4 * var(--u));
+  display: grid; place-items: center;
   border-radius: 99px; background: var(--accent); color: #fff;
-  font-family: var(--font-mono); font-size: calc(10 * var(--u)); font-weight: 700; line-height: calc(17 * var(--u)); text-align: center;
+  font-family: var(--font-mono); font-size: calc(8.5 * var(--u)); font-weight: 800; line-height: 1; text-align: center;
+  border: calc(1.5 * var(--u)) solid var(--surface);
 }
 .ti-badge.hot { background: var(--bc); }
 
 /* ─────────────────────────── generic pieces ─────────────────────────── */
-.body { padding: calc(14 * var(--u)) calc(18 * var(--u)) calc(26 * var(--u)); }
+.body { padding: calc(14 * var(--u)) calc(16 * var(--u)) calc(24 * var(--u)); }
 .autosave-bar { display: flex; align-items: center; gap: calc(10 * var(--u)); margin-bottom: calc(16 * var(--u)); padding: calc(9 * var(--u)) calc(12 * var(--u)); border-radius: var(--radius); background: var(--fg-soft); color: var(--muted); font-size: var(--fs-sm); }
 .autosave-bar .btn { margin-left: auto; flex: none; }
 .autosave-bar.is-error { color: var(--danger); }
-.sec + .sec { margin-top: calc(20 * var(--u)); }
+.sec + .sec { margin-top: calc(18 * var(--u)); }
 .sec-label {
   display: flex; align-items: center; justify-content: space-between; gap: calc(10 * var(--u));
   padding: 0 2px calc(8 * var(--u)); font-size: var(--fs-xs); font-weight: 620; color: var(--muted); letter-spacing: .01em;
@@ -208,8 +211,8 @@ a { color: inherit; text-decoration: none; }
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: calc(7 * var(--u));
-  height: calc(42 * var(--u)); padding: 0 calc(16 * var(--u)); border-radius: calc(11 * var(--u)); border: 1px solid transparent;
-  font-size: var(--fs-md); font-weight: 600; white-space: nowrap;
+  height: calc(38 * var(--u)); padding: 0 calc(13 * var(--u)); border-radius: calc(10 * var(--u)); border: 1px solid transparent;
+  font-size: var(--fs-sm); font-weight: 650; white-space: nowrap;
   transition: background .15s ease, border-color .15s ease, color .15s ease;
 }
 .btn .ic { width: calc(16 * var(--u)); height: calc(16 * var(--u)); }
@@ -222,14 +225,16 @@ a { color: inherit; text-decoration: none; }
 .btn-ghost { background: transparent; color: var(--muted); }
 .btn-ghost:hover { background: var(--fg-soft); color: var(--fg); }
 .btn-danger { background: var(--danger-soft); color: var(--danger-deep); }
-.btn-danger:hover { background: rgba(208, 43, 49, 0.2); }
+.btn-danger:hover { background: rgba(209, 67, 67, 0.2); }
 .btn-block { width: 100%; }
+.btn-row { display: flex; gap: calc(8 * var(--u)); }
+.btn-row .btn { flex: 1; min-width: 0; padding: 0 calc(10 * var(--u)); }
 .btn-sm { height: calc(34 * var(--u)); padding: 0 calc(12 * var(--u)); font-size: var(--fs-sm); border-radius: calc(9 * var(--u)); }
 
 .dot { flex: none; width: calc(7 * var(--u)); height: calc(7 * var(--u)); border-radius: 50%; background: var(--muted); }
 .dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }
-.dot.off { background: rgba(14, 18, 23, 0.26); }
+.dot.off { background: rgba(16, 23, 34, 0.26); }
 .dot.bc { background: var(--bc); }
 
 .empty { display: flex; flex-direction: column; align-items: center; gap: calc(8 * var(--u)); padding: calc(44 * var(--u)) calc(24 * var(--u)); text-align: center; color: var(--muted); }
@@ -246,25 +251,27 @@ a { color: inherit; text-decoration: none; }
 .chip.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-deep); font-weight: 600; }
 /* ─────────────────────────── conversation list ─────────────────────────── */
 .convo {
-  width: 100%; display: flex; align-items: center; gap: calc(12 * var(--u));
-  padding: calc(11 * var(--u)) calc(10 * var(--u)); border-radius: calc(14 * var(--u)); text-align: left;
+  width: 100%; display: flex; align-items: center; gap: calc(11 * var(--u));
+  padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: 0; text-align: left;
   transition: background .15s ease;
 }
-.convo:hover { background: var(--fg-soft); }
+.convo:hover { background: #f8fafc; }
+.convo-list { gap: 0; }
+.convo-list > .convo + .convo { border-top: 1px solid var(--line-soft); }
 .av {
-  flex: none; width: calc(46 * var(--u)); height: calc(46 * var(--u)); border-radius: calc(14 * var(--u));
+  flex: none; width: calc(40 * var(--u)); height: calc(40 * var(--u)); border-radius: calc(13 * var(--u));
   display: grid; place-items: center;
-  font-family: var(--font-display); font-size: calc(18 * var(--u)); font-weight: 650;
+  font-family: var(--font-display); font-size: calc(14 * var(--u)); font-weight: 750;
 }
-.av .ic { width: calc(22 * var(--u)); height: calc(22 * var(--u)); }
+.av .ic { width: calc(19 * var(--u)); height: calc(19 * var(--u)); }
 .av.dir { background: var(--accent-soft); color: var(--accent-deep); }
-.av.grp { background: var(--accent-deep); color: var(--surface); }
-.av.bc  { background: var(--bc-soft); color: var(--bc-deep); }
+.av.grp { background: var(--accent-soft); color: var(--accent-deep); }
+.av.bc  { background: var(--bc-soft); color: var(--bc); }
 .cv-main { flex: 1; min-width: 0; display: grid; gap: calc(3 * var(--u)); }
 .cv-top { display: flex; align-items: center; gap: calc(6 * var(--u)); min-width: 0; }
 .cv-name {
   flex: 0 1 auto; min-width: 0;
-  font-family: var(--font-display); font-size: var(--fs-lg); font-weight: 600; letter-spacing: -0.01em;
+  font-family: var(--font-display); font-size: var(--fs-md); font-weight: 650; letter-spacing: -0.012em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .cv-mode { flex: none; display: inline-flex; align-items: center; gap: calc(3 * var(--u)); height: calc(18 * var(--u)); padding: 0 calc(7 * var(--u)); border-radius: 99px; font-size: calc(10 * var(--u)); font-weight: 620; }
@@ -273,7 +280,7 @@ a { color: inherit; text-decoration: none; }
 .cv-mode.grp { background: var(--accent-soft); color: var(--accent-deep); }
 /* LocalSend 是另一种协议，不是第三种会话模式：用中性色（与桌面端 `.convo-mode-chip.ls` 同义）。 */
 .cv-mode.ls { background: var(--fg-soft); color: var(--muted); }
-.cv-dot { flex: none; width: calc(7 * var(--u)); height: calc(7 * var(--u)); border-radius: 50%; background: rgba(14, 18, 23, 0.24); }
+.cv-dot { flex: none; width: calc(7 * var(--u)); height: calc(7 * var(--u)); border-radius: 50%; background: rgba(16, 23, 34, 0.24); }
 .cv-dot.ok { background: var(--ok); }
 .cv-dot.warn { background: var(--warn); }
 
@@ -288,17 +295,17 @@ a { color: inherit; text-decoration: none; }
 .cv-dot.repair { border: 2px solid transparent; background: transparent; }
 .cv-dot.live { background: var(--ok); border-color: var(--ok); }
 .cv-dot.online { border-color: var(--accent); }
-.cv-dot.offline { border-color: rgba(14, 18, 23, 0.32); }
+.cv-dot.offline { border-color: rgba(16, 23, 34, 0.32); }
 .cv-dot.retrying { border-color: var(--warn); }
 .cv-dot.repair { border-color: var(--danger); }
 .cv-dot.solid.online { background: var(--accent); border-color: var(--accent); }
-.cv-dot.solid.offline { background: rgba(14, 18, 23, 0.32); border-color: rgba(14, 18, 23, 0.32); }
+.cv-dot.solid.offline { background: rgba(16, 23, 34, 0.32); border-color: rgba(16, 23, 34, 0.32); }
 .cv-dot.solid.retrying { background: var(--warn); border-color: var(--warn); }
-.cv-time { margin-left: auto; flex: none; font-family: var(--font-mono); font-size: calc(11 * var(--u)); color: var(--muted); }
-.cv-prev { font-size: var(--fs-sm); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cv-time { margin-left: auto; flex: none; font-family: var(--font-mono); font-size: calc(10.5 * var(--u)); color: var(--dim); }
+.cv-prev { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cv-unread {
-  flex: none; min-width: calc(20 * var(--u)); height: calc(20 * var(--u)); padding: 0 calc(6 * var(--u)); border-radius: 99px;
-  background: var(--accent); color: #fff; font-family: var(--font-mono); font-size: calc(11 * var(--u)); font-weight: 700;
+  flex: none; min-width: calc(18 * var(--u)); height: calc(18 * var(--u)); padding: 0 calc(5 * var(--u)); border-radius: 99px;
+  background: var(--accent); color: #fff; font-family: var(--font-mono); font-size: calc(10 * var(--u)); font-weight: 750;
   display: grid; place-items: center;
 }
 .convo.bc .cv-unread { background: var(--bc); }
@@ -440,7 +447,7 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 /* 老引擎算不出 `color-mix(… currentColor …)`（它取决于继承来的文字色，无法预计算）：这一处给一条
    **中性**回退。数值刻意取成与新引擎同值 —— 浅底气泡里 currentColor 就是 `--fg`，
    所以老引擎得到的颜色与新的逐位相同；蓝气泡（文字是白）另由下面的 `.msg.me` 两条兜住。 */
-.fbub .fio { flex: none; width: calc(34 * var(--u)); height: calc(34 * var(--u)); border-radius: calc(10 * var(--u)); display: grid; place-items: center; background: rgba(14, 18, 23, 0.15); }
+.fbub .fio { flex: none; width: calc(34 * var(--u)); height: calc(34 * var(--u)); border-radius: calc(10 * var(--u)); display: grid; place-items: center; background: rgba(16, 23, 34, 0.15); }
 .fbub .fio .ic { width: calc(18 * var(--u)); height: calc(18 * var(--u)); }
 .fbub .fmain { min-width: 0; display: grid; gap: 2px; }
 .fname { font-size: var(--fs-md); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -488,7 +495,7 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
   width: calc(36 * var(--u)); height: calc(36 * var(--u)); display: grid; place-items: center;
   border: 1px solid var(--border); border-radius: 50%;
   background: var(--surface); color: var(--accent-deep);
-  box-shadow: 0 calc(4 * var(--u)) calc(14 * var(--u)) calc(-5 * var(--u)) rgba(14, 18, 23, 0.3);
+  box-shadow: 0 calc(4 * var(--u)) calc(14 * var(--u)) calc(-5 * var(--u)) rgba(16, 23, 34, 0.3);
   opacity: 0; pointer-events: none;
   transform: translate(-50%, calc(4 * var(--u)));
   transition: opacity .16s ease, transform .16s ease, background .15s ease;
@@ -531,7 +538,7 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 .cbtn { flex: none; width: calc(40 * var(--u)); height: calc(40 * var(--u)); border-radius: 50%; display: grid; place-items: center; transition: background .15s ease, transform .08s ease; }
 .cbtn .ic { width: calc(19 * var(--u)); height: calc(19 * var(--u)); }
 .cplus { background: var(--fg-soft); color: var(--muted); }
-.cplus:hover { background: rgba(14, 18, 23, .10); color: var(--fg); }
+.cplus:hover { background: rgba(16, 23, 34, .10); color: var(--fg); }
 /* 展开时：按钮进入激活态，+ 转成 ×（再点一下收起；菜单没有另画关闭键）。 */
 .cplus.on { position: relative; z-index: 10; background: var(--accent-soft); color: var(--accent-deep); }
 .cplus .ic { transition: transform .16s ease; }
@@ -568,8 +575,8 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
   padding: calc(6 * var(--u));
   border: 1px solid var(--border); border-radius: calc(16 * var(--u));
   background: var(--surface); color: var(--fg);
-  box-shadow: 0 calc(18 * var(--u)) calc(42 * var(--u)) calc(-20 * var(--u)) rgba(14, 18, 23, .35),
-    0 calc(2 * var(--u)) calc(8 * var(--u)) calc(-2 * var(--u)) rgba(14, 18, 23, .12);
+  box-shadow: 0 calc(18 * var(--u)) calc(42 * var(--u)) calc(-20 * var(--u)) rgba(16, 23, 34, .35),
+    0 calc(2 * var(--u)) calc(8 * var(--u)) calc(-2 * var(--u)) rgba(16, 23, 34, .12);
   transform-origin: 100% 100%;
   animation: attach-pop .16s cubic-bezier(.2, .8, .2, 1);
 }
@@ -671,7 +678,7 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
   position: absolute; z-index: 1; display: flex;
   padding: calc(4 * var(--u));
   border: 1px solid var(--border); border-radius: 999px; background: var(--surface);
-  box-shadow: 0 calc(10 * var(--u)) calc(26 * var(--u)) calc(-14 * var(--u)) rgba(14, 18, 23, 0.36);
+  box-shadow: 0 calc(10 * var(--u)) calc(26 * var(--u)) calc(-14 * var(--u)) rgba(16, 23, 34, 0.36);
   transform-origin: 50% 100%; animation: msgpop-in .16s cubic-bezier(.2,.8,.2,1);
 }
 /* 挂在气泡下方时尾巴朝上：张开的支点跟着翻到顶边（一直从贴着气泡的那条边长出来）。 */
@@ -702,8 +709,8 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 .msgpop-btn:active { transform: scale(.96); background: var(--accent-soft); }
 @keyframes msgpop-in { from { opacity: 0; transform: scale(.86); } }
 /* ─────────────────────────── segmented control ─────────────────────────── */
-.seg { display: flex; gap: calc(4 * var(--u)); padding: 2px calc(18 * var(--u)) 0; background: var(--bg); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 3; }
-.seg-item { position: relative; padding: calc(11 * var(--u)) calc(4 * var(--u)) calc(12 * var(--u)); margin-right: calc(18 * var(--u)); color: var(--muted); font-size: var(--fs-md); font-weight: 560; display: inline-flex; align-items: center; gap: calc(6 * var(--u)); }
+.seg { display: flex; gap: calc(2 * var(--u)); padding: 0 calc(16 * var(--u)); background: rgba(255,255,255,.88); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 3; }
+.seg-item { position: relative; padding: calc(12 * var(--u)) calc(3 * var(--u)) calc(11 * var(--u)); margin-right: calc(18 * var(--u)); color: var(--muted); font-size: var(--fs-sm); font-weight: 650; display: inline-flex; align-items: center; gap: calc(5 * var(--u)); }
 .seg-item .segn { font-family: var(--font-mono); font-size: calc(10 * var(--u)); padding: 1px calc(6 * var(--u)); border-radius: 99px; background: var(--fg-soft); color: var(--muted); }
 .seg-item.active { color: var(--fg); }
 .seg-item.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 99px; background: var(--accent); }
@@ -726,12 +733,12 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 
 .ftile { flex: none; width: calc(42 * var(--u)); height: calc(42 * var(--u)); border-radius: calc(12 * var(--u)); display: grid; place-items: center; background: var(--fg-soft); color: var(--muted); }
 .ftile .ic { width: calc(21 * var(--u)); height: calc(21 * var(--u)); }
-.ftile.image { background: var(--accent-soft); color: var(--accent-deep); }
-.ftile.zip { background: var(--bc-soft); color: var(--bc-deep); }
-.ftile.doc { background: var(--ok-soft); color: rgb(0, 81, 41); }
-.ftile.folder { background: rgba(180, 98, 0, 0.14); color: rgb(106, 55, 0); }
+.ftile.image { background: var(--ok-soft); color: var(--ok-deep); }
+.ftile.zip { background: var(--bc-soft); color: var(--bc); }
+.ftile.doc { background: var(--ok-soft); color: var(--ok-deep); }
+.ftile.folder { background: var(--warn-soft); color: var(--warn); }
 .fmain { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.frow { width: 100%; display: flex; align-items: center; gap: calc(12 * var(--u)); padding: calc(11 * var(--u)) calc(12 * var(--u)); text-align: left; }
+.frow { width: 100%; display: flex; align-items: center; gap: calc(11 * var(--u)); padding: calc(9 * var(--u)) calc(16 * var(--u)); text-align: left; }
 .frow + .frow { border-top: 1px solid var(--border); }
 .frow:hover { background: var(--fg-soft); }
 .fname2 { font-size: var(--fs-md); font-weight: 560; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -803,26 +810,32 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 .noderow + .noderow { border-top: 1px solid var(--border); }
 .node:hover { background: var(--fg-soft); }
 .node .ntile { flex: none; width: calc(36 * var(--u)); height: calc(36 * var(--u)); border-radius: calc(10 * var(--u)); display: grid; place-items: center; background: var(--fg-soft); color: var(--muted); }
-.node .ntile.folder { background: rgba(180, 98, 0, 0.14); color: rgb(106, 55, 0); }
+.node .ntile.folder { background: var(--warn-soft); color: var(--warn); }
 .node .ntile .ic { width: calc(19 * var(--u)); height: calc(19 * var(--u)); }
 .node .chev { flex: none; color: var(--muted); }
 .node .chev .ic { width: calc(16 * var(--u)); height: calc(16 * var(--u)); transform: rotate(0deg); transition: transform .18s ease; }
 .node.open .chev .ic { transform: rotate(90deg); }
 
 /* ─────────────────────────── devices ─────────────────────────── */
-.dcard { display: flex; align-items: center; gap: calc(12 * var(--u)); padding: calc(14 * var(--u)); }
+.dcard { display: flex; align-items: center; gap: calc(11 * var(--u)); padding: calc(11 * var(--u)) calc(16 * var(--u)); }
 .dcard .dav {
-  flex: none; width: calc(48 * var(--u)); height: calc(48 * var(--u)); border-radius: calc(15 * var(--u));
+  flex: none; width: calc(40 * var(--u)); height: calc(40 * var(--u)); border-radius: calc(13 * var(--u));
   display: grid; place-items: center;
-  background: var(--accent); color: #fff;
+  background: var(--accent-soft); color: var(--accent-deep);
 }
-.dcard .dav .ic { width: calc(24 * var(--u)); height: calc(24 * var(--u)); }
+.dcard .dav .ic { width: calc(19 * var(--u)); height: calc(19 * var(--u)); }
+.drow > .d-av {
+  flex: none; width: calc(40 * var(--u)); height: calc(40 * var(--u)); border-radius: calc(13 * var(--u));
+  display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent-deep);
+  font-family: var(--font-display); font-size: calc(14 * var(--u)); font-weight: 750;
+}
 .dcard .local-switch { margin-left: calc(2 * var(--u)); }
 .dmain { flex: 1; min-width: 0; display: grid; gap: 2px; }
 /* 名字那一排：名字 + 状态胶囊（胶囊跟着名字走、自适应宽度，不再被 grid 拉成整列宽的空壳）。
    名字长到装不下时**胶囊不被挤掉**：`.dname` 可缩可省略，胶囊 `flex: none`（在它自己的规则里）。 */
 .dnrow { display: flex; align-items: center; gap: calc(6 * var(--u)); min-width: 0; }
-.dname { flex: 0 1 auto; min-width: 0; font-family: var(--font-display); font-size: var(--fs-lg); font-weight: 620; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dname { flex: 0 1 auto; min-width: 0; font-family: var(--font-display); font-size: var(--fs-md); font-weight: 650; letter-spacing: -0.012em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 行上的待处理角标（F-112）：设备行没有头像（§21），所以它落在名字那一排、胶囊的右边。
    取会话未读那套配色（`.cv-unread`、底栏「会话」角标都是 `--accent`）——"蓝 = 有人在跟你
    说话/有东西等你"在本机各处长一样。`flex: none`：名字再长也是名字那格省略，数字不许被挤掉。 */
@@ -839,11 +852,11 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
    所以这一行要挡住 WebView 自己的长按：
    `user-select` 挡文本选择、`-webkit-touch-callout` 挡长按弹窗（不挡的话长按只会选中文字，
    我们那条手势永远轮不上）。`is-pressing` 是按住 500ms 期间的浅底 —— 这条手势唯一的可见提示。 */
-.drow { width: 100%; display: flex; align-items: center; gap: calc(12 * var(--u)); padding: calc(11 * var(--u)) calc(12 * var(--u)); text-align: left; cursor: pointer; user-select: none; -webkit-touch-callout: none; }
+.drow { width: 100%; display: flex; align-items: center; gap: calc(11 * var(--u)); padding: calc(9 * var(--u)) calc(16 * var(--u)); text-align: left; cursor: pointer; user-select: none; -webkit-touch-callout: none; }
 .drow + .drow { border-top: 1px solid var(--border); }
 .drow:hover { background: var(--fg-soft); }
 .drow.is-pressing { background: var(--fg-soft); }
-.state-chip { flex: none; display: inline-flex; align-items: center; gap: calc(5 * var(--u)); height: calc(22 * var(--u)); padding: 0 calc(8 * var(--u)); border-radius: 99px; background: var(--fg-soft); color: var(--muted); font-size: calc(10 * var(--u)); font-weight: 600; }
+.state-chip { flex: none; display: inline-flex; align-items: center; gap: calc(4 * var(--u)); height: calc(19 * var(--u)); padding: 0 calc(7 * var(--u)); border-radius: 99px; background: var(--fg-soft); color: var(--muted); font-size: calc(10 * var(--u)); font-weight: 650; }
 .state-chip.unbound { background: var(--fg-soft); color: var(--muted); }
 /* 会话标题里的 LocalSend 协议缩写：比设备行上的状态胶囊再小一档，别把名字挤掉。 */
 .state-chip.localsend { font-size: calc(9 * var(--u)); padding: 0 calc(5 * var(--u)); }
@@ -851,7 +864,7 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 
 /* ─────────────────────────── settings ─────────────────────────── */
 .gcard { overflow: hidden; }
-.srow { display: grid; gap: calc(5 * var(--u)); padding: calc(13 * var(--u)) calc(14 * var(--u)); }
+.srow { display: grid; gap: calc(4 * var(--u)); padding: calc(8 * var(--u)) calc(16 * var(--u)); }
 .srow + .srow { border-top: 1px solid var(--border); }
 /* 设置行：左边标题、右边控件（开关 / 小按钮）各在一头 —— 全项目的 srow-top 都是这个结构，
    不再逐行写 inline `justify-content`。只有一个孩子时与 flex-start 等价。 */
@@ -919,17 +932,17 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 .radio .rmain { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .radio .rname { font-size: var(--fs-md); font-weight: 560; }
 .radio .rdesc { font-size: var(--fs-xs); color: var(--muted); }
-.switch { position: relative; flex: none; width: calc(46 * var(--u)); height: calc(28 * var(--u)); }
+.switch { position: relative; flex: none; width: calc(42 * var(--u)); height: calc(24 * var(--u)); }
 .switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
-.switch .track { position: absolute; inset: 0; border-radius: 99px; background: rgba(14, 18, 23, 0.18); transition: background .18s ease; pointer-events: none; }
-.switch .track::after { content: ""; position: absolute; top: calc(3 * var(--u)); left: calc(3 * var(--u)); width: calc(22 * var(--u)); height: calc(22 * var(--u)); border-radius: 50%; background: #fff; box-shadow: 0 1px calc(3 * var(--u)) rgba(0,0,0,.22); transition: transform .18s ease; }
+.switch .track { position: absolute; inset: 0; border-radius: 99px; background: rgba(16, 23, 34, 0.18); transition: background .18s ease; pointer-events: none; }
+.switch .track::after { content: ""; position: absolute; top: calc(2 * var(--u)); left: calc(2 * var(--u)); width: calc(20 * var(--u)); height: calc(20 * var(--u)); border-radius: 50%; background: #fff; box-shadow: 0 1px calc(3 * var(--u)) rgba(0,0,0,.22); transition: transform .18s ease; }
 .switch input:checked + .track { background: var(--accent); }
 .switch input:checked + .track::after { transform: translateX(calc(18 * var(--u))); }
 .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* ─────────────────────────── overlays ─────────────────────────── */
 .scrim {
   position: absolute; inset: 0; z-index: 12;
-  background: rgba(14, 18, 23, 0.32);
+  background: rgba(16, 23, 34, 0.32);
   opacity: 0; pointer-events: none; transition: opacity .22s ease;
 }
 .scrim.open { opacity: 1; pointer-events: auto; }
@@ -949,7 +962,7 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
   transition: transform .3s cubic-bezier(.2,.8,.2,1);
 }
 .sheet-layer.open .sheet { transform: none; }
-.sheet-grip { flex: none; width: calc(38 * var(--u)); height: calc(4 * var(--u)); border-radius: 99px; background: rgba(14, 18, 23, 0.18); margin: calc(10 * var(--u)) auto calc(4 * var(--u)); }
+.sheet-grip { flex: none; width: calc(38 * var(--u)); height: calc(4 * var(--u)); border-radius: 99px; background: rgba(16, 23, 34, 0.18); margin: calc(10 * var(--u)) auto calc(4 * var(--u)); }
 .sheet-head { flex: none; padding: calc(6 * var(--u)) calc(20 * var(--u)) calc(4 * var(--u)); display: flex; align-items: flex-start; gap: calc(12 * var(--u)); }
 .sheet-head .sht { flex: 1; min-width: 0; display: grid; gap: calc(3 * var(--u)); }
 /* 标题可能是文件名 / 设备名（`FileActionsSheet`、`DeviceActionsSheet`）：长串没有空格时
@@ -1033,7 +1046,7 @@ button.opt:hover { background: var(--fg-soft); }
    顶出色块，看起来就是"没居中"。 */
 .toast {
   max-width: 100%; padding: calc(10 * var(--u)) calc(16 * var(--u)); border-radius: 999px;
-  background: rgba(14, 18, 23, 0.93); color: #fff;
+  background: rgba(16, 23, 34, 0.93); color: #fff;
   font-size: var(--fs-sm); line-height: 1.45; text-align: center;
   overflow-wrap: anywhere;
   box-shadow: 0 calc(12 * var(--u)) calc(30 * var(--u)) calc(-12 * var(--u)) rgba(0,0,0,.45);
@@ -1091,10 +1104,10 @@ body {
    —— 绿只给长连接（自动广播的对象就是它，实心点）、已配对在线 = 蓝（`--accent-soft` 浅底 +
    `--accent-deep` 深字，与移动原型 `.state-chip.paired` 同一套），等 = 琥珀，关系失效 = 红，
    常态/离线 = 灰虚框。绿与琥珀带呼吸动效（"此刻是活的/正在变化"），红与灰静止。 */
-.state-chip.live { color: rgb(0, 78, 39); border-color: rgba(0, 129, 69, 0.38); background: var(--ok-soft); }
-.state-chip.online { color: var(--accent-deep); border-color: rgba(23, 121, 225, 0.38); background: var(--accent-soft); }
-.state-chip.retrying { color: rgb(93, 48, 0); border-color: rgba(180, 98, 0, 0.3); background: rgba(180, 98, 0, 0.08); }
-.state-chip.repair { color: rgb(133, 24, 28); border-color: rgba(208, 43, 49, 0.32); background: rgba(208, 43, 49, 0.08); }
+.state-chip.live { color: var(--ok-deep); border-color: rgba(11, 143, 90, 0.38); background: var(--ok-soft); }
+.state-chip.online { color: var(--accent-deep); border-color: rgba(31, 111, 235, 0.38); background: var(--accent-soft); }
+.state-chip.retrying { color: var(--warn-deep); border-color: rgba(182, 106, 0, 0.3); background: rgba(182, 106, 0, 0.08); }
+.state-chip.repair { color: var(--danger-deep); border-color: rgba(209, 67, 67, 0.32); background: rgba(209, 67, 67, 0.08); }
 .state-chip.offline { border-style: dashed; }
 
 /* 状态点：五档共用一个"2px 环"的画法（原型的 .dot 是实心灰点，只够表达三档），
@@ -1106,12 +1119,12 @@ body {
 .dot.repair { border: 2px solid transparent; background: transparent; }
 .dot.live { background: var(--ok); border-color: var(--ok); }
 .dot.online { border-color: var(--accent); }
-.dot.offline { border-color: rgba(14, 18, 23, 0.32); }
+.dot.offline { border-color: rgba(16, 23, 34, 0.32); }
 .dot.retrying { border-color: var(--warn); }
 .dot.repair { border-color: var(--danger); }
 /* 实心 = 已配对且指纹已验证；未配对/未验证保持空心。repair 永远空心。 */
 .dot.solid.online { background: var(--accent); border-color: var(--accent); }
-.dot.solid.offline { background: rgba(14, 18, 23, 0.32); border-color: rgba(14, 18, 23, 0.32); }
+.dot.solid.offline { background: rgba(16, 23, 34, 0.32); border-color: rgba(16, 23, 34, 0.32); }
 .dot.solid.retrying { background: var(--warn); border-color: var(--warn); }
 /* 胶囊里那几颗点不发光环：6–7px 的点套一圈 3px 光环会糊成一团（桌面端同一条）。 */
 .state-chip .dot { box-shadow: none; }
@@ -1161,23 +1174,10 @@ body {
   --sp-3-deep: color-mix(in oklab, var(--sp-3) 74%, black);
   --shadow: 0 24px 64px -28px oklch(18% 0.012 250 / 0.22), 0 2px 8px -2px oklch(18% 0.012 250 / 0.08);
   }
-  .tab-item.active:hover { background: color-mix(in oklab, var(--accent) 18%, transparent); }
-  .btn-danger:hover { background: color-mix(in oklab, var(--danger) 20%, transparent); }
-  .dot.off { background: color-mix(in oklab, var(--fg) 26%, transparent); }
-  .cv-dot { background: color-mix(in oklab, var(--fg) 24%, transparent); }
   .fbub .fio { background: color-mix(in oklab, currentColor 15%, transparent); }
   .pend { background: color-mix(in oklab, var(--accent-soft) 55%, var(--surface)); border: 1px solid color-mix(in oklab, var(--accent) 26%, var(--border)); }
-  .ftile.doc { color: color-mix(in oklab, var(--ok) 72%, black); }
-  .ftile.folder { background: color-mix(in oklab, var(--warn) 14%, transparent); color: color-mix(in oklab, var(--warn) 68%, black); }
-  .node .ntile.folder { background: color-mix(in oklab, var(--warn) 14%, transparent); color: color-mix(in oklab, var(--warn) 68%, black); }
   .state-chip.unbound { background: var(--fg-soft); color: var(--muted); }
-  .switch .track { background: color-mix(in oklab, var(--fg) 18%, transparent); }
-  .scrim { background: color-mix(in oklab, var(--fg) 32%, transparent); }
-  .sheet-grip { background: color-mix(in oklab, var(--fg) 18%, transparent); }
   .opt.danger { border-color: color-mix(in oklab, var(--danger) 28%, var(--border)); }
-  .toast { background: color-mix(in oklab, var(--fg) 93%, transparent); color: #fff; }
-  .state-chip.retrying { color: color-mix(in oklab, var(--warn) 62%, black); border-color: color-mix(in oklab, var(--warn) 30%, transparent); background: color-mix(in oklab, var(--warn) 8%, transparent); }
-  .state-chip.repair { color: color-mix(in oklab, var(--danger) 72%, black); border-color: color-mix(in oklab, var(--danger) 32%, transparent); background: color-mix(in oklab, var(--danger) 8%, transparent); }
-  .dot.offline { border-color: color-mix(in oklab, var(--fg) 32%, transparent); }
+  .toast { color: #fff; }
 }
 /* ↑↑↑ 生成区结束 ↑↑↑ */

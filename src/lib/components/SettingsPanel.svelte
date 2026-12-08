@@ -544,13 +544,16 @@
       </div>
     {/if}
     <div class="ua-set-head">{t('语言')}</div>
+    <div class="ua-set-card">
     <div class="field">
       <label for="language">{t('界面语言')}<Hint>
         {t('界面正文、托盘菜单与通知栏会立刻切换。首次启动使用系统语言，系统语言不在支持列表里时使用英语。')}
       </Hint></label>
       <LanguageSelect id="language" value={languagePref} ariaLabel={t('界面语言')} onChange={changeLanguage} />
     </div>
+    </div>
     <div class="ua-set-head">{t('本机')}</div>
+    <div class="ua-set-card">
     <div class="field">
       <label for="deviceName">{t('设备名称')}</label>
       <input
@@ -578,128 +581,9 @@
         }}
       />
     </div>
-    <div class="ua-set-head">{t('文件')}</div>
-    <div class="field">
-      <label for="downloadDir">{t('下载目录')}<Hint>
-        {t('手动「下载到本地」和对端「推送」接收都默认存这里（选了「每次选择位置」时，接收需要同意的推送会先让你挑一个目录，挑的那个就是这次接收的根）；推送默认落在 发送方名 目录下（可由下面那颗开关关掉），按你选中的那些项各自的名字展开（不会和下载的文件混在一层）。')}
-      </Hint></label>
-      <div class="path-input">
-        <input class="input" id="downloadDir" value={downloadDir} readonly />
-        <button class="btn btn-secondary btn-sm" onclick={pickDownloadDir}>{t('选择')}</button>
-      </div>
     </div>
-    <!-- svelte-ignore a11y_label_has_associated_control -->
-    <div class="field">
-      <label>{t('推送按发送方分目录')}<Hint>
-        {t('打开（默认）：对端推来的东西落在 发送方名 那一层下面 —— 下载目录\\某某的电脑\\…。三件事跟着来：两台设备推同名文件不会互相顶掉；一批东西能按来源整体看、整体清；接收需要同意的推送时，那颗目录框只授权对方在根里 新建一个自己的目录，碰不到根里已经有的东西。')}<br />
-        {t('关掉：推送和手动下载的文件落在同一层。同名的照旧自动改名 xxx (1).ext；代价是别人推来的 D\\… 会并进你本来就有的 下载目录\\D（已配对设备的推送对同名文件是校验通过后原子替换），「每次选择位置」下挑的那个目录也就等于直接让对方往那一层写文件名。')}
-      </Hint></label>
-      <div style="display:flex; align-items:center; justify-content:space-between;">
-        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('接收推送时放进以发送方命名的子目录')}</span>
-        <label class="switch">
-          <input
-            type="checkbox"
-            checked={deviceSubdir}
-            data-device-subdir
-            onchange={(e: Event) => {
-              deviceSubdir = (e.currentTarget as HTMLInputElement).checked;
-              scheduleSave();
-            }}
-          />
-          <span class="track"></span>
-        </label>
-      </div>
-    </div>
-    <!-- svelte-ignore a11y_label_has_associated_control -->
-    <div class="field">
-      <label>{t('已配对设备自动接收')}<Hint>
-        {t('已配对且当前有长连接的设备推来的文件始终直接接收，不弹「接收」。这颗开关只管已配对但当前没有长连接的设备：开启后它们也免确认、直接保存到下载目录（此时下面的「保存位置」对这条不生效）；关闭（默认）时它们仍要你点「接收」，再按「保存位置」决定放到哪里。未配对设备始终需要你确认。')}
-      </Hint></label>
-      <div style="display:flex; align-items:center; justify-content:space-between;">
-        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('无长连接的已配对设备也免确认，直接落下载目录')}</span>
-        <label class="switch">
-          <input
-            type="checkbox"
-            checked={autoAcceptPaired}
-            data-auto-accept-paired
-            onchange={(e: Event) => {
-              autoAcceptPaired = (e.currentTarget as HTMLInputElement).checked;
-              scheduleSave();
-            }}
-          />
-          <span class="track"></span>
-        </label>
-      </div>
-    </div>
-    <!-- svelte-ignore a11y_label_has_associated_control -->
-    <div class="field">
-      <label id="dlModeLabel">{t('保存位置')}</label>
-      <div class="radio-group">
-        <label class="radio">
-          <input
-            type="radio"
-            name="dlMode"
-            checked={downloadMode === 'Direct'}
-            onchange={() => {
-              downloadMode = 'Direct';
-              scheduleSave();
-            }}
-          />
-          <span class="r-label">{t('直接保存到下载目录')}<span class="r-sub">{t('手动下载直接存；推送在你点接收后也直接存，不再问位置。')}</span></span>
-        </label>
-        <label class="radio">
-          <input
-            type="radio"
-            name="dlMode"
-            checked={downloadMode === 'AskEachTime'}
-            onchange={() => {
-              downloadMode = 'AskEachTime';
-              scheduleSave();
-            }}
-          />
-          <span class="r-label">{t('每次选择位置')}<span class="r-sub">{t('手动下载、以及你点接收后的推送，都先选保存位置。')}</span></span>
-        </label>
-      </div>
-    </div>
-    <div class="ua-set-head">{t('传输')}</div>
-    <div class="field">
-      <label for="transferWorkers">{t('传输并发数')}<Hint>
-        {t('一次接收同时跑几路传输（一块 / 一个文件算一路）。局域网上 4 就够把千兆喂饱，调到 8 以上只会把连接、句柄与磁盘队列都堆起来，反而互相拖。取值 1–8，超出范围会在保存时夹住。')}
-      </Hint></label>
-      <input
-        class="input num"
-        id="transferWorkers"
-        type="number"
-        min="1"
-        max="8"
-        bind:value={transferWorkers}
-        oninput={() => (textDirty = true)}
-        onchange={commitTextEdits}
-        onkeydown={(e: KeyboardEvent) => {
-          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
-        }}
-      />
-    </div>
-    <div class="field">
-      <label for="transferBlockMb">{t('分块大小（MB）')}<Hint>
-        {t('大文件按它切片、片与片之间并行。4MB 在千兆下约 33ms 一块 —— 取消 / 失败的可感知延迟就在这个尺度，同时「一块要重传」的代价也不大。取值 1–32，超出范围会在保存时夹住；再大就不是并行，而是「一次传半个文件」。')}
-      </Hint></label>
-      <input
-        class="input num"
-        id="transferBlockMb"
-        type="number"
-        min="1"
-        max="32"
-        bind:value={transferBlockMb}
-        oninput={() => (textDirty = true)}
-        onchange={commitTextEdits}
-        onkeydown={(e: KeyboardEvent) => {
-          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
-        }}
-      />
-    </div>
-    <!-- svelte-ignore a11y_label_has_associated_control -->
-    <div class="ua-set-head">{t('外观与交互')}</div>
+    <div class="ua-set-head">{t('外观与交互 · 桌面')}</div>
+    <div class="ua-set-card">
     <div class="field">
       <label id="orbShapeLabel">{t('悬浮形态')}<Hint>
         {t('收起后常驻屏幕上的那件东西长什么样。缩略图就是实物外观（角标、分页点都在），里面的设备名、地址与角标数字是示意数据。')}<br />
@@ -815,7 +699,134 @@
       </div>
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
+    </div>
+    <div class="ua-set-head">{t('文件')}</div>
+    <div class="ua-set-card">
+    <div class="field">
+      <label for="downloadDir">{t('下载目录')}<Hint>
+        {t('手动「下载到本地」和对端「推送」接收都默认存这里（选了「每次选择位置」时，接收需要同意的推送会先让你挑一个目录，挑的那个就是这次接收的根）；推送默认落在 发送方名 目录下（可由下面那颗开关关掉），按你选中的那些项各自的名字展开（不会和下载的文件混在一层）。')}
+      </Hint></label>
+      <div class="path-input">
+        <input class="input" id="downloadDir" value={downloadDir} readonly />
+        <button class="btn btn-secondary btn-sm" onclick={pickDownloadDir}>{t('选择')}</button>
+      </div>
+    </div>
+    <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="field">
+      <label>{t('推送按发送方分目录')}<Hint>
+        {t('打开（默认）：对端推来的东西落在 发送方名 那一层下面 —— 下载目录\\某某的电脑\\…。三件事跟着来：两台设备推同名文件不会互相顶掉；一批东西能按来源整体看、整体清；接收需要同意的推送时，那颗目录框只授权对方在根里 新建一个自己的目录，碰不到根里已经有的东西。')}<br />
+        {t('关掉：推送和手动下载的文件落在同一层。同名的照旧自动改名 xxx (1).ext；代价是别人推来的 D\\… 会并进你本来就有的 下载目录\\D（已配对设备的推送对同名文件是校验通过后原子替换），「每次选择位置」下挑的那个目录也就等于直接让对方往那一层写文件名。')}
+      </Hint></label>
+      <div style="display:flex; align-items:center; justify-content:space-between;">
+        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('接收推送时放进以发送方命名的子目录')}</span>
+        <label class="switch">
+          <input
+            type="checkbox"
+            checked={deviceSubdir}
+            data-device-subdir
+            onchange={(e: Event) => {
+              deviceSubdir = (e.currentTarget as HTMLInputElement).checked;
+              scheduleSave();
+            }}
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+    </div>
+    <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="field">
+      <label>{t('已配对设备自动接收')}<Hint>
+        {t('已配对且当前有长连接的设备推来的文件始终直接接收，不弹「接收」。这颗开关只管已配对但当前没有长连接的设备：开启后它们也免确认、直接保存到下载目录（此时下面的「保存位置」对这条不生效）；关闭（默认）时它们仍要你点「接收」，再按「保存位置」决定放到哪里。未配对设备始终需要你确认。')}
+      </Hint></label>
+      <div style="display:flex; align-items:center; justify-content:space-between;">
+        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('无长连接的已配对设备也免确认，直接落下载目录')}</span>
+        <label class="switch">
+          <input
+            type="checkbox"
+            checked={autoAcceptPaired}
+            data-auto-accept-paired
+            onchange={(e: Event) => {
+              autoAcceptPaired = (e.currentTarget as HTMLInputElement).checked;
+              scheduleSave();
+            }}
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+    </div>
+    <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="field">
+      <label id="dlModeLabel">{t('保存位置')}</label>
+      <div class="radio-group">
+        <label class="radio">
+          <input
+            type="radio"
+            name="dlMode"
+            checked={downloadMode === 'Direct'}
+            onchange={() => {
+              downloadMode = 'Direct';
+              scheduleSave();
+            }}
+          />
+          <span class="r-label">{t('直接保存到下载目录')}<span class="r-sub">{t('手动下载直接存；推送在你点接收后也直接存，不再问位置。')}</span></span>
+        </label>
+        <label class="radio">
+          <input
+            type="radio"
+            name="dlMode"
+            checked={downloadMode === 'AskEachTime'}
+            onchange={() => {
+              downloadMode = 'AskEachTime';
+              scheduleSave();
+            }}
+          />
+          <span class="r-label">{t('每次选择位置')}<span class="r-sub">{t('手动下载、以及你点接收后的推送，都先选保存位置。')}</span></span>
+        </label>
+      </div>
+    </div>
+    </div>
+    <div class="ua-set-head">{t('传输')}</div>
+    <div class="ua-set-card">
+    <div class="field">
+      <label for="transferWorkers">{t('传输并发数')}<Hint>
+        {t('一次接收同时跑几路传输（一块 / 一个文件算一路）。局域网上 4 就够把千兆喂饱，调到 8 以上只会把连接、句柄与磁盘队列都堆起来，反而互相拖。取值 1–8，超出范围会在保存时夹住。')}
+      </Hint></label>
+      <input
+        class="input num"
+        id="transferWorkers"
+        type="number"
+        min="1"
+        max="8"
+        bind:value={transferWorkers}
+        oninput={() => (textDirty = true)}
+        onchange={commitTextEdits}
+        onkeydown={(e: KeyboardEvent) => {
+          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+        }}
+      />
+    </div>
+    <div class="field">
+      <label for="transferBlockMb">{t('分块大小（MB）')}<Hint>
+        {t('大文件按它切片、片与片之间并行。4MB 在千兆下约 33ms 一块 —— 取消 / 失败的可感知延迟就在这个尺度，同时「一块要重传」的代价也不大。取值 1–32，超出范围会在保存时夹住；再大就不是并行，而是「一次传半个文件」。')}
+      </Hint></label>
+      <input
+        class="input num"
+        id="transferBlockMb"
+        type="number"
+        min="1"
+        max="32"
+        bind:value={transferBlockMb}
+        oninput={() => (textDirty = true)}
+        onchange={commitTextEdits}
+        onkeydown={(e: KeyboardEvent) => {
+          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+        }}
+      />
+    </div>
+    <!-- svelte-ignore a11y_label_has_associated_control -->
+    </div>
     <div class="ua-set-head">{t('运行')}</div>
+    <div class="ua-set-card">
     <div class="field">
       <label>{t('添加后自动共享')}<Hint>
         {t('打开时：新添加的目录 / 文件自动打开广播开关，当场就对长连接设备可见（与每一项自己那个开关是同一个东西，加完随时可以单独关掉）。')}<br />
@@ -864,7 +875,9 @@
       </div>
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
+    </div>
     <div class="ua-set-head">{t('中转')}</div>
+    <div class="ua-set-card">
     <div class="field">
       <label>{t('允许中转')}<Hint>
         {t('打开后本机替别人做事，两条路都在这一个开关里：')}<br />
@@ -948,7 +961,9 @@
     </div>
     <!-- 版本与更新：与上面那些设置项不同，它**不走** `update_settings`、也不参与 `save()` ——
          它是"看 + 点"的一格（与下面「配对凭据」同一个性质），状态由后端推。 -->
+    </div>
     <div class="ua-set-head">{t('版本与更新')}</div>
+    <div class="ua-set-card">
     <div class="field">
       <label>{t('版本与更新')}<Hint>
         {t('更新包先试 GitHub、连不上或太慢（几 KB/s）自动切 Gitee，两条都是同一个包。')}<br />
@@ -998,7 +1013,9 @@
       {/if}
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
+    </div>
     <div class="ua-set-head">{t('危险操作')}</div>
+    <div class="ua-set-card">
     <div class="field">
       <label>{t('配对凭据')}<Hint>
         {t('全部设备的 token 存在本机数据目录的一个文件里（仅遮挡、非加密）。这里是唯一的删除入口：清空后所有设备回到「未配对」需重新配对，已写进 Beyond Compare 的 WebDAV profile 也一并清掉。')}
@@ -1014,6 +1031,7 @@
       {:else}
         <button class="btn btn-secondary btn-sm" onclick={() => (wipeArmed = true)}>{t('清空全部凭据')}</button>
       {/if}
+    </div>
     </div>
   </div>
   {#if moreBelow}

@@ -54,7 +54,7 @@
 
   {#if selected}
     {#key selected.id}
-      <PeerTab device={selected} {onToast} />
+      <PeerTab device={selected} headless {onToast} />
     {/key}
   {:else}
     <div class="ua-empty">

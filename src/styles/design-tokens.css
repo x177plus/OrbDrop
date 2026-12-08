@@ -1,0 +1,54 @@
+/* Design V2 tokens — shared by the desktop panel and Android.
+   Source of truth: designV2/index.html.  Kept as plain sRGB so it does not
+   participate in the generated oklch/color-mix fallback blocks. */
+:root {
+  --bg: #f7f9fc;
+  --surface: #ffffff;
+  --surface-2: #f4f7fa;
+  --surface-3: #edf2f7;
+
+  --fg: #111922;
+  --ink: #111922;
+  --muted: #667384;
+  --dim: #98a4b3;
+
+  --border: #e3e9f0;
+  --line: #e3e9f0;
+  --line-soft: #edf1f6;
+
+  --accent: #1f6feb;
+  --accent-deep: #0d4fa8;
+  --accent-deeper: #0b438f;
+  --accent-soft: #e9f1ff;
+
+  --ok: #0b8f5a;
+  --ok-deep: #076743;
+  --ok-soft: #e5f8ef;
+  --warn: #b66a00;
+  --warn-deep: #824a00;
+  --warn-soft: #fff4e2;
+  --notif: #b66a00;
+  --danger: #d14343;
+  --danger-deep: #9d2c2c;
+  --danger-soft: #ffeded;
+
+  --bc: #c05621;
+  --bc-deep: #7a3415;
+  --bc-deeper: #682c12;
+  --bc-soft: #fff0e6;
+  --violet: #7a5af8;
+  --violet-soft: #f0edff;
+
+  --fg-soft: rgba(16, 23, 34, .055);
+  --fg-5: rgba(16, 23, 34, .05);
+  --fg-60: rgba(16, 23, 34, .6);
+  --hairline: #c8d4e2;
+  --dl-paused-tint: rgba(102, 115, 132, .24);
+
+  --sp-1: #1f6feb;
+  --sp-1-deep: #0d4fa8;
+  --sp-2: #0b8f5a;
+  --sp-2-deep: #076743;
+  --sp-3: #7a5af8;
+  --sp-3-deep: #5b3fd0;
+}

@@ -226,24 +226,25 @@
   </button>
 {/snippet}
 
-<button class="btn btn-secondary btn-block" id="pairBtn" style="height:var(--control-h)" onclick={() => onOpenPair?.(null)}>
+<div class="dev-top-actions">
+<button class="btn btn-primary btn-block" id="pairBtn" onclick={() => onOpenPair?.(null)}>
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
     <path d="M12 5v14M5 12h14"/>
   </svg>
   {t('添加设备 · 配对码')}
 </button>
-<!-- 新建会话入口：选几台设备、选模式（一对一 / 单向群发 / 共享群聊）、起名字。
-     与「设备」页其它按钮同宽同高的一组。 -->
-<button class="btn btn-secondary btn-block" style="height:var(--control-h); margin-top:6px" onclick={openNewConvo}>
+<!-- 新建会话入口：选几台设备、选模式（一对一 / 单向群发 / 共享群聊）、起名字。 -->
+<button class="btn btn-secondary btn-block" onclick={openNewConvo}>
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
     <path d="M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1"/><circle cx="9" cy="7" r="3"/>
     <path d="M22 19v-1a4 4 0 0 0-3-3.87"/><path d="M16 4.13a4 4 0 0 1 0 7.75"/>
   </svg>
   {t('新建会话 · 选择多台设备')}
 </button>
+</div>
 
 <div class="list-label dev-label">
-  <span class="ll-name"><span class="ll-text">{t('局域网设备')}</span><Hint>
+  <span class="ll-name"><span class="ll-text">{t('已发现设备')}</span><Hint>
     <p>
       {t('状态点：实心=已配对且指纹已核对（信任设备），空心=未配对/未验证；颜色：实心绿=长连接（会收到你拖入悬浮球的广播的就是这几台）、蓝=在线（能收到，但不会收到自动广播）、灰=离线、琥珀=本机在等、红=需重新配对（红永远空心：关系失效就不算信任设备）。')}
       {t('胶囊上那几个字说的是关系与链路，与点不重复 —— 行上不再另挂一枚「自动广播」标签，要一眼看出哪几台收得到广播，看状态点的颜色就够（绿只给长连接）。')}

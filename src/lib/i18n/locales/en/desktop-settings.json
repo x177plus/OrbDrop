@@ -140,5 +140,6 @@
   "切换 LocalSend 兼容": "Switch LocalSend compatibility",
   "外观与交互": "Appearance & interaction",
   "危险操作": "Danger zone",
-  "被占用时自动 +1 探测，实际端口显示在设备页。": "Probes +1 when the port is taken; the actual port shows on the Devices page."
+  "被占用时自动 +1 探测，实际端口显示在设备页。": "Probes +1 when the port is taken; the actual port shows on the Devices page.",
+  "外观与交互 · 桌面": "Appearance & interaction · Desktop"
 }

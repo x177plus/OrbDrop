@@ -5,6 +5,7 @@
   import { getPeerSharesState, loadPeerShares } from '$lib/stores/peers.svelte';
   import { peerDownloadActive, peerDownloadOf, peerDownloadPct, togglePeerDownloadPause } from '$lib/stores/peerDownloads.svelte';
   import { deviceShortName } from '$lib/stores/devices.svelte';
+  import { shareMeta } from '$lib/types';
   import type { PeerDevice, PeerShareItem, TreeEntry } from '$lib/types';
   import { dragOut } from '$lib/dragOut';
   import TreeNode from './TreeNode.svelte';
@@ -12,9 +13,12 @@
 
   let {
     device,
+    headless = false,
     onToast,
   }: {
     device: PeerDevice;
+    /** 统一壳的浏览页已经有设备 chips，不再重复画一行设备头。 */
+    headless?: boolean;
     onToast: (msg: string) => void;
   } = $props();
 
@@ -181,6 +185,7 @@
   const ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h8l5 5v13H6V3Z"/></svg>';
 </script>
 
+{#if !headless}
 <div class="peer-head">
   <span class="d-avatar">{deviceName.charAt(0).toUpperCase()}</span>
   <div class="d-main">
@@ -192,10 +197,18 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>
   </button>
 </div>
+{/if}
 
 <div class="list-label">
   <span>{t('共享项')}</span>
-  <span class="num">{t('{n} 项', { n: shares.items.length })}</span>
+  <span class="browse-label-actions">
+    <span class="num">{t('{n} 项', { n: shares.items.length })}</span>
+    {#if headless}
+      <button class="icon-btn" onclick={refresh} aria-label={t('刷新共享项')} title={t('刷新共享项')}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>
+      </button>
+    {/if}
+  </span>
 </div>
 
 {#if shares.error}
@@ -260,7 +273,7 @@
           <span class="f-icon">{@html share.isDir ? ICON_FOLDER : ICON_FILE}</span>
           <div class="s-main">
             <div class="s-name">{share.name}</div>
-            <div class="s-meta"><span class="num">{t('来自「{name}」', { name: deviceName })}</span></div>
+            <div class="s-meta"><span class="num">{shareMeta(share.isDir, share.itemCount, share.size)}</span></div>
           </div>
         </div>
 

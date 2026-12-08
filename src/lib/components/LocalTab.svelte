@@ -154,7 +154,7 @@
 {/if}
 
 <div class="list-label">
-  <span>{t('共享项')}</span>
+  <span>{t('本机共享')}</span>
   <span class="num">{t('{n} 项', { n: totalShares })}</span>
 </div>
 

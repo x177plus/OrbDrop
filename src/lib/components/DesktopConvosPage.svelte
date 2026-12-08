@@ -1,12 +1,11 @@
 <script lang="ts">
   import * as chat from '$lib/stores/chat.svelte';
-  import { deviceById, getDevices } from '$lib/stores/devices.svelte';
+  import { deviceById } from '$lib/stores/devices.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import { t } from '$lib/i18n.svelte';
 
   const rows = $derived(chat.convoRows());
   const invites = $derived(chat.pendingGroups());
-  const online = $derived(getDevices().filter((d) => d.online).length);
 
   async function join(id: string): Promise<void> {
     try {
@@ -62,7 +61,7 @@
   <section class="ua-section">
     <header class="ua-section-head">
       <span>{t('最近会话')}</span>
-      <span class="num">{t('{n} 台在线', { n: online })}</span>
+      <span class="num">{rows.length}</span>
     </header>
 
     {#if rows.length}

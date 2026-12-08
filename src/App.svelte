@@ -3,6 +3,7 @@
   // 移动端产物一并打包（实测 `dist-mobile` 里混进过整份 67KB 桌面样式）。各端只带走自己那份。
   import "./styles/main.css";
   import "./styles/unified.css";
+  import "./styles/design-tokens.css";
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
   import { LogicalSize } from '@tauri-apps/api/dpi';
   import { onMount, tick } from 'svelte';

@@ -1,5 +1,6 @@
 <script lang="ts">
   import "./mobile.css";
+  import "../styles/design-tokens.css";
   // 后端事件的移动端登记处（推送/配对这几族在桌面端写在 `App.svelte` 里，移动端原先一条没接，
   // 见 `events.ts` 的说明）。模块级副作用，引一次就够。
   import "./events";

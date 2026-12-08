@@ -205,6 +205,7 @@
     <header class="ua-section-head">
       <span>{t('已接收文件')}</span>
       <span class="ua-head-actions">
+        <span class="num">{t('{n} 个', { n: received.length })}</span>
         <button class="ua-textbtn" type="button" onclick={() => void loadReceived()}>{t('刷新')}</button>
         {#if receivedDir}
           <button class="ua-textbtn" type="button" onclick={() => void openReceivedDir()}>{t('打开目录')}</button>
