@@ -1,7 +1,7 @@
 <script lang="ts">
   import * as chat from "$lib/stores/chat.svelte";
   import * as devices from "$lib/stores/devices.svelte";
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import { t } from "$lib/i18n.svelte";
   import * as store from "../store.svelte";
 

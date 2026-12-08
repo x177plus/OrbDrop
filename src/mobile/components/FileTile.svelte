@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import { fileIcon, kindOf } from "../util";
 
   let { name, isDir = false }: { name: string; isDir?: boolean } = $props();

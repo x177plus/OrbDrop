@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import StateChip from "../components/StateChip.svelte";
   import * as store from "../store.svelte";
   import * as devices from "$lib/stores/devices.svelte";
   import * as settings from "$lib/stores/settings.svelte";
   import * as chat from "$lib/stores/chat.svelte";
   import { t } from "$lib/i18n.svelte";
+  import { setOnline } from "$lib/api";
   import type { PeerDevice } from "$lib/types";
 
   // 哪些行该列、按什么序，交给 `visibleDevices`（离线且未绑定的不列：它没有任何可做的动作；
@@ -38,9 +39,28 @@
   // 本机名字与桌面那份「本机名称」是同一份设置。设备页可能是开机后第一个进的页，
   // 那时还没人拉过设置，缺了就补一次；已经拉到就沿用，不重复请求。
   const name = $derived(settings.getSettings()?.deviceName || t("本机"));
+  const localOnline = $derived(devices.isLocalOnline());
   onMount(() => {
     if (!settings.getSettings()) void settings.loadSettings();
   });
+
+  /** 本机在线 / 隐身：与桌面设备页那颗开关同一条命令、同一份 store 镜像。 */
+  async function toggleLocalOnline(next: boolean): Promise<void> {
+    if (next === localOnline) return;
+    const previous = localOnline;
+    devices.noteLocalOnline(next);
+    try {
+      const value = await setOnline(next);
+      devices.noteLocalOnline(value);
+      store.toast(
+        value ? t("本机已上线") : t("本机已离线 · 对端看不到你"),
+        value ? "check" : undefined,
+      );
+    } catch (e) {
+      devices.noteLocalOnline(previous);
+      store.failed(t("切换在线状态"), e);
+    }
+  }
 
   // ── 长按整行 = 设备操作 ────────────────────────────────────────────────────
   //
@@ -134,7 +154,17 @@
         </span>
         <!-- 原型这里用的是 mock 才有那档 `.state-chip.connected`；真样式表只留五档，
              本机自己那档取 `live`（实心绿点 = 有实时链路，与原型那颗点同形）。 -->
-        <span class="state-chip live"><i class="dot live"></i>{t("本机")}</span>
+        <span class="state-chip" class:live={localOnline} class:offline={!localOnline}><i class="dot" class:live={localOnline}></i>{t("本机")}</span>
+        <label class="switch local-switch">
+          <input
+            type="checkbox"
+            checked={localOnline}
+            aria-label={t("本机在线")}
+            onchange={(e: Event) =>
+              void toggleLocalOnline((e.currentTarget as HTMLInputElement).checked)}
+          />
+          <span class="track"></span>
+        </label>
       </div>
     </div>
   </div>

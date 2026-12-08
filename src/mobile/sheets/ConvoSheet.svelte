@@ -2,7 +2,7 @@
   import * as api from "$lib/api";
   import * as chat from "$lib/stores/chat.svelte";
   import { deviceState, deviceShortName, getDevices } from "$lib/stores/devices.svelte";
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import Sheet from "../components/Sheet.svelte";
   import StateChip from "../components/StateChip.svelte";
   import * as store from "../store.svelte";

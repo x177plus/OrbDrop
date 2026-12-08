@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ICONS, type IconName } from "./icons";
+  import { ICONS, type IconName } from "$lib/icons";
 
   let { name, cls = "" }: { name: IconName; cls?: string } = $props();
   const def = $derived(ICONS[name]);

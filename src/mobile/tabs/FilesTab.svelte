@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import FileTile from "../components/FileTile.svelte";
   import DownloadRing from "../components/DownloadRing.svelte";
   import LocalTreeNode from "../components/LocalTreeNode.svelte";

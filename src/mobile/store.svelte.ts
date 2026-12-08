@@ -12,7 +12,7 @@ import type { AndroidShareState, ChatFileMsg, InboxEntry, InstalledApp, LocalPic
 import * as chat from "$lib/stores/chat.svelte";
 import * as devices from "$lib/stores/devices.svelte";
 import { t } from "$lib/i18n.svelte";
-import type { IconName } from "./icons";
+import type { IconName } from "$lib/icons";
 
 // ── 导航 ────────────────────────────────────────────────────────────────────
 

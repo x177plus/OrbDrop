@@ -16,7 +16,7 @@
   import { platform } from "$lib/stores/platform.svelte";
   import UpdateNotes from "$lib/components/UpdateNotes.svelte";
   import LanguageSelect from "$lib/components/LanguageSelect.svelte";
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import * as store from "../store.svelte";
 
   // 后端那份设置整份留着：`update_settings` 收的是**完整** AppSettings，本页只改几个字段，

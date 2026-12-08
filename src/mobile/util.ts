@@ -1,4 +1,4 @@
-import type { IconName } from "./icons";
+import type { IconName } from "$lib/icons";
 
 /**
  * 文件类型那一档：图标底色按它选（原型 `kindOf` 的同一套判据）。

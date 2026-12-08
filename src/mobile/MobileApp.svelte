@@ -4,7 +4,7 @@
   // 见 `events.ts` 的说明）。模块级副作用，引一次就够。
   import "./events";
   import { onMount } from "svelte";
-  import Icon from "./Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import Toasts from "./components/Toasts.svelte";
   import SheetHost from "./SheetHost.svelte";
   import ConvosTab from "./tabs/ConvosTab.svelte";
@@ -19,7 +19,7 @@
   import * as devices from "$lib/stores/devices.svelte";
   import * as upd from "$lib/stores/update.svelte";
   import { loadPlatform } from "$lib/stores/platform.svelte";
-  import type { IconName } from "./icons";
+  import type { IconName } from "$lib/icons";
 
   const tab = $derived(store.currentTab());
   const chatKey = $derived(store.openChatKey());

@@ -137,5 +137,8 @@
   "LocalSend 兼容已开启": "LocalSend compatibility is on",
   "LocalSend 兼容已关闭": "LocalSend compatibility is off",
   "切换 LocalSend 兼容失败：{error}": "Failed to switch LocalSend compatibility: {error}",
-  "切换 LocalSend 兼容": "Switch LocalSend compatibility"
+  "切换 LocalSend 兼容": "Switch LocalSend compatibility",
+  "外观与交互": "Appearance & interaction",
+  "危险操作": "Danger zone",
+  "被占用时自动 +1 探测，实际端口显示在设备页。": "Probes +1 when the port is taken; the actual port shows on the Devices page."
 }

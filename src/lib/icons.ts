@@ -579,6 +579,14 @@ export const ICONS = {
       }
     ]
   },
+  "monitor": {
+    "viewBox": "0 0 24 24",
+    "prims": [
+      { "tag": "rect", "attrs": { "x": "2.8", "y": "4.5", "width": "13.4", "height": "9.6", "rx": "1.8" } },
+      { "tag": "path", "attrs": { "d": "M6.2 18.2h7.2M9.5 14.1v4.1" } },
+      { "tag": "rect", "attrs": { "x": "16.7", "y": "9.3", "width": "4.5", "height": "9.9", "rx": "1.3" } }
+    ]
+  },
   "phone": {
     "viewBox": "0 0 24 24",
     "prims": [
@@ -663,6 +671,12 @@ export const ICONS = {
           "d": "M5.5 5h13l2.5 8v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5z"
         }
       }
+    ]
+  },
+  "warning": {
+    "viewBox": "0 0 24 24",
+    "prims": [
+      { "tag": "path", "attrs": { "d": "M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" } }
     ]
   },
   "lock": {

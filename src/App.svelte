@@ -2,6 +2,7 @@
   // 桌面端样式表从**桌面入口**引：`index.html` 是平台共用的，放在那儿的 `<link>` 会被
   // 移动端产物一并打包（实测 `dist-mobile` 里混进过整份 67KB 桌面样式）。各端只带走自己那份。
   import "./styles/main.css";
+  import "./styles/unified.css";
   import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
   import { LogicalSize } from '@tauri-apps/api/dpi';
   import { onMount, tick } from 'svelte';
@@ -21,7 +22,7 @@
   import type { ConvoThread, ChatItem } from '$lib/stores/chat.svelte';
   import * as upd from '$lib/stores/update.svelte';
   import { getActualPort, startHttpServer, setOnline, acceptPush, rejectPush, cancelPush, cancelPushBatch, cancelReceive, setPushReceivePaused, pushPaths, uploadToShare, pushBatches as pushBatchesApi, pathPicks, localAddresses, orbScreenMetrics, orbSetRect, orbSetHitRegion, orbDragStart, orbMouseDown, orbSaveCenter, orbFocus, traySetAlert, addPeer, pairStart, pairConfirm, pairInvite, cancelPairInvite, acceptPairInvite, rejectPairInvite, connectPeer, disconnectPeer, removePeer, forgetPeer, downloadFromPeer, openPeerFile, openPeerFolder, writebackPeerFile, shareUpdateHistory, downloadFile, shareDownloadUrl, openPath, fetchTree, peerTree, deleteShareEntry, deletePeerEntry, acceptLinkRequest, rejectLinkRequest, cancelLinkRequest } from '$lib/api';
-  import type { PushInvite, PushBatch, PushTarget, PeerDevice, TabKey, BcTarget, OrbDragInfo, LocalPick, RectPage, RectSlot, TreeEntry, OrbShape, ShareItem, PeerTransport, UploadDest, ShareUpdateEntry } from '$lib/types';
+  import type { PushInvite, PushBatch, PushTarget, PeerDevice, BcTarget, OrbDragInfo, LocalPick, RectPage, RectSlot, TreeEntry, OrbShape, ShareItem, PeerTransport, UploadDest, ShareUpdateEntry } from '$lib/types';
   import { shareMeta, updateStatusText, updateTitleText } from '$lib/types';
   import { adoptLanguagePreference, t } from '$lib/i18n.svelte';
   import { isImageName } from '$lib/composer';
@@ -30,12 +31,15 @@
   import Orb from '$lib/components/Orb.svelte';
   import RectOrb from '$lib/components/RectOrb.svelte';
   import FilePicker from '$lib/components/FilePicker.svelte';
-  import Logo from '$lib/components/Logo.svelte';
-  import TabBar from '$lib/components/TabBar.svelte';
-  import TabContent from '$lib/components/TabContent.svelte';
   import SettingsPanel from '$lib/components/SettingsPanel.svelte';
   import ContextMenu from '$lib/components/ContextMenu.svelte';
   import ConvoPanel from '$lib/components/ConvoPanel.svelte';
+  import LocalTab from '$lib/components/LocalTab.svelte';
+  import DesktopConvosPage from '$lib/components/DesktopConvosPage.svelte';
+  import DesktopInboxPage from '$lib/components/DesktopInboxPage.svelte';
+  import DesktopBrowsePage from '$lib/components/DesktopBrowsePage.svelte';
+  import DesktopDevicesPage from '$lib/components/DesktopDevicesPage.svelte';
+  import Icon from '$lib/components/Icon.svelte';
   import RecipientDialog from '$lib/components/RecipientDialog.svelte';
   import UpdateHistory from '$lib/components/UpdateHistory.svelte';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
@@ -119,8 +123,12 @@
   }
 
   let expanded = $state(false);
-  let showSettings = $state(false);
-  let activeTab = $state<TabKey>({ kind: 'local' });
+  type PanelTab = 'convos' | 'files' | 'devices' | 'settings';
+  type PanelSeg = 'inbox' | 'local' | 'browse';
+  let panelTab = $state<PanelTab>('convos');
+  let panelSeg = $state<PanelSeg>('inbox');
+  let browsePeerId = $state<string | null>(null);
+  let panelRefresh = $state(0);
   let dragging = $state(false);
   /**
    * 拖入的落点正在**那条开着的会话**上（`dropInConvo`）：松手即推送给这条会话的收件人，
@@ -356,33 +364,12 @@
   let notices = $state<PushNotice[]>([]);
   // 铃铛：展开/收起右下角那组"等你确认"的气泡。收起 ≠ 已读 —— 角标照旧挂着。
   let notifOpen = $state(true);
-  // 本机「在线 / 离线」状态框（面板右上角）：展开态 + 当前值。值来自后端（`AppSettings.online`
-  // 落盘、跨重启有效），这里只做镜像；切换时先乐观改本地、失败再翻回去（后端回话要几十毫秒，
-  // 中间那一下"点了没反应"最像卡死）。
-  let statusOpen = $state(false);
-  let statusEl = $state<HTMLElement | null>(null);
-  // 本机「在线 / 离线」的当前值住在 `stores/devices` 里（设备/会话的状态点要看它：隐身时后端
-  // 拒发，那些点一律按"送不到"画）—— 这里只读它、只把它报回去，不再自己存一份。
-
-  /**
-   * 点状态框里的一行。
-   *
-   * 点是**当前值**那一行时它是"开关"：收起时展开列表、展开时收起（不重复切状态）。
-   * 收起态下另一行是 `visibility: hidden` 的（不可点），所以这个开关只可能落在当前值那行。
-   * 点另一行就是切过去，顺带收起列表。
-   */
-  function pickOnline(on: boolean) {
-    if (on === isLocalOnline()) statusOpen = !statusOpen;
-    else void setLocalOnline(on);
-  }
-
   /**
    * 切「在线 / 离线」：离线 = 隐身（不广播 mDNS、断全部长连接、拒收一切入站请求），
    * 配对关系与共享项都不动。**先收起列表再切** —— 与点图标按钮同一套手感，
    * 也让"框长回去"和"状态变了"是同一段动画里的事。
    */
   async function setLocalOnline(on: boolean) {
-    statusOpen = false;
     if (on === isLocalOnline()) return;
     const prev = isLocalOnline();
     noteLocalOnline(on);
@@ -481,14 +468,6 @@
   // 邀请卡只画在会话列表那层 —— 不计数的话面板收着时它就完全没有提示。
   let convoBadgeCount = $derived(chat.convoBadgeTotal());
   // 底栏「会话」那颗角标的读屏文案：未读与群邀请是两个数，合成一个数字就说不清是哪一类。
-  let convoBadgeLabel = $derived(
-    [
-      chat.unreadTotal() > 0 ? t('{n} 条未读', { n: chat.unreadTotal() }) : '',
-      chat.pendingGroups().length > 0 ? t('{n} 个群邀请', { n: chat.pendingGroups().length }) : '',
-    ]
-      .filter(Boolean)
-      .join(' · '),
-  );
   // 悬浮球左上角那颗角标：**同一组东西再加上会话侧那一堆**。未读消息与群邀请也是"有事等你"，
   // 而面板收着的时候，那颗球是唯一还看得见的提示（铃铛只数它自己那组气泡里的东西 —— 会话
   // 不进那一组，所以铃铛角标跟着涨就会「说 3 件、点开只有 2 件」）。打开那个会话即已读、
@@ -533,10 +512,8 @@
     void updateTask;
     if (notifEl) notifEl.scrollTop = notifEl.scrollHeight;
   });
-  // footer 的实际高度 + 通知组能用的最大高度：两个都量，不写死数字。
-  // 通知组的可用区间 = **标签栏下方 → footer 上缘**（`.panel-body` 的顶边正好是标签栏的
-  // 下缘），上下各留 12px、与左右一致；标签栏会随长连接设备增减、footer 会随地址换行变高，
-  // 所以挂 ResizeObserver 跟着重算。
+  // 底栏高度 + 通知组能用的最大高度：两个都量，不写死数字。
+  // 通知组的可用区间 = 页面顶边 → 底栏上缘；会话详情页没有底栏，此时按页面自身高度算。
   let footEl = $state<HTMLElement | null>(null);
   let bodyEl = $state<HTMLElement | null>(null);
   let footH = $state(40);
@@ -544,43 +521,64 @@
   $effect(() => {
     const foot = footEl;
     const body = bodyEl;
-    if (!foot) return;
+    if (!body) return;
     const measure = () => {
-      footH = foot.offsetHeight;
-      if (!body) return;
-      // 通知组盒子的高度预算 = **标签栏下缘 → footer 上缘**（盒子的上下边就是这两条横线，
-      // 滚动区域正好夹在中间，内容越不过线去）。阴影余量在盒子内部的 padding 里让，
-      // 不从这里扣 —— 所以这里不减任何数字。
-      const avail = foot.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      footH = foot?.offsetHeight ?? 0;
+      // 通知组盒子的高度预算 = 页面顶边 → 底栏上缘。会话详情没有底栏时，
+      // 留出面板底部同样的一圈呼吸空间即可。
+      const top = body.getBoundingClientRect().top;
+      const avail = foot ? foot.getBoundingClientRect().top - top : body.clientHeight - 12;
       notifMaxH = Math.max(140, Math.round(avail));
     };
     const ro = new ResizeObserver(measure);
-    ro.observe(foot);
-    if (body) ro.observe(body);
+    ro.observe(body);
+    if (foot) ro.observe(foot);
     measure();
     return () => ro.disconnect();
   });
   // 每台长连接设备一个浏览标签：长连接是「对方此刻能看到/能被看到」的边界（F-25）。
   let browsers = $derived(getDevices().filter(d => d.connected));
-  // 正在浏览的设备掉线/断开长连接后，标签会消失：自动回落，别把用户留在空白页。
+  // 正在浏览的设备掉线/断开长连接后，选择会消失：自动回落，别把用户留在空白页。
   $effect(() => {
-    const tab = activeTab;
-    if (tab.kind === 'peer' && !browsers.some((d) => d.id === tab.peerId)) {
-      activeTab = { kind: 'devices' };
-    }
+    if (browsePeerId && !browsers.some((d) => d.id === browsePeerId)) browsePeerId = null;
   });
   let localCount = $derived(getShares().length);
   let deviceCount = $derived(getDevices().length);
   let serverPortVal = $derived(getServerPort());
-  // 本机内网地址（左下角「IP:端口」）：多网卡时只显示首个，其余在悬停提示里列全 ——
-  // 一块 footer 装不下三四个地址，但"我还有别的地址"必须让人看得见（手动添加设备要用）。
+  // 本机内网地址（设备页「IP:端口」）：多网卡时只显示首个；完整列表在 `localAddresses` 里。
   let localAddrs = $state<{ primary: string | null; all: string[] }>({ primary: null, all: [] });
-  let addrTitle = $derived(
-    localAddrs.all.length > 1
-      ? t('本机有 {n} 个内网地址（点一下复制第一个）：{list}', { n: localAddrs.all.length, list: '\n' + localAddrs.all.join('\n') })
-      : t('点一下复制「IP:端口」'),
+  let localName = $derived(getSettings()?.deviceName || t('本机'));
+  let localAddrLabel = $derived(
+    localAddrs.primary
+      ? `${localAddrs.primary}:${serverPortVal || 3890}`
+      : t('端口 {port}', { port: serverPortVal || 3890 }),
   );
-
+  let fileBadge = $derived(notices.filter((n) => n.kind === 'invite' || n.kind === 'receiving').length);
+  let panelTitle = $derived(
+    panelTab === 'convos'
+      ? t('会话')
+      : panelTab === 'files'
+        ? t('文件')
+        : panelTab === 'devices'
+          ? t('设备')
+          : t('设置'),
+  );
+  let panelSub = $derived(
+    panelTab === 'convos'
+      ? t('{online} 台在线 · {total} 台设备', { online: connectedCount, total: deviceCount })
+      : panelTab === 'files'
+        ? t('{pending} 个待处理 · {shares} 项共享', { pending: fileBadge, shares: localCount })
+        : panelTab === 'devices'
+          ? t('本机 · {addr}', { addr: localAddrLabel })
+          : t('OrbDrop v{version} · 局域网文件共享', { version: appVersion }),
+  );
+  type PanelAction = { icon: 'plus' | 'refresh'; label: string; run: () => void };
+  let panelAction = $derived.by((): PanelAction | null => {
+    if (panelTab === 'convos') return { icon: 'plus', label: t('新建会话'), run: () => chat.askNewConvo() };
+    if (panelTab === 'files') return { icon: 'refresh', label: t('刷新'), run: () => void refreshPanel() };
+    if (panelTab === 'devices') return { icon: 'plus', label: t('手动添加设备'), run: () => openPair(null) };
+    return null;
+  });
   /** 左下角「端口 · IP」的地址：后端枚举，本机在**启动**与**网卡变化**时各拉一次
    *  （`local://addresses` 只在真的变了的时候发，见 lib.rs 那条 5s 网卡巡检）。 */
   async function refreshLocalAddrs() {
@@ -591,8 +589,8 @@
     }
   }
 
-  /** 复制「IP:端口」—— 手动添加设备（F-11）时直接粘到对面就行。 */
-  function copyAddr() {
+  /** 本机「IP:端口」：设备页那颗地址按钮复制到剪贴板，手动添加设备时直接粘过去。 */
+  function copyLocalAddr() {
     const ip = localAddrs.primary;
     if (!ip) return;
     const text = `${ip}:${serverPortVal || 3890}`;
@@ -1792,9 +1790,9 @@
     }
     closing = true;
     expanded = false;
-    showSettings = false;
     ctxState = null;
     picker = null;        // 选择框和右键菜单一样属于面板：收起即作废
+    chat.backToList();
     chat.setChatOpen(false);
     chat.closeRecipients();
     toasts = [];          // 提示是面板上的浮层：收起即作废，别等下次展开又冒出来
@@ -2274,30 +2272,66 @@
     try { await cancelPushBatch(batchId); } catch (e) { toast(String(e)); }
   }
 
-  // ── 会话（聊天）：面板底栏那颗入口、会话里的文件发送、会话菜单 ────────────
-  // 会话记录在后端（`stores/chat` 拿着那份快照），这里只做"面板级"的事：开合浮层、
-  // 开文件选择框、画右键菜单、把右下角那条推送通知同步进会话。
+  // ── 统一壳的四个页签 ──────────────────────────────────────────────────────
+  async function refreshPanel() {
+    await Promise.all([loadShares(), loadDevices(), chat.refresh()]);
+    panelRefresh += 1;
+    toast(t('已刷新'));
+  }
 
-  /** 底栏那颗「会话」：开合浮层。展开时拉一次快照 —— 收起期间收到的消息得补上。 */
-  function toggleChat() {
-    const next = !chat.isChatOpen();
-    chat.setChatOpen(next);
-    if (next) {
-      void chat.refresh();
-    } else {
-      chat.closeRecipients();
+  function selectPanelTab(next: PanelTab) {
+    if (next !== 'convos' && chat.activeThread()) chat.backToList();
+    panelTab = next;
+  }
+
+  function toggleLocalOnline(next: boolean) {
+    void setLocalOnline(next);
+  }
+
+  /**
+   * 本机页 / 收件页里那条推送邀请的「接收 / 拒绝」。与右下角通知气泡走同一条后端路，
+   * 只是入口不同：先在 `notices` 里按邀请 id 找到那条完整通知（需要它来选目录、记账），
+   * 找不到时退回最小路径。
+   */
+  async function acceptPushById(inviteId: string) {
+    const n = notices.find((x) => x.inviteId === inviteId);
+    if (n) {
+      await acceptNotice(n);
+      return;
     }
+    try {
+      const ok = await acceptInviteWithAsk(inviteId);
+      if (!ok) {
+        chat.noteInviteDone(inviteId, 'rejected');
+        await rejectPush(inviteId).catch(() => {});
+        return;
+      }
+      chat.noteInviteAccepted(inviteId);
+    } catch (e) {
+      toast(String(e));
+    }
+  }
+
+  async function rejectPushById(inviteId: string) {
+    const n = notices.find((x) => x.inviteId === inviteId);
+    if (n) {
+      await rejectNotice(n);
+      return;
+    }
+    chat.noteInviteDone(inviteId, 'rejected');
+    try { await rejectPush(inviteId); } catch (e) { toast(String(e)); }
   }
 
   /**
    * 设备页的「发消息」（行上的按钮与右键菜单同一条路）：开一台设备的会话 ——
-   * 设备不在了就说清楚，别开出一个空会话。
+   * 设备不在了就说清楚，别开出一个空会话。统一壳里会话是第一个页签，不是浮层。
    */
   function openDeviceChat(peerId: string) {
     if (!getDevices().some((d) => d.id === peerId)) {
       toast(t('该设备已被移除'));
       return;
     }
+    panelTab = 'convos';
     chat.openDeviceChat(peerId);
   }
 
@@ -2318,6 +2352,7 @@
     const key = chat.convoRows().find((r) => r.unread > 0)?.key;
     if (key) {
       setOpen(true);
+      panelTab = 'convos';
       chat.openConversation(key);
       // 落到会话这一档人下一步就是回消息：焦点直接进输入区。窗口也要真的到前台 ——
       // 全局热键那条路原先只在窗口被藏起来/最小化时才 `raise`，窗口可见但用户正在别的
@@ -2329,9 +2364,9 @@
     }
     if (chat.pendingGroups().length > 0) {
       setOpen(true);
-      void chat.refresh();       // 与点底栏「会话」那颗按钮同一套：开浮层就把记录重拉一次
-      chat.setChatOpen(true);
-      chat.backToList();         // 停到列表那一层，邀请卡才在视野里
+      panelTab = 'convos';
+      void chat.refresh();
+      chat.backToList();
       return;
     }
     setOpen(true);
@@ -2454,7 +2489,10 @@
 
   /** 会话菜单的「查看该设备文件」：切到那台设备的浏览标签（标签只给长连接设备开）。 */
   function chatOpenDeviceFiles(peerId: string) {
-    activeTab = { kind: 'peer', peerId };
+    chat.backToList();
+    panelTab = 'files';
+    panelSeg = 'browse';
+    browsePeerId = peerId;
   }
 
   function openMessageCtx(x: number, y: number, id: string, full: string, sel: string) {
@@ -3246,13 +3284,8 @@
     );
   }
 
-  function openSettings() { showSettings = true; }
-  /**
-   * 设置面板保存/取消后都要重探一次 BC：菜单里的 BC 区跟着 `bc_status.exePath` 走，
-   * 用户刚在设置里填了 BC 路径（或清空），右键菜单必须立刻反映，不能等下次启动。
-   */
+  /** 设置页离开时重探一次 BC：右键菜单里的 BC 区跟着最新路径走。 */
   function closeSettings() {
-    showSettings = false;
     void loadBcStatus();
   }
 
@@ -3273,6 +3306,7 @@
     const device = lsCtxDevice;
     hideCtx();
     if (!device) return;
+    panelTab = 'convos';
     chat.openDeviceChat(device.id);
     requestPushMany([device]);
   }
@@ -4077,17 +4111,6 @@
 
     // 状态框展开后，点别处 / 按 Esc 收起。用 **捕获阶段的 pointerdown**：标签栏、
     // 列表里的按钮都可能 `stopPropagation`，冒泡阶段会漏掉一半的"点别处"。
-    const closeStatus = (e: PointerEvent) => {
-      if (!statusOpen) return;
-      if (statusEl && e.target instanceof Node && statusEl.contains(e.target)) return;
-      statusOpen = false;
-    };
-    const escStatus = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && statusOpen) statusOpen = false;
-    };
-    document.addEventListener('pointerdown', closeStatus, true);
-    document.addEventListener('keydown', escStatus);
-
     // Esc 的层级：收件人选择框 → 会话菜单 → 会话浮层（原型同款顺序）。
     // 会话菜单那一下必须由这里先处理：菜单自己的 Esc 监听是**后挂**的（组件随菜单挂载），
     // 它只会把菜单关掉；先一步把菜单关掉并 return，就不会连带把浮层也关了。
@@ -4095,7 +4118,7 @@
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (chat.getRecipientReq()) { chat.closeRecipients(); return; }
       if (ctxState?.kind === 'chat' || ctxState?.kind === 'convo') { hideCtx(); return; }
-      if (chat.isChatOpen()) chat.setChatOpen(false);
+      if (chat.activeThread()) { chat.backToList(); return; }
     };
     document.addEventListener('keydown', escChat);
 
@@ -4307,8 +4330,6 @@
       unPaired.then(fn => fn());
       unLocalOnline.then(fn => fn());
       unLocalAddrs.then(fn => fn());
-      document.removeEventListener('pointerdown', closeStatus, true);
-      document.removeEventListener('keydown', escStatus);
       document.removeEventListener('keydown', escChat);
       unOrbShow.then(fn => fn());
       unOrbHotkey.then(fn => fn());
@@ -4398,102 +4419,129 @@
     {/if}
   </div>
 
-  <!-- Main Panel -->
+  <!-- Main Panel: one four-tab shell for desktop and Android. The floating orb
+       and the rect card remain outside this section and keep the original design. -->
   <section class="panel" aria-label={t('OrbDrop 主面板')}>
-    <!-- `deep`：Tauri 的拖拽脚本只在**命中元素自己**带属性时才拖（`composedPath[0]`），
-         logo/文字这些子元素会把 mousedown 从 header 上挡掉，于是只有空隙能拖。`deep` 让整棵
-         子树里的非可点击元素都触发拖拽；按钮仍照旧拦截（脚本先判 clickable 再看属性）。 -->
-    <header class="panel-head" data-tauri-drag-region="deep">
-      <span class="panel-brand"><Logo size={20} />OrbDrop</span>
-      <div class="panel-head-right">
-        <!-- 本机「在线 / 离线」（面板右上角）。点一下**向下长出**选项列表：框只动高度
-             （行数 = 选项条数），圆角一个像素都不变 —— 收起时框高 = 一行，14px 圆角正好是
-             左右半圆；展开时是高两倍的矩形、同一个 14px 圆角。展开时框盖在标签栏上，
-             面板头自己不跟着变高（框绝对定位贴着头部的上沿长）。 -->
-        <div class="ch-wrap" bind:this={statusEl}>
-          <div class="ch-inst" class:open={statusOpen} class:off={!isLocalOnline()}>
-            <div class="ch-list">
-              <button class="ch-row online" class:active={isLocalOnline()} aria-expanded={isLocalOnline() ? statusOpen : undefined} onclick={() => pickOnline(true)}>
-                <span class="dot ok"></span>
-                <span>{t('在线')}</span>
-                <!-- 与改前那颗胶囊同款文案：`在线 · 长连接 N`。本机离线时那台设备一条长连接
-                     都没有，写出来只是噪音 —— 所以整段**藏起来**（`visibility`）而不是删掉：
-                     元素仍占着同样的宽度，切到离线时框不会缩一截。 -->
-                <span class="ch-meta" class:gone={!isLocalOnline()}>{t('· 长连接 {n}', { n: connectedCount })}</span>
-                <svg class="ch-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-              </button>
-              <button class="ch-row offline" class:active={!isLocalOnline()} aria-expanded={!isLocalOnline() ? statusOpen : undefined} onclick={() => pickOnline(false)}>
-                <span class="dot off"></span>
-                <span>{t('离线')}</span>
-                <svg class="ch-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-              </button>
-            </div>
-          </div>
+    {#if chat.activeThread()}
+      <div class="ua-main is-chat" bind:this={bodyEl}>
+        <ConvoPanel
+          embedded
+          onEmbeddedClose={() => setOpen(false)}
+          pickedId={ctxState?.kind === 'chat' ? ctxState.chatId ?? null : null}
+          dropHot={convoDropHot}
+          onToast={toast}
+          onSendFiles={chatSendFiles}
+          onAcceptInvite={chatAcceptInvite}
+          onRejectInvite={chatRejectInvite}
+          onToggleReceivePause={(id) => void toggleChatReceivePause(id)}
+          onStopSend={(item) => void stopChatSend(item)}
+          onConvoCtx={openConvoCtx}
+          onMessageCtx={openMessageCtx}
+          onOpenFile={(item) => void openChatFile(item)}
+        />
+      </div>
+    {:else}
+      <header class="ua-appbar" data-tauri-drag-region="deep">
+        <div class="ua-abmain">
+          <h1 class="ua-title">{panelTitle}</h1>
+          <p class="ua-sub">{panelSub}</p>
         </div>
-        <!-- 通知铃铛搬到 footer 最右侧（版本号右边）—— 面板头部只留窗口级的动作。 -->
-        <button class="icon-btn" onclick={openSettings} aria-label={t('打开设置')}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1Z"/></svg>
+        <div class="ua-actions">
+          {#if panelAction}
+            <button class="ua-iconbtn" type="button" aria-label={panelAction.label} title={panelAction.label} onclick={panelAction.run}>
+              <Icon name={panelAction.icon} />
+            </button>
+          {/if}
+          {#if panelAction}<span class="ua-divider"></span>{/if}
+          <button
+            class="ua-iconbtn"
+            type="button"
+            class:active={notifOpen && notifCount > 0}
+            aria-label={notifOpen ? t('收起通知') : t('展开通知')}
+            aria-expanded={notifOpen}
+            title={notifOpen ? t('收起通知') : t('展开通知')}
+            onclick={() => (notifOpen = !notifOpen)}
+          >
+            <Icon name="bell" />
+            {#if notifCount > 0}<span class="ua-bell-badge num">{notifCount > 99 ? '99+' : notifCount}</span>{/if}
+          </button>
+          <button class="ua-iconbtn" type="button" aria-label={t('收起面板')} title={t('收起面板')} onclick={() => setOpen(false)}>
+            <Icon name="chev" cls="ua-chev-down" />
+          </button>
+        </div>
+      </header>
+
+      {#if panelTab === 'files'}
+        <div class="ua-segbar" role="tablist" aria-label={t('文件视图')}>
+          <button class="ua-seg" class:active={panelSeg === 'inbox'} type="button" role="tab" aria-selected={panelSeg === 'inbox'} onclick={() => (panelSeg = 'inbox')}>
+            {t('收件')}{#if fileBadge > 0}<span class="num">{fileBadge}</span>{/if}
+          </button>
+          <button class="ua-seg" class:active={panelSeg === 'local'} type="button" role="tab" aria-selected={panelSeg === 'local'} onclick={() => (panelSeg = 'local')}>
+            {t('本机')}{#if localCount > 0}<span class="num">{localCount}</span>{/if}
+          </button>
+          <button class="ua-seg" class:active={panelSeg === 'browse'} type="button" role="tab" aria-selected={panelSeg === 'browse'} onclick={() => (panelSeg = 'browse')}>
+            {t('浏览')}{#if browsers.length > 0}<span class="num">{browsers.length}</span>{/if}
+          </button>
+        </div>
+      {/if}
+
+      <div class="ua-main" class:is-settings={panelTab === 'settings'} bind:this={bodyEl}>
+        {#if panelTab === 'convos'}
+          <DesktopConvosPage />
+        {:else if panelTab === 'files'}
+          {#if panelSeg === 'inbox'}
+            <DesktopInboxPage
+              refresh={panelRefresh}
+              onToast={toast}
+              onAcceptInvite={(id) => void acceptPushById(id)}
+              onRejectInvite={(id) => void rejectPushById(id)}
+            />
+          {:else if panelSeg === 'local'}
+            <div class="ua-local"><LocalTab onToast={toast} onAddShare={requestAddShare} /></div>
+          {:else}
+            <DesktopBrowsePage
+              peerId={browsePeerId}
+              onSelectPeer={(id) => (browsePeerId = id)}
+              onToast={toast}
+            />
+          {/if}
+        {:else if panelTab === 'devices'}
+          <DesktopDevicesPage
+            localName={localName}
+            address={localAddrLabel}
+            online={isLocalOnline()}
+            onToggleOnline={toggleLocalOnline}
+            onCopyAddress={copyLocalAddr}
+            onToast={toast}
+            onMessage={(d) => openDeviceChat(d.id)}
+            onOpenPair={openPair}
+            onUnpair={(d) => void unpairDevice(d.id)}
+            noticeCount={pendingNoticeCount}
+          />
+        {:else}
+          <SettingsPanel open={true} embedded onClose={closeSettings} onToast={toast} />
+        {/if}
+      </div>
+
+      <div class="ua-tabbar" bind:this={footEl} aria-label={t('主导航')} role="tablist">
+        <button class="ua-tab" class:active={panelTab === 'convos'} type="button" role="tab" aria-selected={panelTab === 'convos'} onclick={() => selectPanelTab('convos')}>
+          <span class="ua-tab-ic"><Icon name="chat" />{#if convoBadgeCount > 0}<span class="ua-tab-badge num">{convoBadgeCount > 99 ? '99+' : convoBadgeCount}</span>{/if}</span>
+          <span>{t('会话')}</span>
         </button>
-        <button class="icon-btn" onclick={() => setOpen(false)} aria-label={t('收起面板')}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+        <button class="ua-tab" class:active={panelTab === 'files'} type="button" role="tab" aria-selected={panelTab === 'files'} onclick={() => selectPanelTab('files')}>
+          <span class="ua-tab-ic"><Icon name="files" />{#if fileBadge > 0}<span class="ua-tab-badge hot num">{fileBadge > 99 ? '99+' : fileBadge}</span>{/if}</span>
+          <span>{t('文件')}</span>
+        </button>
+        <button class="ua-tab" class:active={panelTab === 'devices'} type="button" role="tab" aria-selected={panelTab === 'devices'} onclick={() => selectPanelTab('devices')}>
+          <span class="ua-tab-ic"><Icon name="devices" /></span>
+          <span>{t('设备')}</span>
+        </button>
+        <button class="ua-tab" class:active={panelTab === 'settings'} type="button" role="tab" aria-selected={panelTab === 'settings'} onclick={() => selectPanelTab('settings')}>
+          <span class="ua-tab-ic"><Icon name="settings" />{#if updateTask}<span class="ua-tab-badge num">1</span>{/if}</span>
+          <span>{t('设置')}</span>
         </button>
       </div>
-    </header>
-
-    <TabBar
-      localCount={localCount}
-      deviceCount={deviceCount}
-      {browsers}
-      {activeTab}
-      onSelect={(tab: TabKey) => activeTab = tab}
-    />
-
-    <div class="panel-body" bind:this={bodyEl}>
-      <TabContent tab={activeTab} devices={getDevices()} onToast={toast} onMessage={(d) => openDeviceChat(d.id)} onAddShare={requestAddShare} onOpenPair={openPair} onUnpair={(d) => void unpairDevice(d.id)} noticeCount={pendingNoticeCount} />
-    </div>
-
-    <footer class="panel-foot" bind:this={footEl}>
-      <span class="foot-left">
-        <!-- 会话入口：常驻、不遮挡内容（原型 `.foot-msg`）。角标 = 会话侧待处理总数
-             （未读 + 还没确认的群邀请，与悬浮球左上角那颗同一个数）——「收起 ≠ 已读」：
-             收起浮层不清未读，只有真打开那个会话才算读过；群邀请只能靠点「加入/不加入」消掉。 -->
-        <button
-          class="foot-msg"
-          class:open={chat.isChatOpen()}
-          type="button"
-          aria-label={convoBadgeLabel ? t('会话，{label}', { label: convoBadgeLabel }) : t('会话')}
-          aria-expanded={chat.isChatOpen()}
-          onclick={toggleChat}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.75" y="5.25" width="16.5" height="13.5" rx="4.25"/><circle cx="8.6" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="15.4" cy="12" r="1.15" fill="currentColor" stroke="none"/></svg>
-          <span>{t('会话')}</span>
-          {#if convoBadgeCount > 0}<span class="msg-fab-badge num">{convoBadgeCount > 99 ? '99+' : convoBadgeCount}</span>{/if}
-        </button>
-        {#if localAddrs.primary}
-          <!-- 本机内网「IP:端口」：多网卡时只显示首个，悬停列出全部（跨网段手动添加要用）；点一下整串复制。 -->
-          <button class="foot-addr num" onclick={copyAddr} title={addrTitle}>{localAddrs.primary}:{serverPortVal || 3890}</button>
-        {:else}
-          <span class="num">{t('端口 {port}', { port: serverPortVal || 3890 })}</span>
-        {/if}
-      </span>
-      <span class="foot-right">
-        <span>OrbDrop v{appVersion}</span>
-        <!-- 通知铃铛（最右下角、版本号右边）：点一下收起/展开右下角那组通知气泡。
-             角标 = 未处理的通知数（在途的发送进度卡不算，见 `pushPendingCount`），
-             与悬浮球左上角黄标是同一个数 —— **收起 ≠ 已读**。 -->
-        <button
-          class="icon-btn bell"
-          class:active={notifOpen}
-          class:has={notifCount > 0}
-          onclick={() => (notifOpen = !notifOpen)}
-          aria-label={notifOpen ? t('收起通知') : t('展开通知')}
-          aria-expanded={notifOpen}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
-          {#if notifCount > 0}<span class="bell-badge num">{notifCount}</span>{/if}
-        </button>
-      </span>
-    </footer>
+    {/if}
 
     <!-- 面板右下角的通知层（`column-reverse`：DOM 里靠前的元素贴底）。通知组贴 footer 上缘，
          进度卡往上叠。瞬时提示不在这里 —— 见舞台外那一层 `.toast-stack`。 -->
@@ -4757,9 +4805,6 @@
       {/if}
     </div>
 
-    <!-- Settings sheet -->
-    <SettingsPanel open={showSettings} onClose={closeSettings} onToast={toast} />
-
     <!-- Pair dialog overlay -->
     {#if pairState}
       <div class="overlay open" id="pairDialog">
@@ -4864,22 +4909,6 @@
       </div>
     {/if}
 
-    <!-- 会话浮层（左下角展开）与收件人选择框：与设置、配对、选择框同一套层叠，都在面板里 ——
-         面板收起时整块跟着消失（浮层由 `collapse()` 一起关掉）。会话记录在后端，
-         这里只画；浮层内部自己管列表 ↔ 详情两屏。 -->
-    <ConvoPanel
-      pickedId={ctxState?.kind === 'chat' ? ctxState.chatId ?? null : null}
-      dropHot={convoDropHot}
-      onToast={toast}
-      onSendFiles={chatSendFiles}
-      onAcceptInvite={chatAcceptInvite}
-      onRejectInvite={chatRejectInvite}
-      onToggleReceivePause={(id) => void toggleChatReceivePause(id)}
-      onStopSend={(item) => void stopChatSend(item)}
-      onConvoCtx={openConvoCtx}
-      onMessageCtx={openMessageCtx}
-      onOpenFile={(item) => void openChatFile(item)}
-    />
     {#if chat.getRecipientReq()}
       <RecipientDialog />
     {/if}

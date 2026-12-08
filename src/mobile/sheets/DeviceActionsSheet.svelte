@@ -1,6 +1,6 @@
 <script lang="ts">
   import Sheet from "../components/Sheet.svelte";
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import * as store from "../store.svelte";
   import * as devices from "$lib/stores/devices.svelte";
   import * as api from "$lib/api";

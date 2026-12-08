@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import { t } from "$lib/i18n.svelte";
 
   // 底板（sheet）的公共外壳：底板 + 遮罩 + 抓手 + 头部 + 可滚动的 body + 可选底部按钮区。

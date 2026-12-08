@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import * as store from "../store.svelte";
   import * as api from "$lib/api";
   import { t } from "$lib/i18n.svelte";

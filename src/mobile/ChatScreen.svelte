@@ -3,7 +3,7 @@
   import type { ChatItem, Receipt } from "$lib/stores/chat.svelte";
   import type { ChatQuote } from "$lib/types";
   import * as devices from "$lib/stores/devices.svelte";
-  import Icon from "./Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import * as store from "./store.svelte";
   import * as api from "$lib/api";
   import {

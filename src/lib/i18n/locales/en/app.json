@@ -316,5 +316,19 @@
   "强制写回": "Force write back",
   "强制写回（覆盖远端更新）": "Force write back (overwrite peer changes)",
   "不核对对端是否在打开后变过；用本地副本直接覆盖（可能丢掉对方的修改）": "Skip the check for peer changes after you opened the file and overwrite it with the local copy (may discard the peer's edits)",
-  "写回失败：{error}": "Write-back failed: {error}"
+  "写回失败：{error}": "Write-back failed: {error}",
+  "{pending} 个待处理 · {shares} 项共享": "{pending} to handle · {shares} shares",
+  "本机 · {addr}": "This device · {addr}",
+  "OrbDrop v{version} · 局域网文件共享": "OrbDrop v{version} · LAN file sharing",
+  "已刷新": "Refreshed",
+  "浏览设备": "Browse devices",
+  "还没有可浏览的设备": "No device to browse yet",
+  "与一台设备建立长连接后，它共享的目录会出现在这里。": "Connect to a device and the folders it shares will appear here.",
+  "IP:端口可复制": "IP:port can be copied",
+  "下载目录：{dir}": "Download folder: {dir}",
+  "未设置": "Not set",
+  "正在读取下载目录…": "Reading the download folder…",
+  "还没有接收的文件": "No received files yet",
+  "到设置里选择一个下载目录。": "Choose a download folder in Settings.",
+  "收件目录由设置里的「下载目录」决定。": "The inbox follows the download folder in Settings."
 }

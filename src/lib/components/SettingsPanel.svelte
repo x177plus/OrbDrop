@@ -63,10 +63,12 @@
 
   let {
     open = false,
+    embedded = false,
     onClose,
     onToast,
   }: {
     open?: boolean;
+    embedded?: boolean;
     onClose: () => void;
     onToast: (msg: string) => void;
   } = $props();
@@ -516,7 +518,7 @@
   }
 </script>
 
-<section class="sheet" class:open aria-label={t('设置')}>
+<section class="sheet" class:embedded class:open aria-label={t('设置')}>
   <header class="sheet-head">
     <span class="panel-brand" style="margin-right:auto">
       <Logo size={20} />{t('设置')}
@@ -535,12 +537,20 @@
     </button>
   </header>
   <div class="sheet-body" bind:this={bodyEl} onscroll={updateMoreBelow}>
+    {#if saveState === 'error'}
+      <div class="ua-set-error" role="status">
+        <span>{t('保存失败')}</span>
+        <button class="btn btn-secondary btn-sm" type="button" onclick={scheduleSave}>{t('重试')}</button>
+      </div>
+    {/if}
+    <div class="ua-set-head">{t('语言')}</div>
     <div class="field">
       <label for="language">{t('界面语言')}<Hint>
         {t('界面正文、托盘菜单与通知栏会立刻切换。首次启动使用系统语言，系统语言不在支持列表里时使用英语。')}
       </Hint></label>
       <LanguageSelect id="language" value={languagePref} ariaLabel={t('界面语言')} onChange={changeLanguage} />
     </div>
+    <div class="ua-set-head">{t('本机')}</div>
     <div class="field">
       <label for="deviceName">{t('设备名称')}</label>
       <input
@@ -554,6 +564,21 @@
         }}
       />
     </div>
+    <div class="field">
+      <label for="port">{t('服务端口')}<Hint>{t('被占用时自动 +1 探测，实际端口显示在设备页。')}</Hint></label>
+      <input
+        class="input num"
+        id="port"
+        type="number"
+        bind:value={port}
+        oninput={() => (textDirty = true)}
+        onchange={commitTextEdits}
+        onkeydown={(e: KeyboardEvent) => {
+          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+        }}
+      />
+    </div>
+    <div class="ua-set-head">{t('文件')}</div>
     <div class="field">
       <label for="downloadDir">{t('下载目录')}<Hint>
         {t('手动「下载到本地」和对端「推送」接收都默认存这里（选了「每次选择位置」时，接收需要同意的推送会先让你挑一个目录，挑的那个就是这次接收的根）；推送默认落在 发送方名 目录下（可由下面那颗开关关掉），按你选中的那些项各自的名字展开（不会和下载的文件混在一层）。')}
@@ -636,20 +661,7 @@
         </label>
       </div>
     </div>
-    <div class="field">
-      <label for="port">{t('服务端口')}<Hint>{t('被占用时自动 +1 探测，实际端口显示在底部状态栏。')}</Hint></label>
-      <input
-        class="input num"
-        id="port"
-        type="number"
-        bind:value={port}
-        oninput={() => (textDirty = true)}
-        onchange={commitTextEdits}
-        onkeydown={(e: KeyboardEvent) => {
-          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
-        }}
-      />
-    </div>
+    <div class="ua-set-head">{t('传输')}</div>
     <div class="field">
       <label for="transferWorkers">{t('传输并发数')}<Hint>
         {t('一次接收同时跑几路传输（一块 / 一个文件算一路）。局域网上 4 就够把千兆喂饱，调到 8 以上只会把连接、句柄与磁盘队列都堆起来，反而互相拖。取值 1–8，超出范围会在保存时夹住。')}
@@ -687,6 +699,7 @@
       />
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="ua-set-head">{t('外观与交互')}</div>
     <div class="field">
       <label id="orbShapeLabel">{t('悬浮形态')}<Hint>
         {t('收起后常驻屏幕上的那件东西长什么样。缩略图就是实物外观（角标、分页点都在），里面的设备名、地址与角标数字是示意数据。')}<br />
@@ -802,6 +815,7 @@
       </div>
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="ua-set-head">{t('运行')}</div>
     <div class="field">
       <label>{t('添加后自动共享')}<Hint>
         {t('打开时：新添加的目录 / 文件自动打开广播开关，当场就对长连接设备可见（与每一项自己那个开关是同一个东西，加完随时可以单独关掉）。')}<br />
@@ -850,6 +864,7 @@
       </div>
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="ua-set-head">{t('中转')}</div>
     <div class="field">
       <label>{t('允许中转')}<Hint>
         {t('打开后本机替别人做事，两条路都在这一个开关里：')}<br />
@@ -933,6 +948,7 @@
     </div>
     <!-- 版本与更新：与上面那些设置项不同，它**不走** `update_settings`、也不参与 `save()` ——
          它是"看 + 点"的一格（与下面「配对凭据」同一个性质），状态由后端推。 -->
+    <div class="ua-set-head">{t('版本与更新')}</div>
     <div class="field">
       <label>{t('版本与更新')}<Hint>
         {t('更新包先试 GitHub、连不上或太慢（几 KB/s）自动切 Gitee，两条都是同一个包。')}<br />
@@ -982,6 +998,7 @@
       {/if}
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="ua-set-head">{t('危险操作')}</div>
     <div class="field">
       <label>{t('配对凭据')}<Hint>
         {t('全部设备的 token 存在本机数据目录的一个文件里（仅遮挡、非加密）。这里是唯一的删除入口：清空后所有设备回到「未配对」需重新配对，已写进 Beyond Compare 的 WebDAV profile 也一并清掉。')}

@@ -222,5 +222,8 @@
   "选文件发给这台 LocalSend 设备（对方确认后接收）": "Pick files to send to this LocalSend device (the other side must accept them)",
   "LocalSend 文字消息；图片和文件用右侧＋发送": "LocalSend text message; use the + on the right to send images and files",
   "LocalSend 会话可以发文字；图片和文件用下方「＋」发送": "LocalSend conversations support text; use the “+” below for images and files",
-  "LocalSend 会话可以发文字/图片；普通文件用下方「＋」发送": "LocalSend conversations support text and images; use the “+” below for ordinary files"
+  "LocalSend 会话可以发文字/图片；普通文件用下方「＋」发送": "LocalSend conversations support text and images; use the “+” below for ordinary files",
+  "加入群聊失败：{error}": "Couldn’t join the group: {error}",
+  "拒绝群邀请失败：{error}": "Couldn’t decline the group invite: {error}",
+  "最近会话": "Recent conversations"
 }

@@ -49,6 +49,8 @@
   let {
     pickedId,
     dropHot,
+    embedded = false,
+    onEmbeddedClose,
     onToast,
     onSendFiles,
     onAcceptInvite,
@@ -59,6 +61,10 @@
     onMessageCtx,
     onOpenFile,
   }: {
+    /** 桌面统一面板里作为一整页挂载，而不是左下角浮层。 */
+    embedded?: boolean;
+    /** 嵌入式会话头右上角的关闭键：桌面壳用它收起整个面板。 */
+    onEmbeddedClose?: () => void;
     /** 右键菜单正指着的那条消息（高亮它，菜单收掉就清空）。 */
     pickedId: string | null;
     /** 拖进来的文件正落在这块浮层上（F-111）：描一圈主色 + 一句"松手会发生什么"。 */
@@ -79,6 +85,16 @@
     /** 点了一条**文件**消息（自己发的 / 对端推来且已收完的）：App 拿系统默认程序打开它。 */
     onOpenFile: (item: ChatItem) => void;
   } = $props();
+
+  /** 头上那颗关闭键：浮层里是收起会话；嵌入式里是收起整个桌面面板。 */
+  function closeChatSurface(): void {
+    if (embedded) {
+      onEmbeddedClose?.();
+      chat.backToList();
+    } else {
+      chat.setChatOpen(false);
+    }
+  }
 
   const open = $derived(chat.isChatOpen());
   /** 「每次选择位置」：接收一张需要同意的卡片时会先弹目录选择框（App 那边执行），文案跟着说清。 */
@@ -959,6 +975,7 @@
 
 <section
   class="convo-pop"
+  class:embedded
   class:open
   class:drop-hot={dropHot}
   aria-label={t('会话')}
@@ -971,7 +988,7 @@
       <span class="convos-title">{t('会话')}</span>
       <div class="convos-head-acts">
         <button class="btn btn-secondary btn-sm" type="button" onclick={() => chat.askNewConvo()}>{t('＋ 新建会话')}</button>
-        <button class="icon-btn" type="button" aria-label={t('关闭会话')} onclick={() => chat.setChatOpen(false)}>
+        <button class="icon-btn" type="button" aria-label={t('关闭会话')} onclick={closeChatSurface}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
         </button>
       </div>
@@ -1073,7 +1090,7 @@
             <button class="icon-btn" type="button" aria-label={t('会话操作')} onclick={convoMenu}>
               <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
             </button>
-            <button class="icon-btn" type="button" aria-label={t('关闭会话')} onclick={() => chat.setChatOpen(false)}>
+            <button class="icon-btn" type="button" aria-label={t('关闭会话')} onclick={closeChatSurface}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
             </button>
           </div>

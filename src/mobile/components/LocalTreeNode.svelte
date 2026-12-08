@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import { fileIcon } from "../util";
   import * as store from "../store.svelte";
   import * as shares from "$lib/stores/shares.svelte";

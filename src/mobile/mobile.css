@@ -817,6 +817,7 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
   background: var(--accent); color: #fff;
 }
 .dcard .dav .ic { width: calc(24 * var(--u)); height: calc(24 * var(--u)); }
+.dcard .local-switch { margin-left: calc(2 * var(--u)); }
 .dmain { flex: 1; min-width: 0; display: grid; gap: 2px; }
 /* 名字那一排：名字 + 状态胶囊（胶囊跟着名字走、自适应宽度，不再被 grid 拉成整列宽的空壳）。
    名字长到装不下时**胶囊不被挤掉**：`.dname` 可缩可省略，胶囊 `flex: none`（在它自己的规则里）。 */
