@@ -216,6 +216,7 @@ input { font: inherit; }
   box-shadow: 0 2px 6px -2px rgba(14, 18, 23, 0.35);
   box-shadow: 0 2px 6px -2px oklch(18% 0.012 250 / 0.35);
   pointer-events: none;
+  /* min-width + padding: 1–2 位数保持正圆；3 位数自动长成胶囊，不裁切。 */
 }
 .orb-badge[hidden] { display: none; }
 /* 左上角的通知数：与右上角的「长连接设备数」对称。橙色是"要你看一眼"
