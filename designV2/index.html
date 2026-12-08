@@ -75,6 +75,7 @@ body::before {
   mask-image: linear-gradient(to bottom, rgba(0,0,0,.55), transparent 70%);
 }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 input, select { font: inherit; color: inherit; }
 img, svg { display: block; }
 a { color: inherit; text-decoration: none; }
@@ -155,7 +156,7 @@ h1 { margin: 0; font-family: var(--font-display); font-size: clamp(28px, 3.1vw, 
 .android-column .host-pill .ic { color: var(--ok); }
 
 /* desktop stage */
-.desktop-stage { position: relative; width: 620px; min-height: 700px; padding: 30px 20px 20px 0; }
+.desktop-stage { position: relative; width: 620px; min-height: 700px; padding: 20px 20px 20px 0; }
 .desktop-stage::before { content: ""; position: absolute; inset: 10px 0 0 0; border-radius: 26px; background: radial-gradient(420px 300px at 66% 20%, rgba(31,111,235,.12), transparent 60%), radial-gradient(320px 260px at 20% 90%, rgba(122,90,248,.09), transparent 62%); filter: blur(4px); }
 .orb-wrap { position: absolute; left: 8px; bottom: 118px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .orb-link { position: absolute; left: 68px; bottom: 166px; width: 74px; height: 1px; background: repeating-linear-gradient(to right, rgba(16,23,34,.18) 0 4px, transparent 4px 8px); transform: rotate(-16deg); transform-origin: left center; }
@@ -173,7 +174,7 @@ h1 { margin: 0; font-family: var(--font-display); font-size: clamp(28px, 3.1vw, 
 .panel-window::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 1px 0 rgba(255,255,255,.8); }
 
 /* phone stage */
-.android-stage { position: relative; width: 414px; padding-top: 10px; }
+.android-stage { position: relative; width: 414px; padding-top: 20px; }
 .phone { position: relative; width: 414px; height: 868px; padding: 11px; border-radius: 55px; background: linear-gradient(150deg, #44484f 0%, #24272d 34%, #101216 72%, #050608 100%); box-shadow: 0 36px 80px -30px rgba(16,28,46,.72), 0 14px 32px -18px rgba(16,28,46,.4), inset 0 0 0 1px rgba(255,255,255,.15), inset 0 0 0 2px rgba(0,0,0,.62); }
 .phone::before { content: ""; position: absolute; inset: 7px; border-radius: 50px; border: 1px solid rgba(255,255,255,.06); pointer-events: none; }
 .phone-screen { position: relative; width: 390px; height: 844px; overflow: hidden; border-radius: 45px; background: var(--app-bg); box-shadow: inset 0 0 0 1px rgba(255,255,255,.05); }
@@ -230,6 +231,12 @@ h1 { margin: 0; font-family: var(--font-display); font-size: clamp(28px, 3.1vw, 
   --control-h: 34px;
   --radius-card: 15px;
 }
+.device-desktop .bubble { font-size: 13px; }
+.device-android .bubble { font-size: 14px; }
+.device-android .chat-title { font-size: 15px; }
+.device-android .settings-label span { font-size: 11.5px; }
+.device-android .opt .od { font-size: 11.5px; }
+.device-android .input, .device-android .select { font-size: 13px; }
 .device-android .app-shell { padding-top: 46px; padding-bottom: 13px; }
 .app-shell button { text-align: left; }
 .app-shell button.icon-btn, .app-shell button.btn, .app-shell button.tab-item, .app-shell button.switch { text-align: center; }
@@ -244,15 +251,20 @@ h1 { margin: 0; font-family: var(--font-display); font-size: clamp(28px, 3.1vw, 
 .icon-btn:hover { background: var(--surface-3); color: var(--ink); }
 .icon-btn:active { transform: scale(.94); }
 .icon-btn .ic { width: 19px; height: 19px; }
+.device-android .icon-btn { width: 40px; height: 40px; }
 .device-desktop .icon-btn { width: 32px; height: 32px; border-radius: 9px; }
 .device-desktop .icon-btn .ic { width: 17px; height: 17px; }
 
 .appmain { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .appmain::-webkit-scrollbar { display: none; }
+.device-desktop .appmain { scrollbar-width: thin; scrollbar-color: rgba(16,23,34,.18) transparent; }
+.device-desktop .appmain::-webkit-scrollbar { display: block; width: 8px; }
+.device-desktop .appmain::-webkit-scrollbar-thumb { background: rgba(16,23,34,.2); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+.device-desktop .appmain::-webkit-scrollbar-track { background: transparent; }
 .page-pad { padding: 14px var(--pad) 24px; }
 .page-pad.top-tight { padding-top: 10px; }
 
-.section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px 7px; color: var(--muted); font-size: var(--fs-meta); font-weight: 650; letter-spacing: .015em; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 0 7px; color: var(--muted); font-size: var(--fs-meta); font-weight: 650; letter-spacing: .015em; }
 .section-head + .section-head { padding-top: 2px; }
 .section-head .num { font-weight: 500; color: var(--dim); }
 .section-block { margin-top: 18px; }
@@ -290,6 +302,7 @@ button.row:active { background: #f1f5f9; }
 .file-tile.folder { background: var(--warn-soft); color: var(--warn); }
 .file-tile.image { background: var(--ok-soft); color: var(--ok-deep); }
 .file-tile.archive { background: var(--violet-soft); color: var(--violet); }
+.file-tile.violet { background: var(--violet-soft); color: var(--violet); }
 .file-tile.download { background: var(--accent-soft); color: var(--accent-deep); }
 .file-tile.danger { background: var(--danger-soft); color: var(--danger); }
 .file-tile.sm { width: 32px; height: 32px; border-radius: 9px; }
@@ -298,6 +311,7 @@ button.row:active { background: #f1f5f9; }
 .chip { display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 6px; border-radius: 999px; background: var(--surface-3); color: var(--muted); font-size: 10px; font-weight: 650; line-height: 1; white-space: nowrap; }
 .chip .ic { width: 11px; height: 11px; }
 .chip.live { background: var(--ok-soft); color: var(--ok-deep); }
+.chip.group { background: var(--accent-soft); color: var(--accent-deep); }
 .chip.online { background: var(--accent-soft); color: var(--accent-deep); }
 .chip.warn { background: var(--warn-soft); color: var(--warn-deep); }
 .chip.bc { background: var(--bc-soft); color: var(--bc); }
@@ -318,6 +332,7 @@ button.row:active { background: #f1f5f9; }
 .btn-ghost:hover { background: var(--surface-3); color: var(--ink); }
 .btn-danger { background: var(--danger-soft); color: var(--danger-deep); }
 .btn-sm { min-height: 30px; padding: 0 10px; border-radius: 8px; font-size: 11.5px; }
+.device-android .btn-sm { min-height: 34px; padding: 0 11px; }
 .btn-sm .ic { width: 13px; height: 13px; }
 .btn-block { width: 100%; }
 .btn-row { display: flex; gap: 8px; }
@@ -327,6 +342,9 @@ button.row:active { background: #f1f5f9; }
 .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(16,28,46,.24); transition: transform .18s cubic-bezier(.2,.8,.2,1); }
 .switch.on { background: var(--accent); }
 .switch.on::after { transform: translateX(16px); }
+.device-android .switch { width: 42px; height: 24px; }
+.device-android .switch::after { width: 20px; height: 20px; }
+.device-android .switch.on::after { transform: translateX(18px); }
 .device-desktop .switch { width: 34px; height: 20px; }
 .device-desktop .switch::after { width: 16px; height: 16px; }
 .device-desktop .switch.on::after { transform: translateX(14px); }
@@ -339,7 +357,7 @@ button.row:active { background: #f1f5f9; }
 .seg.active .num { background: var(--accent-soft); color: var(--accent-deep); }
 .device-desktop .seg { padding: 10px 3px 9px; font-size: 12.5px; }
 
-.tabbar { flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 6px 8px 5px; background: rgba(255,255,255,.96); border-top: 1px solid var(--line); position: relative; z-index: 5; }
+.tabbar { flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 6px 8px 5px; background: rgba(255,255,255,.96); border-top: 1px solid var(--line); box-shadow: 0 -8px 20px -18px rgba(16,28,46,.28); position: relative; z-index: 5; }
 .tab-item { display: grid; place-items: center; gap: 3px; min-height: 50px; padding: 4px 2px; border-radius: 11px; color: var(--muted); font-size: 10px; font-weight: 600; transition: background .15s ease, color .15s ease; }
 .tab-item:hover { background: var(--surface-3); }
 .tab-item.active { color: var(--accent-deep); background: var(--accent-soft); }
@@ -387,6 +405,7 @@ button.row:active { background: #f1f5f9; }
 .add-share { margin-top: 10px; }
 
 .share-row { display: flex; align-items: center; gap: 11px; min-height: var(--row-h); padding: 9px var(--pad); }
+.share-row:hover { background: #f8fafc; }
 .share-main { flex: 1; min-width: 0; display: grid; gap: 1px; }
 .share-name { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--ink); font-family: var(--font-display); font-size: var(--fs-body); font-weight: 650; letter-spacing: -.012em; }
 .share-name span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -406,6 +425,7 @@ button.row:active { background: #f1f5f9; }
 .tree-row .grow { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tree-row .meta { color: var(--dim); font-family: var(--font-mono); font-size: 10px; flex: none; }
 .tree-row .more { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: var(--dim); flex: none; }
+.device-android .tree-row .more { width: 32px; height: 32px; }
 .tree-row .more:hover { background: var(--surface-3); color: var(--ink); }
 .dl-ring { --p: 0; width: 30px; height: 30px; border-radius: 50%; flex: none; display: grid; place-items: center; background: conic-gradient(var(--accent) calc(var(--p) * 1%), var(--surface-3) 0); position: relative; }
 .dl-ring::before { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--surface); }
@@ -419,6 +439,7 @@ button.row:active { background: #f1f5f9; }
 .device-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .device-chip .dot { width: 5px; height: 5px; }
 .device-chip.active { color: #fff; border-color: var(--accent); background: var(--accent); box-shadow: 0 4px 10px -5px rgba(31,111,235,.65); }
+.device-android .device-chip { height: 36px; padding: 0 12px; }
 .device-chip.active .dot { background: #fff; box-shadow: none; }
 
 .local-card { display: flex; align-items: center; gap: 11px; padding: 11px var(--pad); }
@@ -438,11 +459,13 @@ button.row:active { background: #f1f5f9; }
 .app-mount { height: 100%; min-height: 0; }
 .device-actions { display: flex; align-items: center; gap: 5px; flex: none; }
 .device-actions .btn { min-height: 28px; padding: 0 8px; font-size: 10.5px; border-radius: 7px; }
+.device-android .device-actions .btn { min-height: 32px; padding: 0 9px; }
 .device-actions .btn .ic { width: 13px; height: 13px; }
 
 /* chat */
 .chatbar { flex: none; display: flex; align-items: center; gap: 7px; padding: 8px var(--pad); background: rgba(255,255,255,.94); border-bottom: 1px solid var(--line); position: relative; z-index: 4; }
 .chatbar .icon-btn { flex: none; }
+.elsewhere-slot { width: 20px; flex: none; }
 .chat-main { flex: 1; min-width: 0; display: grid; gap: 1px; text-align: center; }
 .chat-title-line { display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 0; }
 .chat-title { min-width: 0; font-family: var(--font-display); font-size: 14px; font-weight: 700; letter-spacing: -.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -457,7 +480,7 @@ button.row:active { background: #f1f5f9; }
 .msg-name { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 9.5px; }
 .msg-name b { color: var(--ink); font-weight: 650; }
 .msg-name .time { font-size: 9px; }
-.bubble { padding: 9px 11px; border-radius: 4px 14px 14px 14px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-size: 12.5px; line-height: 1.55; box-shadow: 0 1px 1px rgba(16,28,46,.025); overflow-wrap: anywhere; }
+.bubble { padding: 9px 11px; border-radius: 4px 14px 14px 14px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-size: 13.5px; line-height: 1.55; box-shadow: 0 1px 1px rgba(16,28,46,.025); overflow-wrap: anywhere; }
 .msg.own { align-self: flex-end; flex-direction: row-reverse; }
 .msg.own .msg-body { justify-items: end; }
 .msg.own .bubble { border-radius: 14px 4px 14px 14px; background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -468,8 +491,8 @@ button.row:active { background: #f1f5f9; }
 .file-bubble .file-tile { width: 34px; height: 34px; border-radius: 9px; background: var(--accent-soft); }
 .msg.own .file-bubble .file-tile { background: rgba(255,255,255,.18); color: #fff; }
 .fb-main { min-width: 0; flex: 1; display: grid; gap: 1px; }
-.fb-name { font-size: 12px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fb-meta { font-size: 9.5px; color: var(--muted); }
+.fb-name { font-size: 13px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fb-meta { font-size: 10px; color: var(--muted); }
 .msg.own .fb-meta { color: rgba(255,255,255,.72); }
 .image-bubble { width: 190px; height: 118px; border-radius: 4px 14px 14px 14px; overflow: hidden; border: 1px solid var(--line); background: linear-gradient(135deg, #b9d8ff, #d6c9ff 55%, #ffe0c1); position: relative; }
 .image-bubble::after { content: "preview.png · 2.1 MB"; position: absolute; left: 10px; bottom: 8px; padding: 2px 6px; border-radius: 5px; background: rgba(10,18,30,.45); color: #fff; font-size: 8.5px; backdrop-filter: blur(4px); }
@@ -500,7 +523,7 @@ button.row:active { background: #f1f5f9; }
 .settings-row + .settings-row { border-top: 1px solid var(--line-soft); }
 .settings-label { flex: 1; min-width: 0; display: grid; gap: 1px; }
 .settings-label b { font-size: 12.5px; font-weight: 600; color: var(--ink); }
-.settings-label span { color: var(--muted); font-size: 10.5px; line-height: 1.4; }
+.settings-label span { color: var(--muted); font-size: 11px; line-height: 1.4; }
 .settings-control { flex: none; display: flex; align-items: center; gap: 7px; }
 .input { width: 142px; height: 33px; padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 12px; }
 .device-desktop .input { width: 166px; }
@@ -553,7 +576,7 @@ button.row:active { background: #f1f5f9; }
 .opt.danger .on { color: var(--danger-deep); }
 .opt-main { flex: 1; min-width: 0; display: grid; gap: 1px; }
 .opt .on { font-size: 12.5px; font-weight: 600; color: var(--ink); }
-.opt .od { color: var(--muted); font-size: 10.5px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.opt .od { color: var(--muted); font-size: 11px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .opt .chev { color: var(--dim); }
 .sheet-foot { padding: 9px var(--pad) 11px; flex: none; }
 .toast { position: absolute; z-index: 60; left: 50%; bottom: 78px; transform: translateX(-50%); padding: 7px 12px; border-radius: 999px; background: rgba(17,25,34,.88); color: #fff; font-size: 10.5px; font-weight: 600; white-space: nowrap; box-shadow: 0 8px 20px -8px rgba(0,0,0,.4); backdrop-filter: blur(8px); animation: toast-in .2s ease both; }
@@ -572,7 +595,7 @@ button.row:active { background: #f1f5f9; }
 .section-title-row h2 { margin: 6px 0 0; font-family: var(--font-display); font-size: 24px; line-height: 1.1; letter-spacing: -.03em; }
 .section-title-row p { max-width: 530px; margin: 0; color: var(--studio-muted); font-size: 12.5px; line-height: 1.65; }
 .cap-grid { display: grid; grid-template-columns: 1.18fr 1fr 1fr; gap: 12px; }
-.cap-card { padding: 18px; border-radius: 18px; background: rgba(255,255,255,.72); border: 1px solid rgba(16,23,34,.08); box-shadow: 0 1px 2px rgba(16,28,46,.03); backdrop-filter: blur(12px); }
+.cap-card { display: flex; flex-direction: column; padding: 18px; border-radius: 18px; background: rgba(255,255,255,.72); border: 1px solid rgba(16,23,34,.08); box-shadow: 0 1px 2px rgba(16,28,46,.03); backdrop-filter: blur(12px); }
 .cap-card.shared { background: linear-gradient(155deg, rgba(255,255,255,.9), rgba(236,244,255,.78)); border-color: rgba(31,111,235,.14); }
 .cap-head { display: flex; align-items: center; gap: 9px; margin-bottom: 4px; }
 .cap-ico { width: 31px; height: 31px; border-radius: 9px; display: grid; place-items: center; flex: none; background: var(--accent-soft); color: var(--accent-deep); }
@@ -589,7 +612,7 @@ button.row:active { background: #f1f5f9; }
 .feature-list li .mini { margin-left: 4px; color: var(--studio-muted); font-size: 9.5px; }
 .feature-list li.off { color: var(--studio-muted); }
 .feature-list li.off .check { background: var(--surface-3); color: var(--dim); }
-.badge-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 13px; }
+.badge-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: auto; padding-top: 13px; }
 .badge { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border-radius: 6px; background: rgba(16,23,34,.045); color: var(--studio-muted); font-size: 9.5px; font-weight: 600; }
 .badge .ic { width: 11px; height: 11px; }
 .badge.blue { background: var(--accent-soft); color: var(--accent-deep); }
@@ -601,6 +624,11 @@ button.row:active { background: #f1f5f9; }
 .overlay-head b { font-size: 11.5px; font-weight: 650; }
 .overlay-chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .overlay-chips .badge { height: 23px; font-size: 9.5px; }
+.standards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.standard { padding: 11px 12px; border-radius: 12px; background: rgba(255,255,255,.46); border: 1px solid rgba(16,23,34,.065); }
+.standard span { display: block; color: var(--studio-muted); font-size: 8.5px; font-weight: 750; letter-spacing: .13em; }
+.standard b { display: block; margin-top: 4px; color: var(--studio-ink); font-family: var(--font-mono); font-size: 10px; font-weight: 650; white-space: nowrap; }
+.standard small { display: block; margin-top: 2px; color: var(--studio-muted); font-size: 9px; line-height: 1.35; }
 .contract { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
 .contract-card { padding: 14px 15px; border-radius: 15px; background: rgba(255,255,255,.54); border: 1px solid rgba(16,23,34,.07); }
 .contract-card .n { color: var(--accent); font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: .06em; }
@@ -629,8 +657,9 @@ button.row:active { background: #f1f5f9; }
   .cap-card.shared { grid-column: 1 / -1; }
   .contract { grid-template-columns: 1fr 1fr; }
   .overlay-strip { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .standards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-@media (max-width: 900px) {
+@media (max-width: 1080px) {
   .studio { padding: 24px 18px 40px; }
   .masthead { flex-direction: column; gap: 16px; }
   .mast-actions { align-items: flex-start; }
@@ -642,6 +671,7 @@ button.row:active { background: #f1f5f9; }
   .stage[data-view="desktop"] .desktop-stage { transform: none; }
   .cap-grid { grid-template-columns: 1fr; }
   .cap-card.shared { grid-column: auto; }
+  .standards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .parity { grid-template-columns: 1fr; }
   .parity-arrow { transform: rotate(90deg); }
   .contract { grid-template-columns: 1fr 1fr; }
@@ -677,7 +707,8 @@ button.row:active { background: #f1f5f9; }
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6V3Z"/><path d="M14 3v5h5"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m5.5 17 4.4-4.4a1.4 1.4 0 0 1 2 0l1.4 1.4 1.6-1.6a1.4 1.4 0 0 1 2 0l1.6 1.6"/></symbol>
-    <symbol id="i-archive" viewBox="0 0 24 24"><path d="M4 4h16v4H4V4ZM5 8h14v11a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8Z"/><path d="M10 12h4"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9M12 3v9"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m10 9 5 3-5 3V9Z"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v11M7 10l5 5 5-5M5 20h14"/></symbol>
     <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5M7 9l5-5 5 5M5 20h14"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="m9.2 14.8 5.6-5.6"/><path d="m7.5 17.5-1 1a3.5 3.5 0 0 1-5-5l3.1-3.1a3.5 3.5 0 0 1 5 0"/><path d="m16.5 6.5 1-1a3.5 3.5 0 0 1 5 5l-3.1 3.1a3.5 3.5 0 0 1-5 0"/></symbol>
@@ -743,7 +774,7 @@ button.row:active { background: #f1f5f9; }
 
   <nav class="screen-nav" aria-label="原型页面">
     <button class="screen-chip active" type="button" data-screen="convos"><svg class="ic"><use href="#i-chat"/></svg>会话</button>
-    <button class="screen-chip" type="button" data-screen="chat"><svg class="ic"><use href="#i-send"/></svg>会话详情</button>
+    <button class="screen-chip" type="button" data-screen="chat"><svg class="ic"><use href="#i-chat"/></svg>会话详情</button>
     <button class="screen-chip" type="button" data-screen="files-inbox"><svg class="ic"><use href="#i-download"/></svg>收件</button>
     <button class="screen-chip" type="button" data-screen="files-local"><svg class="ic"><use href="#i-folder"/></svg>本机</button>
     <button class="screen-chip" type="button" data-screen="files-browse"><svg class="ic"><use href="#i-devices"/></svg>浏览</button>
@@ -885,6 +916,8 @@ button.row:active { background: #f1f5f9; }
           <li><span class="check"><svg class="ic"><use href="#i-check"/></svg></span>BeyondCompare 比较与 WebDAV profile</li>
           <li><span class="check"><svg class="ic"><use href="#i-check"/></svg></span>上传到共享目录、更新记录、桌面文件选择器</li>
           <li><span class="check"><svg class="ic"><use href="#i-check"/></svg></span>右键 / hover ⋯ / 双击加速器</li>
+          <li><span class="check"><svg class="ic"><use href="#i-check"/></svg></span>本机在线 / 下载目录 / 保存位置策略</li>
+          <li><span class="check"><svg class="ic"><use href="#i-check"/></svg></span>自更新：覆盖 exe 并重启</li>
         </ul>
         <div class="badge-row">
           <span class="badge green">caps.beyondCompare</span>
@@ -907,6 +940,8 @@ button.row:active { background: #f1f5f9; }
           <li><span class="check"><svg class="ic"><use href="#i-check"/></svg></span>发送应用：读取 APK 并推送</li>
           <li><span class="check"><svg class="ic"><use href="#i-check"/></svg></span>保存到手机、APK 交给系统安装器</li>
           <li><span class="check"><svg class="ic"><use href="#i-check"/></svg></span>保活、前台服务、通知权限</li>
+          <li><span class="check"><svg class="ic"><use href="#i-check"/></svg></span>本机在线 / 固定下载目录 / 保存策略</li>
+          <li><span class="check"><svg class="ic"><use href="#i-check"/></svg></span>自更新：下载 APK 交给系统安装器</li>
         </ul>
         <div class="badge-row">
           <span class="badge amber">caps.sendApps</span>
@@ -935,6 +970,15 @@ button.row:active { background: #f1f5f9; }
         <span class="badge amber">保活引导 · Android</span>
         <span class="badge green">桌面文件选择器 · Desktop</span>
       </div>
+    </div>
+
+    <div class="standards">
+      <div class="standard"><span>TYPE SCALE</span><b>21 · 15 · 12</b><small>phone; panel 19 · 14 · 11.5</small></div>
+      <div class="standard"><span>SPACING</span><b>4 · 8 · 12 · 16 · 20</b><small>base scale; page pad 16 / 14</small></div>
+      <div class="standard"><span>RADIUS</span><b>10 · 16 · 22</b><small>control / card / sheet</small></div>
+      <div class="standard"><span>TOUCH</span><b>44 · 40 · 32</b><small>phone row / icon / desktop</small></div>
+      <div class="standard"><span>ICON</span><b>24 / 1.7</b><small>24 grid, 1.7 stroke</small></div>
+      <div class="standard"><span>MOTION</span><b>150–240 ms</b><small>ease-out, reduced-motion off</small></div>
     </div>
 
     <div class="contract">
@@ -1026,14 +1070,14 @@ function appbar(platform) {
     </div>
     <div class="ab-acts">
       ${m.icon ? `<button class="icon-btn" type="button" data-act="toast" data-msg="${m.label}" aria-label="${m.label}" title="${m.label}">${I(m.icon)}</button>` : ''}
-      ${isDesktop(platform) ? `<span class="ab-divider"></span><button class="icon-btn" type="button" data-act="toast" data-msg="收起面板" aria-label="收起面板" title="收起面板">${I('chevron-down')}</button>` : ''}
+      ${isDesktop(platform) ? `${m.icon ? '<span class="ab-divider"></span>' : ''}<button class="icon-btn" type="button" data-act="toast" data-msg="收起面板" aria-label="收起面板" title="收起面板">${I('chevron-down')}</button>` : ''}
     </div>
   </header>`;
 }
 
 function segbar() {
   const segs = [
-    ['inbox', '收件', '3'],
+    ['inbox', '收件', '4'],
     ['local', '本机', '4'],
     ['browse', '浏览', ''],
   ];
@@ -1044,13 +1088,13 @@ function segbar() {
 
 function tabbar() {
   const tabs = [
-    { id: 'convos', label: '会话', icon: 'chat', badge: '3' },
-    { id: 'files', label: '文件', icon: 'files', badge: '2' },
+    { id: 'convos', label: '会话', icon: 'chat', badge: '4' },
+    { id: 'files', label: '文件', icon: 'files', badge: '4' },
     { id: 'devices', label: '设备', icon: 'devices', badge: '1' },
     { id: 'settings', label: '设置', icon: 'settings', badge: '1' },
   ];
-  return `<nav class="tabbar" aria-label="主导航">
-    ${tabs.map((t) => `<button class="tab-item ${state.tab === t.id ? 'active' : ''}" type="button" data-tab="${t.id}" aria-current="${state.tab === t.id ? 'page' : 'false'}">
+  return `<nav class="tabbar" role="tablist" aria-label="主导航">
+    ${tabs.map((t) => `<button class="tab-item ${state.tab === t.id ? 'active' : ''}" type="button" role="tab" aria-selected="${state.tab === t.id}" data-tab="${t.id}" aria-current="${state.tab === t.id ? 'page' : 'false'}">
       <span class="tab-ic">${I(t.icon)}${t.badge ? `<span class="tab-badge ${t.id === 'files' ? 'hot' : ''}">${t.badge}</span>` : ''}</span>
       <span>${t.label}</span>
     </button>`).join('')}
@@ -1112,7 +1156,7 @@ function convosPage() {
       <div class="invite-top">
         <span class="avatar group">${I('group')}</span>
         <div class="row-main">
-          <span class="row-title-line"><span class="row-title">UI 评审组</span><span class="chip live"><span class="dot live"></span>群聊</span></span>
+          <span class="row-title-line"><span class="row-title">UI 评审组</span><span class="chip group">群聊</span></span>
           <span class="row-sub">来自「书房」· 3 台设备</span>
         </div>
         <div class="invite-actions">
@@ -1128,7 +1172,7 @@ function convosPage() {
     <div class="section-head"><span>最近会话</span><span class="num">7</span></div>
     <div class="card list">
       ${convoRow({ avatar: '书', avatarClass: 'violet', name: '书房·MacBook', chip: '长连接', chipClass: 'live', preview: '文件已接收：季度报告.pdf', time: '10:22', unread: 2 })}
-      ${convoRow({ avatar: I('group'), avatarClass: 'group', name: '设计评审组', chip: '群聊', chipClass: 'plain', preview: '林深：新版图标已经放进共享目录', time: '09:48', unread: 5 })}
+      ${convoRow({ avatar: I('group'), avatarClass: 'group', name: '设计评审组', chip: '群聊', chipClass: 'group', preview: '林深：新版图标已经放进共享目录', time: '09:48', unread: 5 })}
       ${convoRow({ avatar: I('bc'), avatarClass: 'bc', name: '群发 · 项目资料', chip: '群发', chipClass: 'bc', preview: '已发送 3 个文件到 2 台设备', time: '昨天' })}
       ${convoRow({ avatar: '客', avatarClass: 'live', name: '客厅·iPad', chip: 'LS', chipClass: 'plain', preview: 'LocalSend：照片 2026-12-08.jpg', time: '昨天', unread: 1, unreadSoft: true })}
       ${convoRow({ avatar: '哲', avatarClass: 'violet', name: '阿哲', preview: '新版图标收到，下午给你反馈', time: '昨天' })}
@@ -1151,9 +1195,10 @@ function chatPage(platform) {
     <button class="icon-btn" type="button" data-act="back" aria-label="返回会话列表">${I('arrow-left')}</button>
     <span class="elsewhere num" title="别的会话还有 4 条未读">4</span>
     <div class="chat-main">
-      <div class="chat-title-line"><span class="chat-title">设计评审组</span><span class="chip live"><span class="dot live"></span>群聊</span></div>
+      <div class="chat-title-line"><span class="chat-title">设计评审组</span><span class="chip group">群聊</span></div>
       <div class="chat-sub"><span class="dot live"></span>3 台设备 · 长连接 · 端到端</div>
     </div>
+    <span class="elsewhere-slot" aria-hidden="true"></span>
     <button class="icon-btn" type="button" data-act="toast" data-msg="会话菜单：修改备注 / 配对 / 群成员" aria-label="会话菜单">${I('more')}</button>
   </header>
   <div class="chat-log">
@@ -1289,7 +1334,7 @@ function localPage(platform) {
   const tree = `<div class="share-tree">
     ${treeRow({ depth: 1, icon: 'folder', tile: 'folder', name: '最终版', meta: '12 项', chev: true, open: true, more: false })}
     ${treeRow({ depth: 2, icon: 'file', name: '验收单.pdf', meta: '420 KB' })}
-    ${treeRow({ depth: 2, icon: 'archive', tile: 'archive', name: '演示.mp4', meta: '86 MB' })}
+    ${treeRow({ depth: 2, icon: 'video', tile: 'violet', name: '演示.mp4', meta: '86 MB' })}
     ${treeRow({ depth: 1, icon: 'folder', tile: 'folder', name: '素材', meta: '24 项', chev: true, more: false })}
     ${treeRow({ depth: 1, icon: 'file', name: '说明.txt', meta: '1.2 KB' })}
   </div>`;
@@ -1302,7 +1347,7 @@ function localPage(platform) {
     <div class="section-block">
       <div class="section-head"><span>本机共享</span><span class="num">4 项</span></div>
       <div class="card list">
-        ${shareRow({ name: '项目资料', path: platform === 'android' ? '/sdcard/OrbDrop/项目资料' : 'D:\\项目资料', live: true, tree })}
+        ${shareRow({ name: '项目资料', path: platform === 'android' ? '/sdcard/OrbDrop/项目资料' : 'D:\\项目资料', open: true, live: true, tree })}
         ${shareRow({ name: '设计素材', path: platform === 'android' ? '/sdcard/Pictures/设计素材' : 'D:\\设计素材', live: false })}
         ${shareRow({ name: '品牌手册.pdf', path: platform === 'android' ? '/sdcard/Download/品牌手册.pdf' : 'D:\\品牌手册.pdf', isDir: false, live: true })}
         ${shareRow({ name: '演示视频.mp4', path: platform === 'android' ? '/sdcard/Movies/演示视频.mp4' : 'D:\\演示视频.mp4', isDir: false, live: false })}
@@ -1322,9 +1367,9 @@ function browsePage() {
       <div class="section-head"><span>共享项</span><span class="num">3 项</span></div>
       <div class="card">
         ${treeRow({ depth: 0, icon: 'folder', tile: 'folder', name: '交付物', meta: '3 项', chev: true, open: true, more: false })}
-        ${treeRow({ depth: 1, icon: 'folder', tile: 'folder', name: '最终版', meta: '2 项', chev: true, more: false })}
+        ${treeRow({ depth: 1, icon: 'folder', tile: 'folder', name: '最终版', meta: '2 项', chev: true, open: true, more: false })}
         ${treeRow({ depth: 2, icon: 'file', name: '验收单.pdf', meta: '420 KB' })}
-        ${treeRow({ depth: 2, icon: 'archive', tile: 'archive', name: '演示.mp4', meta: '86 MB', ring: 68 })}
+        ${treeRow({ depth: 2, icon: 'video', tile: 'violet', name: '演示.mp4', meta: '86 MB', ring: 68 })}
         ${treeRow({ depth: 0, icon: 'folder', tile: 'folder', name: '设计素材', meta: '24 项', chev: true, more: false })}
         ${treeRow({ depth: 0, icon: 'file', name: '品牌规范.pdf', meta: '12.8 MB', ring: 100 })}
         ${treeRow({ depth: 0, icon: 'archive', tile: 'archive', name: '旧项目.zip', meta: '240 MB' })}
@@ -1622,6 +1667,10 @@ function render() {
   $$('.screen-chip').forEach((chip) => chip.classList.toggle('active', chip.dataset.screen === activeScreen()));
   $$('.seg-toggle [data-view]').forEach((button) => button.classList.toggle('active', button.dataset.view === state.view));
   $('#stage').dataset.view = state.view;
+  $$('.switch[data-switch]').forEach((button) => {
+    button.setAttribute('role', 'switch');
+    button.setAttribute('aria-checked', String(button.classList.contains('on')));
+  });
   if (state.chat) requestAnimationFrame(() => $$('.chat-log').forEach((log) => { log.scrollTop = log.scrollHeight; }));
 }
 
@@ -1654,6 +1703,14 @@ function showToast(message) {
 }
 
 /* ─────────────────────────  events  ───────────────────────── */
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  const row = event.target.closest('[role="button"][data-act]');
+  if (!row || event.target.closest('button')) return;
+  event.preventDefault();
+  row.click();
+});
+
 document.addEventListener('click', (event) => {
   const viewButton = event.target.closest('.seg-toggle [data-view]');
   if (viewButton) {
@@ -1673,6 +1730,7 @@ document.addEventListener('click', (event) => {
 
   if (target.hasAttribute('data-switch')) {
     target.classList.toggle('on');
+    target.setAttribute('aria-checked', String(target.classList.contains('on')));
     return;
   }
 
