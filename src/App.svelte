@@ -4453,19 +4453,20 @@
               <Icon name={panelAction.icon} />
             </button>
           {/if}
-          {#if panelAction}<span class="ua-divider"></span>{/if}
-          <button
-            class="ua-iconbtn"
-            type="button"
-            class:active={notifOpen && notifCount > 0}
-            aria-label={notifOpen ? t('收起通知') : t('展开通知')}
-            aria-expanded={notifOpen}
-            title={notifOpen ? t('收起通知') : t('展开通知')}
-            onclick={() => (notifOpen = !notifOpen)}
-          >
-            <Icon name="bell" />
-            {#if notifCount > 0}<span class="ua-bell-badge num">{notifCount > 99 ? '99+' : notifCount}</span>{/if}
-          </button>
+          {#if notifCount > 0}
+            <button
+              class="ua-iconbtn"
+              type="button"
+              class:active={notifOpen}
+              aria-label={notifOpen ? t('收起通知') : t('展开通知')}
+              aria-expanded={notifOpen}
+              title={notifOpen ? t('收起通知') : t('展开通知')}
+              onclick={() => (notifOpen = !notifOpen)}
+            >
+              <Icon name="bell" />
+              <span class="ua-bell-badge num">{notifCount > 99 ? '99+' : notifCount}</span>
+            </button>
+          {/if}
           <button class="ua-iconbtn" type="button" aria-label={t('收起面板')} title={t('收起面板')} onclick={() => setOpen(false)}>
             <Icon name="chev" cls="ua-chev-down" />
           </button>
@@ -4502,6 +4503,7 @@
           {:else}
             <DesktopBrowsePage
               peerId={browsePeerId}
+              refresh={panelRefresh}
               onSelectPeer={(id) => (browsePeerId = id)}
               onToast={toast}
             />

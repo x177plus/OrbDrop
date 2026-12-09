@@ -17,6 +17,17 @@
     }
   }
 
+  /** 直接会话的头像沿用设计稿的四档软色；关系/链路不同的设备不画成同一种灰。 */
+  function avatarTone(row: { key: string; mode: string; dot: string }): string {
+    if (row.mode !== 'direct') return '';
+    const device = deviceById(row.key.slice(4));
+    if (device?.transport === 'localsend') return 'live';
+    if (row.dot === 'live') return 'violet';
+    if (row.dot === 'online') return 'group';
+    if (row.dot === 'retrying' || row.dot === 'repair') return 'bc';
+    return 'direct';
+  }
+
   async function dismiss(id: string): Promise<void> {
     try {
       await chat.dismissGroup(id);
@@ -73,7 +84,7 @@
             {:else if row.mode === 'group'}
               <span class="ua-avatar group"><Icon name="group" /></span>
             {:else}
-              <span class="ua-avatar direct" class:local-send={deviceById(row.key.slice(4))?.transport === 'localsend'}>
+              <span class="ua-avatar {avatarTone(row)}">
                 {row.initial}
               </span>
             {/if}

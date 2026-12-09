@@ -143,7 +143,7 @@ a { color: inherit; text-decoration: none; }
 }
 .ab-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .ab-title { margin: 0; font-family: var(--font-display); font-size: calc(21 * var(--u)); font-weight: 700; letter-spacing: -0.025em; line-height: 1.12; }
-.ab-sub { margin: 0; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ab-sub { margin: 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ab-acts { flex: none; display: flex; align-items: center; gap: calc(4 * var(--u)); padding-top: calc(2 * var(--u)); }
 
 .icon-btn {
@@ -199,7 +199,7 @@ a { color: inherit; text-decoration: none; }
 .sec + .sec { margin-top: calc(18 * var(--u)); }
 .sec-label {
   display: flex; align-items: center; justify-content: space-between; gap: calc(10 * var(--u));
-  padding: 0 2px calc(8 * var(--u)); font-size: var(--fs-xs); font-weight: 620; color: var(--muted); letter-spacing: .01em;
+  padding: 0 2px calc(7 * var(--u)); font-size: var(--fs-xs); line-height: 1.5; font-weight: 650; color: var(--muted); letter-spacing: .015em;
 }
 .sec-label .num { font-family: var(--font-mono); font-weight: 400; }
 /* 底板里的分组标题：`.sheet-body` 已经用 12u 的 grid gap 排版，标题自己的 8u 下边距
@@ -267,11 +267,11 @@ a { color: inherit; text-decoration: none; }
 .av.dir { background: var(--accent-soft); color: var(--accent-deep); }
 .av.grp { background: var(--accent-soft); color: var(--accent-deep); }
 .av.bc  { background: var(--bc-soft); color: var(--bc); }
-.cv-main { flex: 1; min-width: 0; display: grid; gap: calc(3 * var(--u)); }
+.cv-main { flex: 1; min-width: 0; display: grid; gap: calc(2 * var(--u)); }
 .cv-top { display: flex; align-items: center; gap: calc(6 * var(--u)); min-width: 0; }
 .cv-name {
   flex: 0 1 auto; min-width: 0;
-  font-family: var(--font-display); font-size: var(--fs-md); font-weight: 650; letter-spacing: -0.012em;
+  font-family: var(--font-display); font-size: calc(15 * var(--u)); line-height: 1.5; font-weight: 650; letter-spacing: -0.012em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .cv-mode { flex: none; display: inline-flex; align-items: center; gap: calc(3 * var(--u)); height: calc(18 * var(--u)); padding: 0 calc(7 * var(--u)); border-radius: 99px; font-size: calc(10 * var(--u)); font-weight: 620; }
@@ -301,8 +301,8 @@ a { color: inherit; text-decoration: none; }
 .cv-dot.solid.online { background: var(--accent); border-color: var(--accent); }
 .cv-dot.solid.offline { background: rgba(16, 23, 34, 0.32); border-color: rgba(16, 23, 34, 0.32); }
 .cv-dot.solid.retrying { background: var(--warn); border-color: var(--warn); }
-.cv-time { margin-left: auto; flex: none; font-family: var(--font-mono); font-size: calc(10.5 * var(--u)); color: var(--dim); }
-.cv-prev { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cv-time { margin-left: auto; flex: none; font-family: var(--font-mono); font-size: calc(10.5 * var(--u)); line-height: 1.5; color: var(--dim); }
+.cv-prev { font-size: var(--fs-xs); line-height: 1.5; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cv-unread {
   flex: none; min-width: calc(18 * var(--u)); height: calc(18 * var(--u)); padding: 0 calc(5 * var(--u)); border-radius: 99px;
   background: var(--accent); color: #fff; font-family: var(--font-mono); font-size: calc(10 * var(--u)); font-weight: 750;
@@ -710,7 +710,7 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 @keyframes msgpop-in { from { opacity: 0; transform: scale(.86); } }
 /* ─────────────────────────── segmented control ─────────────────────────── */
 .seg { display: flex; gap: calc(2 * var(--u)); padding: 0 calc(16 * var(--u)); background: rgba(255,255,255,.88); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 3; }
-.seg-item { position: relative; padding: calc(12 * var(--u)) calc(3 * var(--u)) calc(11 * var(--u)); margin-right: calc(18 * var(--u)); color: var(--muted); font-size: var(--fs-sm); font-weight: 650; display: inline-flex; align-items: center; gap: calc(5 * var(--u)); }
+.seg-item { position: relative; padding: calc(12 * var(--u)) calc(3 * var(--u)) calc(11 * var(--u)); margin-right: calc(18 * var(--u)); color: var(--muted); font-size: var(--fs-sm); line-height: 1.5; font-weight: 650; display: inline-flex; align-items: center; gap: calc(5 * var(--u)); }
 .seg-item .segn { font-family: var(--font-mono); font-size: calc(10 * var(--u)); padding: 1px calc(6 * var(--u)); border-radius: 99px; background: var(--fg-soft); color: var(--muted); }
 .seg-item.active { color: var(--fg); }
 .seg-item.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 99px; background: var(--accent); }
@@ -835,7 +835,7 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
 /* 名字那一排：名字 + 状态胶囊（胶囊跟着名字走、自适应宽度，不再被 grid 拉成整列宽的空壳）。
    名字长到装不下时**胶囊不被挤掉**：`.dname` 可缩可省略，胶囊 `flex: none`（在它自己的规则里）。 */
 .dnrow { display: flex; align-items: center; gap: calc(6 * var(--u)); min-width: 0; }
-.dname { flex: 0 1 auto; min-width: 0; font-family: var(--font-display); font-size: var(--fs-md); font-weight: 650; letter-spacing: -0.012em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dname { flex: 0 1 auto; min-width: 0; font-family: var(--font-display); font-size: calc(15 * var(--u)); line-height: 1.5; font-weight: 650; letter-spacing: -0.012em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 行上的待处理角标（F-112）：设备行没有头像（§21），所以它落在名字那一排、胶囊的右边。
    取会话未读那套配色（`.cv-unread`、底栏「会话」角标都是 `--accent`）——"蓝 = 有人在跟你
    说话/有东西等你"在本机各处长一样。`flex: none`：名字再长也是名字那格省略，数字不许被挤掉。 */
@@ -845,7 +845,7 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
   font-size: calc(10 * var(--u)); font-weight: 700; line-height: 1;
   display: grid; place-items: center;
 }
-.dip { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dip { font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1.5; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 设备行：**头像与「⋯」都不做了**（见 docs/p1-implementation.md §21）——名字与地址因此拿回
    98px（393 宽下 98 → 197）。名字那一排因此只剩三样：名字、状态胶囊、**待处理角标**
    （F-112，见上面的 `.dn-pending` —— 头像没了，角标就落在这一排）。长按整行 = 设备操作，

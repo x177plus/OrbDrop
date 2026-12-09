@@ -228,7 +228,11 @@
               <span class="ua-rowtitle">{entry.name}</span>
               <span class="ua-rowsub">{entry.isDir ? t('文件夹') : fmtBytes(entry.size)}</span>
             </span>
-            <span class="ua-chev"><Icon name="chev" /></span>
+            {#if entry.isDir}
+              <span class="ua-chev"><Icon name="chev" /></span>
+            {:else}
+              <span class="ua-iconbtn ua-inbox-more" aria-hidden="true"><Icon name="more" /></span>
+            {/if}
           </button>
         {/each}
       </div>

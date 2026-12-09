@@ -9,16 +9,20 @@
   import type { PeerDevice, PeerShareItem, TreeEntry } from '$lib/types';
   import { dragOut } from '$lib/dragOut';
   import TreeNode from './TreeNode.svelte';
+  import Icon from '$lib/components/Icon.svelte';
   import { t } from '$lib/i18n.svelte';
 
   let {
     device,
     headless = false,
+    refreshToken = 0,
     onToast,
   }: {
     device: PeerDevice;
     /** 统一壳的浏览页已经有设备 chips，不再重复画一行设备头。 */
     headless?: boolean;
+    /** 顶层「刷新」按钮的序号：文件页的刷新同时重拉当前对端共享项。 */
+    refreshToken?: number;
     onToast: (msg: string) => void;
   } = $props();
 
@@ -34,6 +38,10 @@
   const deviceName = $derived(deviceShortName(device));
 
   const shares = $derived(getPeerSharesState(device.id));
+
+  $effect(() => {
+    if (refreshToken) void reloadShares();
+  });
 
   function treeState(shareId: string): ShareTree {
     return treeStates[shareId] ?? EMPTY_TREE;
@@ -126,14 +134,13 @@
     patchTree(share.id, { expanded: !treeState(share.id).expanded });
   }
 
-  /** 手动刷新兜底（F-33）：重拉共享项清单 + 已加载的根层，展开状态保持不变。 */
-  async function refresh() {
+  /** 顶层刷新（F-33）：重拉共享项清单 + 已加载的根层，展开状态保持不变。 */
+  async function reloadShares() {
     refreshSignal += 1;
     for (const [shareId, st] of Object.entries(treeStates)) {
       if (st.loaded) void loadShareRoot(shareId, true);
     }
     await loadPeerShares(device.id);
-    onToast(t('已刷新「{name}」的共享项', { name: deviceName }));
   }
 
   function openCtx(e: MouseEvent, share: PeerShareItem) {
@@ -193,7 +200,7 @@
     <div class="d-ip num">{device.ip}:{device.port}</div>
   </div>
   <span class="state-chip live"><span class="dot live"></span>{t('长连接')}</span>
-  <button class="icon-btn" onclick={refresh} aria-label={t('刷新共享项')} title={t('刷新共享项')}>
+  <button class="icon-btn" onclick={() => void reloadShares()} aria-label={t('刷新共享项')} title={t('刷新共享项')}>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>
   </button>
 </div>
@@ -204,9 +211,6 @@
     <span>{t('共享项')}</span>
     <span class="ua-head-actions">
       <span class="num">{t('{n} 项', { n: shares.items.length })}</span>
-      <button class="ua-iconbtn" onclick={refresh} aria-label={t('刷新共享项')} title={t('刷新共享项')}>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>
-      </button>
     </span>
   </div>
 {:else}
@@ -280,6 +284,20 @@
             <div class="s-name">{share.name}</div>
             <div class="s-meta"><span class="num">{shareMeta(share.isDir, share.itemCount, share.size)}</span></div>
           </div>
+          {#if !share.isDir}
+            <button
+              class="ua-iconbtn ua-file-more"
+              type="button"
+              aria-label={t('共享项操作')}
+              title={t('共享项操作')}
+              onclick={(e) => {
+                e.stopPropagation();
+                dispatchCtx(e, { shareId: share.id, path: '', isDir: share.isDir, size: share.size ?? 0, name: share.name });
+              }}
+            >
+              <Icon name="more" />
+            </button>
+          {/if}
         </div>
 
         {#if share.isDir}

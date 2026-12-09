@@ -7,10 +7,12 @@
 
   let {
     peerId = null,
+    refresh = 0,
     onSelectPeer,
     onToast,
   }: {
     peerId?: string | null;
+    refresh?: number;
     onSelectPeer: (id: string | null) => void;
     onToast: (msg: string) => void;
   } = $props();
@@ -55,7 +57,7 @@
   {#if selected}
     <section class="ua-section">
       {#key selected.id}
-        <PeerTab device={selected} headless {onToast} />
+        <PeerTab device={selected} headless refreshToken={refresh} {onToast} />
       {/key}
     </section>
   {:else}
