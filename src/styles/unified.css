@@ -127,6 +127,12 @@
 .ua-seg.active .num { background: var(--accent-soft); color: var(--accent-deep); }
 
 .ua-main {
+  /* One list-row scale for every top-level list: conversations, inbox, local
+     shares, peer browse roots and devices. Nested file-tree rows stay compact. */
+  --list-row-min-h: 58px;
+  --list-row-pad-y: 9px;
+  --list-row-pad-x: 14px;
+  --list-row-gap: 11px;
   position: relative;
   flex: 1;
   min-height: 0;
@@ -281,8 +287,9 @@
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 9px 14px;
+  min-height: var(--list-row-min-h);
+  gap: var(--list-row-gap);
+  padding: var(--list-row-pad-y) var(--list-row-pad-x);
   text-align: left;
   transition: background 0.14s ease;
 }
@@ -382,9 +389,9 @@
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 11px;
-  min-height: 58px;
-  padding: 9px 14px;
+  gap: var(--list-row-gap);
+  min-height: var(--list-row-min-h);
+  padding: var(--list-row-pad-y) var(--list-row-pad-x);
   text-align: left;
 }
 .ua-received { transition: background 0.14s ease; }
@@ -456,14 +463,20 @@
 }
 .ua-browse .share-item { border: 0; border-radius: 0; background: transparent; overflow: hidden; }
 .ua-browse .share-item + .share-item { margin-top: 0; border-top: 1px solid var(--line-soft); }
-.ua-browse .share-row { min-height: 38px; padding: 5px 14px; gap: 9px; }
-.ua-browse .s-name { font-size: 12.5px; font-weight: 650; }
-.ua-browse .s-meta { font-size: 10px; }
-.ua-browse .share-row .f-icon { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; flex: none; background: var(--accent-soft); color: var(--accent-deep); }
+.ua-browse .share-row {
+  min-height: var(--list-row-min-h);
+  padding: var(--list-row-pad-y) var(--list-row-pad-x);
+  gap: var(--list-row-gap);
+}
+.ua-browse .s-main { display: grid; gap: 2px; min-width: 0; }
+.ua-browse .s-name { font-family: var(--font-display); font-size: 14px; font-weight: 650; line-height: 1.5; letter-spacing: -0.012em; }
+.ua-browse .s-meta { font-size: 11.5px; line-height: 1.5; }
+.ua-browse .share-row .f-icon { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; flex: none; background: var(--accent-soft); color: var(--accent-deep); }
 .ua-browse .share-item.folder .share-row .f-icon { background: var(--warn-soft); color: var(--warn); }
-.ua-browse .share-row .f-icon svg { width: 16px; height: 16px; }
+.ua-browse .share-row .f-icon svg { width: 20px; height: 20px; }
 .ua-browse .share-row .ua-file-more { width: 28px; height: 28px; flex: none; margin-left: 2px; }
 .ua-browse .tree-inner { padding: 0 0 6px; }
+/* Nested tree rows are hierarchy levels, not peer list rows: keep them compact. */
 
 
 /* Legacy list labels used by the reused local / peer / device pages: align them
@@ -498,12 +511,12 @@
 .ua-local .ua-share-row {
   display: flex;
   align-items: center;
-  gap: 11px;
-  min-height: 56px;
-  padding: 9px 14px;
+  gap: var(--list-row-gap);
+  min-height: var(--list-row-min-h);
+  padding: var(--list-row-pad-y) var(--list-row-pad-x);
   width: 100%;
 }
-.ua-local .ua-rowmain { gap: 1px; }
+.ua-local .ua-rowmain { gap: 2px; }
 .ua-local .ua-rowchev {
   width: 24px;
   height: 24px;
@@ -518,7 +531,7 @@
 .ua-local .ua-filetile { width: 38px; height: 38px; border-radius: 11px; }
 .ua-local .ua-filetile .ic { width: 20px; height: 20px; }
 .ua-local .ua-filetile.folder { background: var(--warn-soft); color: var(--warn); }
-.ua-local .ua-rowsub { font-family: var(--font-mono); font-size: 10.5px; }
+.ua-local .ua-rowsub { font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5; }
 .ua-local .ua-share-actions { flex: none; display: flex; align-items: center; gap: 8px; }
 .ua-local .ua-share-actions .ua-iconbtn { width: 28px; height: 28px; }
 .ua-local .ua-share-item.open > .tree { grid-template-rows: 1fr; }
@@ -711,10 +724,10 @@
 .panel > .ua-tabbar { box-sizing: border-box; }
 /* ── devices: lift the legacy DeviceTab rows onto the V2 row metrics ── */
 .ua-device-list .device-row {
-  min-height: 58.25px;
+  min-height: var(--list-row-min-h);
   border: 0;
-  gap: 11px;
-  padding: 9px 14px;
+  gap: var(--list-row-gap);
+  padding: var(--list-row-pad-y) var(--list-row-pad-x);
 }
 .ua-device-list .d-avatar {
   width: 40px;
