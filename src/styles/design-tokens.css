@@ -51,4 +51,22 @@
   --sp-2-deep: #076743;
   --sp-3: #7a5af8;
   --sp-3-deep: #5b3fd0;
+
+  /* Shape / control / motion roles. UI code consumes roles, not ad-hoc px. */
+  --radius-control: 8px;
+  --radius-icon: 9px;
+  --radius-action: 10px;
+  --radius-tile: 11px;
+  --radius-avatar: 13px;
+  --radius-card: 15px;
+  --radius-panel: 20px;
+  --radius-pill: 999px;
+
+  --control-h: 34px;
+  --control-h-sm: 28px;
+
+  --motion-fast: 150ms;
+  --motion-base: 200ms;
+  --motion-slow: 280ms;
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
 }
