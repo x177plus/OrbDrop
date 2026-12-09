@@ -15,7 +15,7 @@
     noticeCount,
   }: {
     onToast: (msg: string) => void;
-    /** 打开与这台设备的会话：整行点击与「发消息」按钮都走这里。 */
+    /** 打开与这台设备的会话：整行点击走这里（行内不再单独挂「发消息」）。 */
     onMessage?: (device: PeerDevice) => void;
     onOpenPair?: (device: PeerDevice | null) => void;
     onUnpair?: (device: PeerDevice) => void;
@@ -37,21 +37,18 @@
    * 只过滤显示，不动数据：右键菜单与动作处理都按 `devices` 查表，筛只是少画几行。
    */
   let query = $state('');
+  let searchOpen = $state(false);
   let filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
     if (!q) return devices;
     return devices.filter((d) => deviceDisplayName(d).toLowerCase().includes(q) || d.ip.includes(q));
   });
 
-  let connectedCount = $derived(devices.filter(d => d.connected).length);
-  let offlineCount = $derived(devices.filter(d => !d.online).length);
   /** 筛选时换成"匹配 x / 共 y 台"：一眼看出是筛剩这么多，而不是设备真的只有这么几台。 */
   let devCountStr = $derived(
     query.trim()
       ? t('匹配 {matched} / {total} 台', { matched: filtered.length, total: devices.length })
-      : offlineCount
-        ? t('{total} 台 · {connected} 长连接 · {offline} 离线', { total: devices.length, connected: connectedCount, offline: offlineCount })
-        : t('{total} 台 · {connected} 长连接', { total: devices.length, connected: connectedCount })
+      : t('{total} 台', { total: devices.length })
   );
 
   function deviceInitial(name: string): string {
@@ -193,8 +190,6 @@
       void setLink(device, false);
     } else if (btn.hasAttribute('data-pair')) {
       onOpenPair?.(device);
-    } else if (btn.hasAttribute('data-message')) {
-      onMessage?.(device);
     }
   }
 
@@ -217,29 +212,20 @@
   }
 </script>
 
-<!-- 行上那颗「发消息」：三档在线状态（长连接 / 已配对 / 未绑定）右下角都是它。
-     图标是纸飞机（发出动作用它，与圆圈气泡那类"会话入口"区分开）。 -->
-{#snippet messageBtn()}
-  <button class="btn btn-ghost btn-sm" data-message>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22 11 13 2 9 22 2Z"/></svg>
-    {t('发消息')}
-  </button>
-{/snippet}
-
 <div class="dev-top-actions">
-<button class="btn btn-primary btn-block" id="pairBtn" onclick={() => onOpenPair?.(null)}>
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M12 5v14M5 12h14"/>
+<button class="btn btn-primary btn-block" id="pairBtn" onclick={() => onOpenPair?.(null)} title={t('添加设备 · 配对码')}>
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9.5 14.5 14.5 9.5"/>
+    <path d="M7 17H5.5a3.5 3.5 0 0 1 0-7H7M17 7h1.5a3.5 3.5 0 0 1 0 7H17"/>
   </svg>
-  {t('添加设备 · 配对码')}
+  {t('配对设备')}
 </button>
 <!-- 新建会话入口：选几台设备、选模式（一对一 / 单向群发 / 共享群聊）、起名字。 -->
-<button class="btn btn-secondary btn-block" onclick={openNewConvo}>
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1"/><circle cx="9" cy="7" r="3"/>
-    <path d="M22 19v-1a4 4 0 0 0-3-3.87"/><path d="M16 4.13a4 4 0 0 1 0 7.75"/>
+<button class="btn btn-secondary btn-block" onclick={openNewConvo} title={t('新建会话 · 选择多台设备')}>
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 5v14M5 12h14"/>
   </svg>
-  {t('新建会话 · 选择多台设备')}
+  {t('新建会话')}
 </button>
 </div>
 
@@ -255,21 +241,36 @@
       {t('右键设备行可以「修改备注」：备注只存在本机（对端看不到），设好之后这一行显示成「备注(设备名)」—— 其余地方（会话、标签栏、收件人选择框…）只写备注本身；名字太长时悬停能看到完整的。')}
     </p>
   </Hint></span>
+  <span class="ua-dev-right">
   {#if devices.length > 0}
-    <!-- 纯前端筛选：只改列表显示，不发请求、不碰设备状态。type=search 自带一键清空（✕）。 -->
-    <input
-      class="dev-search"
-      type="search"
-      bind:value={query}
-      placeholder={t('搜索名称 / IP')}
+    <button
+      class="icon-btn ua-dev-search-toggle"
+      class:active={searchOpen}
+      type="button"
       aria-label={t('搜索局域网设备（设备名或 IP）')}
-      autocomplete="off"
-      autocapitalize="off"
-      spellcheck="false"
-    />
+      aria-expanded={searchOpen}
+      title={t('搜索名称 / IP')}
+      onclick={() => { searchOpen = !searchOpen; if (!searchOpen) query = ''; }}
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    </button>
   {/if}
   <span class="num" id="devCount">{devCountStr}</span>
+  </span>
 </div>
+
+{#if devices.length > 0 && searchOpen}
+  <input
+    class="dev-search ua-dev-search"
+    type="search"
+    bind:value={query}
+    placeholder={t('搜索名称 / IP')}
+    aria-label={t('搜索局域网设备（设备名或 IP）')}
+    autocomplete="off"
+    autocapitalize="off"
+    spellcheck="false"
+  />
+{/if}
 
 {#if devices.length === 0}
   <div class="empty">
@@ -277,7 +278,7 @@
       <rect x="4" y="3" width="16" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>
     </svg>
     <p>{t('还没有已配对设备')}</p>
-    <p class="e-sub">{t('点上方「添加设备 · 配对码」开始配对。')}</p>
+    <p class="e-sub">{t('点上方「配对设备」开始配对。')}</p>
   </div>
 {:else if filtered.length === 0}
   <!-- 设备在、只是没匹配上：别摆"还没有已配对设备"那张空态（会像是设备丢了）。 -->
@@ -336,22 +337,18 @@
         </div>
         <div class="d-acts">
           {#if ls}
-            <!-- LocalSend 设备：不配对、没有长连接 —— 唯一动作就是打开 direct 会话发消息
-                 （文字在会话输入框，图片/文件走会话里的「＋」）。按钮与其它行的「发消息」
-                 同一颗（次要样式，不带边框）：一行里主按钮只该有一颗，这里没有别的动作。
-                 备注 / 从列表移除走右键菜单（`od:ctx`，带 `transport`）。 -->
-            {@render messageBtn()}
+            <!-- LocalSend 设备：不配对、没有长连接 —— 整行点击打开 direct 会话；
+                 备注 / 从列表移除走行尾「⋯」菜单（`od:ctx`，带 `transport`）。 -->
           {:else if !d.online && d.paired}
             <!-- 已配对但离线：行内唯一能做的本机动作是「解除配对」（后端不依赖长连接，见 unpair_peer）。
                  「连接」在这里不提供：对端不在网上，只会开一个空转的拨号循环；
-                 「发消息」按钮也不给（同 F-14 的离线行规则），但**整行点击照样打开它的会话** ——
-                 与其它行一致，会话里的输入框能用，消息会排队等它上线。
+                 行内也不挂「发消息」：**整行点击照样打开它的会话** —— 与其它行一致，
+                 会话里的输入框能用，消息会排队等它上线。
                  **注意这里是"且已配对"**：未绑定的那一档（含"看得见却直连不通"的，F-106）
-                 走下面的未绑定那一档 —— 它保留「配对」与「发消息」，但同样不给依赖链路的动作。 -->
+                 走下面的未绑定那一档 —— 它保留「配对」，同样不给依赖链路的动作。 -->
             <button class="btn btn-ghost btn-sm" data-unpair>{t('解除配对')}</button>
           {:else if d.connected}
             <button class="btn btn-ghost btn-sm" data-disconnect>{t('断开')}</button>
-            {@render messageBtn()}
           {:else if d.paired}
             {#if needsRepair(d)}
               <!-- token 已失效：再点「连接」只会 401，得重新配对换一枚新 token -->
@@ -360,11 +357,22 @@
               <!-- 已配对：配对只确立关系，长连接要用户自己点「连接」建立 -->
               <button class="btn btn-primary btn-sm" data-connect>{t('长连接')}</button>
             {/if}
-            {@render messageBtn()}
           {:else}
             <button class="btn btn-primary btn-sm" data-pair>{t('配对')}</button>
-            {@render messageBtn()}
           {/if}
+          <button
+            class="icon-btn d-more"
+            type="button"
+            data-menu
+            aria-label={t('设备操作')}
+            title={t('设备操作')}
+            onclick={(e) => {
+              e.stopPropagation();
+              openCtx(e, d);
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.2" fill="currentColor" stroke="none"/></svg>
+          </button>
         </div>
       </li>
     {/each}

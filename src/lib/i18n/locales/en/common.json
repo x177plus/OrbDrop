@@ -38,6 +38,7 @@
   "对端": "Peer",
   "配对": "Pair",
   "未配对": "Not paired",
+  "未绑定": "Not bound",
   "已配对": "Paired",
   "连接": "Connect",
   "断开": "Disconnect",
@@ -170,5 +171,6 @@
   "这张图读不出来": "This image could not be loaded.",
   "正在加载…": "Loading…",
   "上一张": "Previous",
-  "下一张": "Next"
+  "下一张": "Next",
+  "{total} 台": "{total} devices"
 }

@@ -134,6 +134,7 @@
   overscroll-behavior: contain;
   padding: 14px 14px 24px;
   background: var(--bg);
+  scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: rgba(16, 23, 34, 0.18) transparent;
 }
@@ -167,6 +168,7 @@
   gap: 3px;
   min-height: 44px;
   padding: 4px 2px;
+  line-height: 1.5;
   border-radius: 11px;
   color: var(--muted);
   font-size: 9.5px;
@@ -206,14 +208,15 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 0 2px 7px;
+  padding: 0 0 7px;
   color: var(--muted);
   font-size: 11.5px;
   line-height: 1.5;
   font-weight: 650;
   letter-spacing: 0.015em;
+  gap: 12px;
 }
-.ua-section-head .num { color: var(--dim); font-size: 10.5px; font-weight: 500; }
+.ua-section-head .num { color: var(--dim); font-size: 11.5px; font-family: var(--font-mono); font-weight: 500; }
 .ua-head-actions { display: inline-flex; align-items: center; gap: 6px; }
 .ua-textbtn { color: var(--accent-deep); font-size: 11px; font-weight: 650; padding: 2px 0; }
 .ua-textbtn:hover { color: var(--accent); }
@@ -270,7 +273,7 @@
 .ua-avatar.group { background: var(--accent-soft); color: var(--accent-deep); }
 .ua-avatar.bc { background: var(--bc-soft); color: var(--bc); }
 .ua-avatar.local { background: var(--accent-soft); color: var(--accent-deep); }
-.ua-avatar.direct { background: var(--fg-soft); color: var(--muted); }
+.ua-avatar.direct { background: var(--surface-3); color: var(--muted); }
 .ua-avatar.violet { background: var(--violet-soft); color: var(--violet); }
 .ua-avatar.live { background: var(--ok-soft); color: var(--ok-deep); }
 
@@ -286,7 +289,7 @@
 .ua-convo:hover { background: var(--fg-soft); }
 .ua-convo-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ua-convo-top .ua-rowtitle { flex: 0 1 auto; }
-.ua-convo-top .ua-time { margin-left: auto; }
+.ua-convo-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .ua-convo .ua-rowsub { color: var(--muted); }
 .ua-unread {
   flex: none;
@@ -320,6 +323,10 @@
 }
 .ua-chip.group { background: var(--accent-soft); color: var(--accent-deep); }
 .ua-chip.bc { background: var(--bc-soft); color: var(--bc); }
+.ua-chip.live { background: var(--ok-soft); color: var(--ok-deep); }
+.ua-chip.warn { background: var(--warn-soft); color: var(--warn); }
+.ua-chip.danger { background: var(--danger-soft); color: var(--danger-deep); }
+.ua-chip.plain { background: transparent; color: var(--muted); }
 .ua-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; border: 2px solid transparent; background: transparent; }
 .ua-dot.live, .ua-dot.solid.live { background: var(--ok); border-color: var(--ok); }
 .ua-dot.online { border-color: var(--accent); }
@@ -486,16 +493,17 @@
   line-height: 1.5;
 }
 .ua-local .ua-drop-hint .ic { width: 16px; height: 16px; color: var(--accent); }
-.ua-local .ua-share-list { padding: 0; list-style: none; }
+.ua-local .ua-share-list { margin: 0; padding: 0; list-style: none; }
 .ua-local .ua-share-item { border: 0; border-radius: 0; }
 .ua-local .ua-share-row {
   display: flex;
   align-items: center;
   gap: 11px;
-  min-height: 58px;
+  min-height: 56px;
   padding: 9px 14px;
   width: 100%;
 }
+.ua-local .ua-rowmain { gap: 1px; }
 .ua-local .ua-rowchev {
   width: 24px;
   height: 24px;
@@ -701,3 +709,124 @@
 
 /* tabbar is measured by App; keep the notification/toast stack just above it. */
 .panel > .ua-tabbar { box-sizing: border-box; }
+/* ── devices: lift the legacy DeviceTab rows onto the V2 row metrics ── */
+.ua-device-list .device-row {
+  min-height: 58.25px;
+  border: 0;
+  gap: 11px;
+  padding: 9px 14px;
+}
+.ua-device-list .d-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+.ua-device-list .device-row[data-state="connected"] .d-avatar { background: var(--violet-soft); color: var(--violet); }
+.ua-device-list .device-row[data-state="paired"] .d-avatar { background: var(--accent-soft); color: var(--accent-deep); }
+.ua-device-list .device-row[data-state="unbound"] .d-avatar { background: var(--bc-soft); color: var(--bc); }
+.ua-device-list .d-main { display: grid; gap: 2px; }
+.ua-device-list .d-name {
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 650;
+  gap: 6px;
+}
+.ua-device-list .d-ip {
+  margin-top: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.ua-device-list .state-chip {
+  height: 19px;
+  padding: 0 6px;
+  border: 0;
+  gap: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1;
+}
+.ua-device-list .state-chip .dot { display: none; }
+.ua-device-list .state-chip.live { background: var(--ok-soft); color: var(--ok-deep); }
+.ua-device-list .state-chip.live .dot { display: inline-block; width: 5px; height: 5px; margin-right: 4px; }
+.ua-device-list .state-chip.online { background: var(--accent-soft); color: var(--accent-deep); }
+.ua-device-list .state-chip.unbound { background: var(--warn-soft); color: var(--warn); }
+.ua-device-list .state-chip.retrying { background: var(--warn-soft); color: var(--warn); }
+.ua-device-list .state-chip.repair { background: var(--danger-soft); color: var(--danger-deep); }
+.ua-device-list .state-chip.offline,
+.ua-device-list .state-chip.localsend { background: transparent; color: var(--muted); }
+.ua-device-list .dacts,
+.ua-device-list .d-acts { gap: 4px; }
+.ua-device-list .d-acts .btn-sm {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  min-width: 0;
+}
+.ua-device-list .d-acts .btn-primary,
+.ua-device-list .d-acts .btn-ghost.btn-sm { min-width: 0; }
+.ua-device-list .d-acts > .btn-ghost { display: none; }
+.ua-device-list .d-acts .d-more { width: 32px; height: 32px; }
+
+.ua-device-list .ua-dev-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ua-device-list .ua-dev-search-toggle {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+.ua-device-list .ua-dev-search-toggle .ic,
+.ua-device-list .ua-dev-search-toggle svg { width: 15px; height: 15px; }
+.ua-device-list .ua-dev-search-toggle.active { background: var(--accent-soft); color: var(--accent-deep); }
+.ua-device-list .ua-dev-search {
+  width: 100%;
+  height: 32px;
+  margin: 0 0 8px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: 11.5px;
+}
+
+/* Settings is the one embedded sheet with its own scroller: keep a single 10px
+   gutter so the 408px card width matches every other page. */
+.ua-main.is-settings { scrollbar-gutter: auto; }
+.sheet.embedded .sheet-body {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(16, 23, 34, 0.18) transparent;
+}
+.sheet.embedded .sheet-body::-webkit-scrollbar { width: 10px; }
+.sheet.embedded .sheet-body::-webkit-scrollbar-thumb {
+  background: rgba(16, 23, 34, 0.18);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.ua-field-desc {
+  grid-column: 1;
+  grid-row: 2;
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.sheet.embedded .field:has(> .ua-field-desc) { padding: 9px 14px; row-gap: 1px; }
+.sheet.embedded .field:has(> .ua-field-desc) > label { grid-column: 1; grid-row: 1; }
+.sheet.embedded .field:has(> .ua-field-desc) > .input { height: 33px; }
+.sheet.embedded .field:has(> .ua-field-desc) > :not(label):not(.ua-field-desc) {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+}

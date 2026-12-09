@@ -64,7 +64,7 @@
     "one": "{n} pending push",
     "other": "{n} pending pushes"
   },
-  "配对设备": "Pair a device",
+  "配对设备": "Pair device",
   "等待「{name}」同意": "Waiting for “{name}” to accept",
   "连接请求已发出，等它在自己的通知里点「接受」。": "The connection request was sent; it needs to tap “Accept” in its notification.",
   "取消请求": "Cancel request",

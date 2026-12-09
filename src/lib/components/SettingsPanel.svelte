@@ -549,13 +549,15 @@
       <label for="language">{t('界面语言')}<Hint>
         {t('界面正文、托盘菜单与通知栏会立刻切换。首次启动使用系统语言，系统语言不在支持列表里时使用英语。')}
       </Hint></label>
+      <span class="ua-field-desc">{t('切换后立即生效，托盘菜单与通知栏同步')}</span>
       <LanguageSelect id="language" value={languagePref} ariaLabel={t('界面语言')} onChange={changeLanguage} />
     </div>
     </div>
     <div class="ua-set-head">{t('本机')}</div>
     <div class="ua-set-card">
     <div class="field">
-      <label for="deviceName">{t('设备名称')}</label>
+      <label for="deviceName">{t('本机名称')}</label>
+      <span class="ua-field-desc">{t('局域网设备列表里显示的名字')}</span>
       <input
         class="input"
         id="deviceName"
@@ -568,7 +570,8 @@
       />
     </div>
     <div class="field">
-      <label for="port">{t('服务端口')}<Hint>{t('被占用时自动 +1 探测，实际端口显示在设备页。')}</Hint></label>
+      <label for="port">{t('监听端口')}<Hint>{t('被占用时自动 +1 探测，实际端口显示在设备页。')}</Hint></label>
+      <span class="ua-field-desc">{t('默认 3890；被占用时自动探测 3891–3899')}</span>
       <input
         class="input num"
         id="port"

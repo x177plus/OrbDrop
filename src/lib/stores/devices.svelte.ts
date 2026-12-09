@@ -377,7 +377,7 @@ export function deviceState(d: PeerDevice | undefined): DeviceState {
   }
   if (!d || !d.paired) {
     // 关系还没建立：点照旧按链路画（蓝环/灰环），但永远是空心。
-    return { dot, chip: 'unbound', label: t('未配对'), trusted: false };
+    return { dot, chip: 'unbound', label: t('未绑定'), trusted: false };
   }
   // 长连接本身已经证明过指纹，是最强的一档。
   if (d.connected) return { dot: 'live', chip: 'live', label: t('长连接'), trusted: true };

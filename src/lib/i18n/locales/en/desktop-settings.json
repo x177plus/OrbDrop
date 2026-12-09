@@ -141,5 +141,8 @@
   "外观与交互": "Appearance & interaction",
   "危险操作": "Danger zone",
   "被占用时自动 +1 探测，实际端口显示在设备页。": "Probes +1 when the port is taken; the actual port shows on the Devices page.",
-  "外观与交互 · 桌面": "Appearance & interaction · Desktop"
+  "外观与交互 · 桌面": "Appearance & interaction · Desktop",
+  "切换后立即生效，托盘菜单与通知栏同步": "Takes effect immediately; tray menu and notifications follow.",
+  "局域网设备列表里显示的名字": "The name shown in the LAN device list.",
+  "默认 3890；被占用时自动探测 3891–3899": "3890 by default; automatically tries 3891–3899 when taken."
 }
