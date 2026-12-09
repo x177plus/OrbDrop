@@ -1,6 +1,6 @@
 # OrbDrop 文档
 
-这个目录是**改代码的人**的地图：10 份文档 + 1 份定点审计 + 本索引，全部为简体中文。
+这个目录是**改代码的人**的地图：11 份文档 + 1 份定点审计 + 本索引，全部为简体中文。
 面向使用者/下载者的入口在根目录：[README.zh-CN.md](../README.zh-CN.md)（中文）、[README.md](../README.md)（英文）。
 
 ## 一、文档清单
@@ -8,6 +8,7 @@
 | 文档 | 内容 | 状态 | 配套代码 |
 |---|---|---|---|
 | [requirements.md](requirements.md) | 需求文档 v0.5：功能需求 F-01…F-110、开关与策略 S-01…S-12、非功能需求 N-01…，附风险与取舍表；§5 技术方案 | **现行**（活文档，需求条目是引用单位；§5 仍是草案） | 需求编号（F-xx / S-xx / N-xx）是整个仓库的引用单位 |
+| [design-system.md](design-system.md) | UI 设计标准：颜色/字体/间距/圆角、顶层列表行、行内左右对齐、按钮与开关、动效、无障碍、外部设计系统评估 | **现行**；新 UI 必须遵守，旧 UI 按 §13 收敛 | `designV2/`、`src/styles/main.css`、`src/styles/unified.css`、`src/mobile/mobile.css` |
 | [orb-functional-design.md](orb-functional-design.md) | 悬浮球形态提案：形态与状态机、条目盘布局、手势消歧、贴边/角标/多显示器 | **提案** —— 方向已定、细节待评审；§9 的需求增量**未并入** `requirements.md` | `src/lib/components/Orb.svelte`、`RectOrb.svelte`、`src/lib/orbShape.ts` |
 | [p0-implementation.md](p0-implementation.md) | P0（单机 MVP）实现起点：脚手架、Rust 依赖与模块布局、Tauri 配置要点、构建顺序、校验清单 | **历史阶段记录**（P0 已完成；现行实现见 `p1-implementation.md`） | — |
 | [p1-implementation.md](p1-implementation.md) | 实现主记录（38 节 / 313 KB）：发现、配对、推送与续传、变更通知、长连接、群聊与图片消息、桌面 UI…… | **现行**；文首有「后续改动」更正块，逐条标出已失效的旧结论 | 全仓 —— 代码注释按 `§节号` 引用本文，**节序是接口** |
@@ -23,12 +24,13 @@
 
 1. [requirements.md](requirements.md) §1–3 —— 这个产品要做什么，两条文件通路（引用模式 / 推送）分别是什么语义。
 2. [stickers.md](stickers.md) —— 表情包功能的实现与设计约束；C 方案（ChineseBQB + 斗图啦）已落地。
-3. [orb-functional-design.md](orb-functional-design.md) —— 悬浮球的形态与手势为什么是现在这样。
-4. [p1-implementation.md](p1-implementation.md) —— 实现怎么长起来的；最大的一份，按需要挑节读，别通读。
-5. 三个专题：[cfapi-mirror.md](cfapi-mirror.md)（拖出）、[p2-beyondcompare.md](p2-beyondcompare.md)（BC）、[relay.md](relay.md)（中转）。
-6. [update.md](update.md) —— 发一版要动什么（发布链路与信任链）。
-7. [macos.md](macos.md) —— 动 macOS 的窗口/拖出/BC/自更新之前先看这里的平台映射与真机验证清单。
-8. [audit-2026-09-26.md](audit-2026-09-26.md) —— 体检结论、安全面的取舍与已知缝。
+3. [design-system.md](design-system.md) —— 动 UI 之前先看：行高、间距、圆角、行内对齐、动效与无障碍只有一个标准。
+4. [orb-functional-design.md](orb-functional-design.md) —— 悬浮球的形态与手势为什么是现在这样。
+5. [p1-implementation.md](p1-implementation.md) —— 实现怎么长起来的；最大的一份，按需要挑节读，别通读。
+6. 三个专题：[cfapi-mirror.md](cfapi-mirror.md)（拖出）、[p2-beyondcompare.md](p2-beyondcompare.md)（BC）、[relay.md](relay.md)（中转）。
+7. [update.md](update.md) —— 发一版要动什么（发布链路与信任链）。
+8. [macos.md](macos.md) —— 动 macOS 的窗口/拖出/BC/自更新之前先看这里的平台映射与真机验证清单。
+9. [audit-2026-09-26.md](audit-2026-09-26.md) —— 体检结论、安全面的取舍与已知缝。
 
 ## 三、引用约定（改文档之前先读这节）
 
