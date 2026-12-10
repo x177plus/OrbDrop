@@ -190,8 +190,6 @@
                 <button class="ua-rowchev" class:open={ts.expanded} type="button" onclick={() => toggleTree(share.id)} aria-label={t('展开')}>
                   <Icon name="chev" />
                 </button>
-              {:else}
-                <span class="ua-rowchev" aria-hidden="true"></span>
               {/if}
               <span class="ua-filetile" class:folder={dir}>
                 <Icon name={dir ? 'folder' : 'file'} />
