@@ -479,7 +479,8 @@
 .ua-browse .share-item.folder .share-row .f-icon { background: var(--warn-soft); color: var(--warn); }
 .ua-browse .share-row .f-icon svg { width: 20px; height: 20px; }
 .ua-browse .share-row .ua-file-more { width: 28px; height: 28px; flex: none; margin-left: 2px; }
-.ua-browse .tree-inner { padding: 0 0 6px; }
+.ua-browse .tree-inner { padding: 0; }
+.ua-browse .share-item.open > .tree .tree-inner { padding: 0 0 6px; }
 /* Nested tree rows are hierarchy levels, not peer list rows: keep them compact. */
 
 
@@ -513,6 +514,7 @@
 .ua-local .ua-share-list { margin: 0; padding: 0; list-style: none; }
 .ua-local .ua-share-item { border: 0; border-radius: 0; }
 .ua-local .ua-share-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--list-row-gap);
@@ -524,15 +526,24 @@
 .ua-local .ua-share-row:hover { background: var(--fg-soft); }
 .ua-local .ua-rowmain { gap: 2px; }
 .ua-local .ua-rowchev {
-  width: 24px;
-  height: 24px;
-  flex: none;
+  position: absolute;
+  left: 0;
+  top: 50%;
+  z-index: 1;
+  width: 12px;
+  height: 20px;
   display: grid;
   place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
   color: var(--dim);
-  border-radius: 7px;
+  transform: translateY(-50%);
 }
-.ua-local .ua-rowchev .ic { width: 15px; height: 15px; transition: transform .18s ease; }
+.ua-local .ua-rowchev::after { content: ""; position: absolute; inset: -4px; }
+.ua-local .ua-rowchev:hover { color: var(--muted); background: var(--fg-soft); }
+.ua-local .ua-rowchev .ic { width: 11px; height: 11px; transition: transform .18s ease; }
 .ua-local .ua-rowchev.open .ic { transform: rotate(90deg); }
 .ua-local .ua-filetile { width: 38px; height: 38px; border-radius: 11px; }
 .ua-local .ua-filetile .ic { width: 20px; height: 20px; }
@@ -540,9 +551,10 @@
 .ua-local .ua-rowsub { font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5; }
 .ua-local .ua-share-actions { flex: none; display: flex; align-items: center; gap: 8px; }
 .ua-local .ua-share-actions .ua-iconbtn { width: 28px; height: 28px; }
-.ua-local .ua-share-item.open > .tree { grid-template-rows: 1fr; }
-.ua-local .tree { border-top: 1px solid var(--line-soft); background: #fcfdff; }
-.ua-local .tree-inner { padding: 3px 0 4px; }
+.ua-local .tree { border-top: 0; background: #fcfdff; }
+.ua-local .tree-inner { padding: 0; }
+.ua-local .ua-share-item.open > .tree { grid-template-rows: 1fr; border-top: 1px solid var(--line-soft); }
+.ua-local .ua-share-item.open > .tree .tree-inner { padding: 3px 0 4px; }
 
 /* ── devices ── */
 .ua-devices { gap: 12px; }
