@@ -529,7 +529,7 @@
 .ua-local .ua-rowchev,
 .ua-browse .ua-rowchev {
   position: absolute;
-  left: 4px;
+  left: 6px;
   top: 50%;
   z-index: 1;
   width: 16px;
