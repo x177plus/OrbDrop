@@ -497,21 +497,6 @@
   text-transform: none;
 }
 .ua-main .list-label .num { color: var(--dim); font-size: 10.5px; font-weight: 500; }
-.ua-local .ua-add-share { margin-top: 10px; }
-.ua-local .ua-drop-hint {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 0;
-  padding: 10px 12px;
-  border: 1px dashed #c8d6e7;
-  border-radius: 12px;
-  background: rgba(255,255,255,.55);
-  color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-.ua-local .ua-drop-hint .ic { width: 16px; height: 16px; color: var(--accent); }
 .ua-local .ua-share-list { margin: 0; padding: 0; list-style: none; }
 .ua-local .ua-share-item { border: 0; border-radius: 0; }
 .ua-local .ua-share-row {

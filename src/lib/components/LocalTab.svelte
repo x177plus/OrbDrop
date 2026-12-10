@@ -140,13 +140,6 @@
 
 <div class="ua-page ua-local">
   <section class="ua-section">
-    <div class="ua-drop-hint">
-      <Icon name="download" />
-      {t('拖入文件或文件夹到悬浮球，也可在这里添加共享项')}
-    </div>
-  </section>
-
-  <section class="ua-section">
     <button class="ua-btn ua-btn-primary ua-btn-block ua-add-share" type="button" onclick={onAddShare}>
       <Icon name="plus" />
       {t('添加共享项')}
