@@ -519,7 +519,7 @@
   align-items: center;
   gap: var(--list-row-gap);
   min-height: var(--list-row-min-h);
-  padding: var(--list-row-pad-y) var(--list-row-pad-x);
+  padding: var(--list-row-pad-y) var(--list-row-pad-x) var(--list-row-pad-y) 28px;
   width: 100%;
   transition: background var(--motion-fast) ease;
 }
@@ -527,10 +527,10 @@
 .ua-local .ua-rowmain { gap: 2px; }
 .ua-local .ua-rowchev {
   position: absolute;
-  left: 0;
+  left: 4px;
   top: 50%;
   z-index: 1;
-  width: 12px;
+  width: 16px;
   height: 20px;
   display: grid;
   place-items: center;
@@ -543,7 +543,7 @@
 }
 .ua-local .ua-rowchev::after { content: ""; position: absolute; inset: -4px; }
 .ua-local .ua-rowchev:hover { color: var(--muted); background: var(--fg-soft); }
-.ua-local .ua-rowchev .ic { width: 11px; height: 11px; transition: transform .18s ease; }
+.ua-local .ua-rowchev .ic { width: 16px; height: 16px; transition: transform .18s ease; }
 .ua-local .ua-rowchev.open .ic { transform: rotate(90deg); }
 .ua-local .ua-filetile { width: 38px; height: 38px; border-radius: 11px; }
 .ua-local .ua-filetile .ic { width: 20px; height: 20px; }
