@@ -5,6 +5,8 @@
   import Logo from '$lib/components/Logo.svelte';
   import type { OrbDragInfo, RectPage } from '$lib/types';
   import { t } from '$lib/i18n.svelte';
+  import FileIcon from '$lib/components/FileIcon.svelte';
+  import Icon from '$lib/components/Icon.svelte';
 
   /**
    * 圆角矩形悬浮框（`design/orbdrop-rect-orb.html`）：收起态的另一种形态。
@@ -72,8 +74,6 @@
     onToast: (msg: string) => void;
   } = $props();
 
-  const ICON_FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
-  const ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h8l5 5v13H6V3Z"/></svg>';
   const ICON_EMPTY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>';
   /** 「↰ 上一级」那格的图标：朝上的箭头 —— 与文件夹/文件靠**形状**分开（卡上的彩色只有
    *  黄/橙/绿三支，都各有含义，不为此再加一支）。 */
@@ -128,6 +128,8 @@
   let lockTimer: ReturnType<typeof setTimeout> | null = null;
   let acc = 0;
   let lastDir = 0;
+  /** 最近一次滚轮方向：反向时把缓动目标重新锚到真实 scrollTop，避免旧目标压住手指。 */
+  let lastWheelDir = 0;
   let locking = false;
   let rafId: number | null = null;
   /** 每一页列表的滚动目标（缓动滚动的落点）；`scrollers` 与它同下标。 */
@@ -206,6 +208,21 @@
     return Math.max(0, el.scrollHeight - el.clientHeight);
   }
 
+  function cancelScrollAnimation() {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function startScrollAnimation() {
+    // 不复用可能已经失联的 rafId：旧动画若因窗口不可见、页面重渲染等原因停在
+    // 半路，回调就再也不会回来，而 rafId 仍非 null —— 后来的滚轮只会改 target，
+    // 永远不再启动动画（表现就是向下滚过后再也滚不动）。每次输入都取消并重排一帧。
+    if (rafId !== null) window.cancelAnimationFrame(rafId);
+    rafId = window.requestAnimationFrame(animateScroll);
+  }
+
   function animateScroll() {
     const el = scrollers[idx];
     if (!el) { rafId = null; return; }
@@ -215,16 +232,29 @@
       rafId = null;
       return;
     }
-    el.scrollTop += diff * 0.24;
+    // scrollTop 在 Chromium 里可能按整数落位：0.48px 的缓动步长会让 scrollTop
+    // 永远停在离终点 2px 的地方，rafId 一直非 null，动画和后续滚轮一起卡死。
+    // 每帧至少走 1px，并且不让它越过 target。
+    const step = diff * 0.24;
+    const next = diff > 0
+      ? Math.min(targets[idx] ?? 0, el.scrollTop + Math.max(1, step))
+      : Math.max(targets[idx] ?? 0, el.scrollTop - Math.max(1, -step));
+    el.scrollTop = next;
     rafId = window.requestAnimationFrame(animateScroll);
   }
 
   function scrollPageBy(d: number) {
     const el = scrollers[idx];
     if (!el) return;
-    targets[idx] = Math.min(maxScroll(el), Math.max(0, (targets[idx] ?? el.scrollTop) + d));
-    if (REDUCED) { el.scrollTop = targets[idx]; return; }
-    if (rafId === null) rafId = window.requestAnimationFrame(animateScroll);
+    // 没有动画时以当前视口为锚点；原生滚动/上一次动画残留的 target 不参与。
+    if (rafId === null) targets[idx] = el.scrollTop;
+    targets[idx] = Math.min(maxScroll(el), Math.max(0, targets[idx] + d));
+    if (REDUCED) {
+      cancelScrollAnimation();
+      el.scrollTop = targets[idx];
+      return;
+    }
+    startScrollAnimation();
   }
 
   /** 列表是不是已经滚到头 / 到顶了：到了才把这一下滚轮让给翻页。 */
@@ -261,14 +291,39 @@
   function onWheel(e: WheelEvent) {
     if (e.deltaY === 0) return;
     e.preventDefault();
+    const el = scrollers[idx];
+    if (!el) return;
     const d = normDelta(e);
     const dir = d > 0 ? 1 : -1;
-    if (!pageAtEdge(dir)) {
-      scrollPageBy(d);
+    const max = maxScroll(el);
+    // 缓动滚动仍在跑时，target 是“这次要滚到哪”，不是当前视口。没有动画时
+    // 以真实 scrollTop 为锚点；反向时取消旧动画并重锚，避免上一次向下的
+    // target 压住这一次向上的滚轮（表现就是有内容却滚不上去）。
+    if (rafId === null) {
+      targets[idx] = el.scrollTop;
+    } else if (lastWheelDir !== 0 && dir !== lastWheelDir) {
+      cancelScrollAnimation();
+      targets[idx] = el.scrollTop;
+    }
+    const target = targets[idx];
+    // 翻页必须等真实视口也到头：target 先到只是缓动途中，不能提前翻。
+    const atTop = target <= 1.5 && el.scrollTop <= 1.5;
+    const atBottom = target >= max - FLIP_EDGE_PX && el.scrollTop >= max - FLIP_EDGE_PX;
+    if ((dir < 0 && !atTop) || (dir > 0 && !atBottom)) {
+      const next = Math.min(max, Math.max(0, target + d));
+      targets[idx] = next;
+      lastWheelDir = dir;
       acc = 0;
       lastDir = 0;
+      if (REDUCED) {
+        cancelScrollAnimation();
+        el.scrollTop = next;
+      } else {
+        startScrollAnimation();
+      }
       return;
     }
+    lastWheelDir = 0;
     queueFlip(dir, d);
   }
 
@@ -279,6 +334,7 @@
    */
   async function goto(next: number, dir: number) {
     if (next < 0 || next >= pages.length || next === idx) return;
+    cancelScrollAnimation();
     const prev = idx;
     if (flipTimer !== null) { clearTimeout(flipTimer); flipTimer = null; }
     const target = pages[next];
@@ -503,7 +559,7 @@ bind:this={cardEls[i]}
             {:else}
               <span class="rq-ip num" title={page.ip}>{page.ip}</span>
             {/if}
-            <span class="rq-count num">
+            <span class="rq-count">
               {page.loading ? '…' : page.error ? '—' : t('{n} 项', { n: page.items.length })}
             </span>
           </div>
@@ -576,7 +632,8 @@ bind:this={cardEls[i]}
                   <li
                     class="rq-item"
                     class:is-folder={it.isDir}
-                    title="{it.name} · {it.meta}"
+                    class:is-unavailable={it.available === false}
+                    title={it.available === false ? t('路径不可用，已暂停对外共享') : `${it.name} · ${it.meta}`}
                     use:dragOut={{
                       source: {
                         peerId: page.kind === 'peer' ? page.id : undefined,
@@ -591,7 +648,9 @@ bind:this={cardEls[i]}
                     ondblclick={() => onActivate(i, j)}
                     oncontextmenu={(e) => onContextMenu(e, i, j)}
                   >
-                    <span class="rq-ic" aria-hidden="true">{@html it.isDir ? ICON_FOLDER : ICON_FILE}</span>
+                    <span class="rq-ic" aria-hidden="true">
+                      {#if it.available === false}<Icon name="warning" />{:else}<FileIcon name={it.name} isDir={it.isDir} size={12} />{/if}
+                    </span>
                     <span class="rq-itxt">
                       <span class="rq-iname">{it.name}</span>
                       <span class="rq-imeta">{it.meta}</span>
@@ -611,7 +670,7 @@ bind:this={cardEls[i]}
 
         <!-- 贴边收起时这一张卡的内容：卡片整张滑出屏幕、只留靠边那一条时，露在屏内的就是它。
              两列：**图标 + 设备名同一列**（图标在这一列顶端）／ `ip:port` 一列。
-             列宽固定（竖排一列只占一个行高），所以露出宽度是定数（`orbShape.RECT_DOCK_W` = 53）。
+             列宽固定（竖排一列只占一个行高），所以露出宽度是定数（`orbShape.RECT_DOCK_W` = 47）。
              横向锚在卡片贴边的那一端：贴右从左边排起，贴左整块镜像（图标落到右上角）；
              两列文字跟着左右换转向（右侧顺时针、左侧逆时针，见 main.css）。
              高度：设备名那一列**封顶 84**（图标压在角标带里，名落在上下两条角标带之间），

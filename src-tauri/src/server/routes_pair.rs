@@ -128,6 +128,10 @@ pub async fn pair_hello(
         return Err((StatusCode::BAD_REQUEST, "缺少 peerId".into()));
     }
     ensure_peer_id(&peer_id)?;
+    if state.is_blocked(&peer_id) {
+        info!(%peer_id, "手动添加的自报被拒：设备已被拉黑");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
     // 自称是本机自己：id 是每份数据目录一份的随机值，"另一台设备拿着本机的 id"只可能是
     // 抄了配置/伪造。收下它就等于给本机列表里插一行"自己"（地址还是别人的），后面所有关系
     // 判定都跟着乱 —— 与手动添加那一侧的"填的是本机自己的地址"同一个口径，直接拒。
@@ -178,7 +182,16 @@ pub async fn pair_hello(
         paused: false,
         relay: None,
     };
-    state.upsert_peer(&row);
+    // 已有记录但证书连续性不匹配：不覆盖设备行（地址/名字保持不动），避免冒充者改名。
+    if existing.is_some() && !addr_trusted {
+        info!(
+            %peer_id,
+            from = %addr.ip(),
+            "手动添加的自报身份不连续：不改写设备行"
+        );
+    } else {
+        state.upsert_peer(&row);
+    }
     if !paired && existing.is_none() {
         if let Some(fp) = cert_fp {
             state.note_observed_fingerprint(&peer_id, fp);
@@ -377,6 +390,10 @@ pub async fn pair_handshake(
         return Err((StatusCode::BAD_REQUEST, "缺少 peerId".into()));
     }
     ensure_peer_id(&peer_id)?;
+    if state.is_blocked(&peer_id) {
+        warn!(%peer_id, "配对请求被拒：设备已被拉黑");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
     // 先核对"自报的指纹"与这条连接出示的证书（先于消耗配对码：对不上不该烧掉一枚好码）。
     let observed = client_cert
         .as_ref()
@@ -499,6 +516,10 @@ pub async fn pair_invite_handler(
         return Err((StatusCode::BAD_REQUEST, "缺少 peerId".into()));
     }
     ensure_peer_id(req.peer_id.trim())?;
+    if state.is_blocked(req.peer_id.trim()) {
+        info!(peer = %req.peer_id, "配对邀请被拒：设备已被拉黑");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
     if req.port == 0 {
         return Err((StatusCode::BAD_REQUEST, "缺少对方服务端口".into()));
     }
@@ -516,6 +537,13 @@ pub async fn pair_invite_handler(
         ));
     }
     let paired = state.is_paired(&req.peer_id);
+    // 未配对来源的配对邀请按来源 IP 限额，挡住脚本刷通知卡片（正常用户远低于 30/分钟）。
+    if !paired && !crate::server::allow_public_invite(addr.ip()) {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "配对邀请过于频繁，请稍后再试".into(),
+        ));
+    }
     let proven = !paired || {
         headers
             .get(axum::http::header::AUTHORIZATION)
@@ -586,6 +614,18 @@ pub async fn pair_invite_handler(
         fingerprint: peer_fingerprint,
     };
     info!(%invite_id, peer = %req.peer_name, paired, "inbound pair invite (http)");
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if !state
+        .pair
+        .insert_invite(pair::PendingInvite::new(invite_id.clone(), peer, tx))
+    {
+        warn!(%invite_id, "配对邀请被拒：待处理邀请已达上限或重复");
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "待处理的配对邀请过多，请稍后重试".to_string(),
+        ));
+    }
+    // 只有真正入表的邀请才弹通知卡：满员/重复被拒时不能先在界面上留一张幽灵卡。
     crate::ws::emit_ui(
         &state,
         ui::PAIR_INVITE,
@@ -600,18 +640,6 @@ pub async fn pair_invite_handler(
             "sas": sas,
         }),
     );
-
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    if !state
-        .pair
-        .insert_invite(pair::PendingInvite::new(invite_id.clone(), peer, tx))
-    {
-        warn!(%invite_id, "配对邀请被拒：待处理邀请已达上限或重复");
-        return Err((
-            StatusCode::TOO_MANY_REQUESTS,
-            "待处理的配对邀请过多，请稍后重试".to_string(),
-        ));
-    }
     pair::schedule_invite_timeout(state.clone(), invite_id.clone());
 
     // 等用户在通知里做决定（到点由超时任务先回一个原因）。

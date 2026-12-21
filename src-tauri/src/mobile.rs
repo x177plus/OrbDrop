@@ -1,23 +1,13 @@
 //! 移动端才有的后端命令。
 //!
-//! 这三条**只在移动端登记**（`lib.rs` 的 handler 列表里带 `#[cfg(mobile)]`）：桌面端的收件
-//! 结果直接交给系统文件管理器看，而手机上没有一个"文件夹"可浏览 —— 收到的东西必须在应用里
-//! 列出来，否则用户没有任何入口能碰到它。
-//!
-//! 落盘布局是共用的事实（`transfer/push_job.rs`）：推送收到的写在
-//! `<下载目录>/<发送方名>/<清单里的相对路径>`，本机手动下载的写在 `<下载目录>/<文件名>`。
-//! 所以"这条是谁给我的"就是**第一层子目录名**，不再另记一份元数据。
+//! 收件索引已经移到两平台共用的 [`crate::inbox`]；这里只剩系统相关的修复与 Android 扩展。
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::path::PathBuf;
 
 #[cfg(mobile)]
 use std::sync::OnceLock;
 #[cfg(mobile)]
 use tauri::plugin::{PluginHandle, TauriPlugin};
-use tauri::State;
-use tracing::info;
 #[cfg(mobile)]
 use tracing::warn;
 
@@ -25,136 +15,6 @@ use crate::state::AppState;
 
 /// 列表最多列这么多条：手机屏幕上滚不完的东西没有价值，"最近 200 个"覆盖了真实用法。
 const INBOX_LIMIT: usize = 200;
-
-/// 收件目录里的一项。
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InboxEntryDto {
-    name: String,
-    path: String,
-    is_dir: bool,
-    size: u64,
-    /// epoch 毫秒（前端按它排序与显示）。
-    modified: u64,
-    /// 发送方设备名（来自第一层子目录名）；本机自己下载下来的为空串。
-    from: String,
-}
-
-fn modified_ms(meta: &std::fs::Metadata) -> u64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn entry_of(path: &Path, from: &str) -> Option<InboxEntryDto> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    let is_dir = meta.is_dir();
-    Some(InboxEntryDto {
-        name: path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default(),
-        path: path.to_string_lossy().to_string(),
-        is_dir,
-        // 目录的大小没有意义（也不该为它递归求和）：置 0，前端按 isDir 显示"文件夹"。
-        size: if is_dir { 0 } else { meta.len() },
-        modified: modified_ms(&meta),
-        from: from.to_string(),
-    })
-}
-
-/// 收件目录的内容：本机下载的直接项 + 每个"发送方目录"里的直接项。
-///
-/// **只列两层**，不递归：推送过来的目录在清单里是一条，它里面的东西属于那一条 ——
-/// 铺开成几百行既看不出层级，也点不动（打开那条目录才是正路）。
-///
-/// **必须 async**（P1-13⑥）：这条命令要读下载目录、每个发送方目录各一次 `read_dir`、每一项
-/// 一次 `symlink_metadata` —— 手机上那是应用私有的外部存储，几百上千项时够卡住主线程好几帧。
-/// 项目自己的规矩写在 `fs_browse.rs:216`：**同步命令跑在主线程上**，阻塞 IO 一律
-/// `spawn_blocking` 挪走。
-#[tauri::command]
-pub async fn list_inbox(state: State<'_, Arc<AppState>>) -> Result<Vec<InboxEntryDto>, String> {
-    let root = state.config.lock().download_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || list_inbox_at(&root))
-        .await
-        .map_err(|e| format!("列收件目录失败：{e}"))
-}
-
-/// 真正的读取逻辑（同步、在阻塞线程池上跑）。
-fn list_inbox_at(root: &Path) -> Vec<InboxEntryDto> {
-    let mut out: Vec<InboxEntryDto> = Vec::new();
-
-    let Ok(dir) = std::fs::read_dir(root) else {
-        return out;
-    };
-    for item in dir.flatten() {
-        let path = item.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.is_dir() {
-            // 一级子目录 = 一台发送方（或用户自己放进去的文件夹）。列它里面的直接项。
-            // S-12 关掉那层时推送直接落在根里 —— 那时顶部这一层就是它们本身（显示上没有
-            // "发送方"，`from` 空），这里的画法一个字都不用改。
-            let sender = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if let Ok(inner) = std::fs::read_dir(&path) {
-                for sub in inner.flatten() {
-                    if let Some(e) = entry_of(&sub.path(), &sender) {
-                        out.push(e);
-                    }
-                }
-            }
-        } else if let Some(e) = entry_of(&path, "") {
-            out.push(e);
-        }
-    }
-
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
-    out.truncate(INBOX_LIMIT);
-    out
-}
-
-/// 删掉收件目录里的一项文件（会话与文件页那条「删除本地副本」）。
-///
-/// 两道闸：路径必须落在下载目录之内（前端传来的字符串是不可信输入，`..` 与绝对路径都要挡住），
-/// 且只删文件 —— 目录是"一台设备给我的一批东西"或用户自己放进来的文件夹，误删整棵树的代价
-/// 远大于收益。
-/// **同样必须 async**（P1-13⑥）：`canonicalize` 与 `remove_file` 都是阻塞系统调用，
-/// 在掉线的外置卡/慢存储上会卡成"点了没反应"。判据与删除动作一起挪到阻塞线程池上跑。
-#[tauri::command]
-pub async fn delete_inbox_file(
-    path: String,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
-    let root = state.config.lock().download_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || delete_inbox_file_at(&root, &path))
-        .await
-        .map_err(|e| format!("删除失败：{e}"))?
-}
-
-fn delete_inbox_file_at(root: &Path, path: &str) -> Result<(), String> {
-    let root = root
-        .canonicalize()
-        .map_err(|e| format!("下载目录不可用: {e}"))?;
-    let target = PathBuf::from(path)
-        .canonicalize()
-        .map_err(|e| format!("文件不存在: {e}"))?;
-    if !target.starts_with(&root) {
-        return Err("只能删除收件目录里的文件".into());
-    }
-    let meta = std::fs::symlink_metadata(&target).map_err(|e| e.to_string())?;
-    if meta.is_dir() {
-        return Err("这是一个文件夹，请逐个删除里面的文件".into());
-    }
-    std::fs::remove_file(&target).map_err(|e| format!("删除失败: {e}"))?;
-    info!(path = %target.display(), "已删除收件目录里的一项");
-    Ok(())
-}
 
 /// 修正一个只可能是"平台兜底"留下的下载目录。
 ///
@@ -465,10 +325,16 @@ pub async fn pick_files(kind: String) -> Result<Vec<PickedFile>, String> {
         .run_mobile_plugin_async::<serde_json::Value>("pick", serde_json::json!({ "kind": kind }))
         .await
         .map_err(|e| e.to_string())?;
+    Ok(picked_files_from(&value))
+}
+
+/// 原生交回来的 `{ "files": [...] }` → `Vec<PickedFile>`（选择器与系统分享共用这一份解析）。
+#[cfg(mobile)]
+fn picked_files_from(value: &serde_json::Value) -> Vec<PickedFile> {
     let Some(items) = value["files"].as_array() else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
-    Ok(items
+    items
         .iter()
         .filter_map(|it| {
             let path = it["path"].as_str()?.to_string();
@@ -481,7 +347,46 @@ pub async fn pick_files(kind: String) -> Result<Vec<PickedFile>, String> {
                 path,
             })
         })
-        .collect())
+        .collect()
+}
+
+// ── 系统分享目标：相册图片 / 文件管理器文件「分享到 OrbDrop」──────────────────
+
+/// 系统分享插件句柄（`ShareTargetPlugin.kt`）。
+#[cfg(mobile)]
+static SHARE_HANDLE: OnceLock<PluginHandle<tauri::Wry>> = OnceLock::new();
+
+/// 系统分享目标插件（只在安卓构建里挂，见 `lib.rs`）。
+#[cfg(mobile)]
+pub fn share_plugin() -> TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("orbdrop-share-target")
+        .setup(|_app, api| {
+            // 类名与 Kotlin 那边的 `@TauriPlugin class ShareTargetPlugin` 对应。
+            let handle = api.register_android_plugin("com.x177plus.orbdrop", "ShareTargetPlugin")?;
+            if SHARE_HANDLE.set(handle).is_err() {
+                warn!("系统分享插件重复注册：沿用第一份句柄");
+            }
+            Ok(())
+        })
+        .build()
+}
+
+/// 安卓：把系统分享（`MainActivity` 收下的 `ACTION_SEND` / `ACTION_SEND_MULTIPLE` URI）从原生
+/// 队列里取出来，原样拷成 `cacheDir/pick/` 下的暂存文件，返回路径 / 名字 / 大小。
+///
+/// 与 `pick_files` 共用 `PickedFile` 形状：字节直拷，不解码、不压缩（相册分享的原图原样保留）。
+/// 队列为空时回空表（界面重复通知/重试时是正常情况）；分享的 URI 读授权只跟那一次 Intent 走，
+/// 所以必须在 `take_shared_files` 里立刻拷走。
+#[cfg(mobile)]
+pub async fn take_shared_files() -> Result<Vec<PickedFile>, String> {
+    let Some(handle) = SHARE_HANDLE.get() else {
+        return Err("系统分享插件没注册上（内部错误）".into());
+    };
+    let value = handle
+        .run_mobile_plugin_async::<serde_json::Value>("takeShared", serde_json::json!({}))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(picked_files_from(&value))
 }
 
 // ── 安卓作为共享方：所有文件访问 + 真实路径选择器 ─────────────────────────────

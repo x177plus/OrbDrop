@@ -53,26 +53,14 @@
   "群发": "Broadcast",
   "群聊": "Group chat",
   "返回会话列表": "Back to conversations",
-  "还有 {n} 条来自其他会话的消息": {
-    "one": "{n} message from another conversation",
-    "other": "{n} messages from other conversations"
-  },
-  "还有 {n} 条来自其他会话的消息，回会话列表": {
-    "one": "{n} message from other conversations. Back to conversations",
-    "other": "{n} messages from other conversations. Back to conversations"
-  },
   "{n} 台": {
     "one": "{n} device",
     "other": "{n} devices"
   },
   "会话操作": "Conversation actions",
-  "群发模式": "Broadcast mode",
-  "群聊模式": "Group mode",
   "编辑群发": "Edit broadcast",
   "编辑群聊": "Edit group chat",
   "关闭提示": "Dismiss notice",
-  "群发至": "Broadcast to",
-  "发送给": "Send to",
   "{label} · {state} · 已拒绝加入这个群，收不到群消息": "{label} · {state} · declined to join this group and won't receive group messages",
   "从收件人里移除": "Remove from recipients",
   "再加几台一起发": "Add more devices",
@@ -159,6 +147,7 @@
   "BC 加到左侧": "Add to BC left",
   "复制所选文字": "Copy selected text",
   "复制整条消息": "Copy whole message",
+  "复制图片": "Copy image",
   "修改备注": "Edit remark",
   "重新配对": "Pair again",
   "查看该设备文件": "Browse this device's files",
@@ -199,11 +188,15 @@
   "已复制下载链接": "Download link copied",
   "已复制下载链接（目录将打包为 ZIP）": "Download link copied (folders are packaged as ZIP)",
   "复制下载链接失败：{error}": "Could not copy the download link: {error}",
+  "包含隐藏文件": "Include hidden files",
+  "已开启": "On",
+  "开启后，隐藏项（.env、.git 等）会出现在远程浏览、下载链接、WebDAV 和上传中；关闭时共享项根不受影响。": "When on, hidden entries (.env, .git, etc.) appear in remote browsing, download links, WebDAV and uploads; when off, an explicitly shared hidden root still works.",
   "移除共享": "Remove share",
   "移除共享项": "Remove shared item",
   "断开长连接": "Disconnect",
   "立即连接": "Connect now",
   "发消息": "Message",
+  "解除": "Unpair",
   "解除配对": "Unpair",
   "只清本机记录：设备行、地址、备注与观察指纹；对端不受影响。它下次广播时还会重新出现。": "Clears local records only: the device row, address, remark and observed fingerprint. The device is unaffected and will reappear on its next broadcast.",
   "忘记设备": "Forget device",
@@ -225,5 +218,7 @@
   "LocalSend 会话可以发文字/图片；普通文件用下方「＋」发送": "LocalSend conversations support text and images; use the “+” below for ordinary files",
   "加入群聊失败：{error}": "Couldn’t join the group: {error}",
   "拒绝群邀请失败：{error}": "Couldn’t decline the group invite: {error}",
-  "最近会话": "Recent conversations"
+  "最近会话": "Recent conversations",
+  "将从本机磁盘上删除文件夹「{name}」及其全部内容。不会进入回收站，且无法恢复。": "The folder “{name}” and everything inside it will be deleted from this device’s disk without going to the Recycle Bin. This can’t be undone.",
+  "将从本机磁盘上删除「{name}」。不会进入回收站，且无法恢复。": "“{name}” will be deleted from this device’s disk without going to the Recycle Bin. This can’t be undone."
 }

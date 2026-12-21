@@ -102,14 +102,11 @@
 {/if}
 
 <style>
-  .confirm-dialog {
-    width: min(380px, calc(100% - 32px));
-  }
   .confirm-message {
     margin: 0;
     font-size: var(--fs-sm);
     color: var(--muted);
-    line-height: 1.6;
+    line-height: var(--lh-body);
     overflow-wrap: anywhere;
   }
 </style>

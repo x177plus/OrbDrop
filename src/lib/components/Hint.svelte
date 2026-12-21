@@ -6,8 +6,9 @@
   /**
    * 说明正文：直接写成子内容，能带 `<strong>` / `<span class="hl">` 这类强调。
    *
-   * 点「?」**不往上传**：它常挨着某个控件（设置里的字段标题、会话创建框里的模式卡片都在
-   * `<label>` 里）—— 不拦一下，点说明会顺带把那个单选/开关给切了。
+   * 点「?」**不往上传也不触发标签默认行为**：它常挨着某个控件（设置里的字段标题、会话创建框
+   * 里的模式卡片都在 `<label>` 里，字段标题还用 `for` 关联控件）—— 不拦一下，点说明会顺带把
+   * 那个单选/开关给切了。
    */
   let { children }: { children: Snippet } = $props();
 
@@ -35,5 +36,8 @@
   onmouseleave={hideHint}
   onfocus={show}
   onblur={hideHint}
-  onclick={(e) => e.stopPropagation()}
+  onclick={(e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  }}
 >?</span>

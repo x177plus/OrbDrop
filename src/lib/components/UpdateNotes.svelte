@@ -61,7 +61,7 @@
     margin: 0;
     font-size: var(--fs-xs);
     color: var(--muted);
-    line-height: 1.55;
+    line-height: var(--lh-body);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }

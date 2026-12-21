@@ -430,6 +430,10 @@ pub fn commit_pairing_with_fingerprint(
         warn!(peer_id = %peer.id, "配对被拒：对方设备标识不合法");
         return Err("对方设备标识不合法（只允许字母、数字与 `-_.`），已拒绝配对".into());
     }
+    if state.is_blocked(&peer.id) {
+        warn!(peer_id = %peer.id, "配对被拒：设备已被拉黑");
+        return Err("设备已被拉黑，无法配对".into());
+    }
     // 所有配对路径的汇合点：空 token / 非 64 位 hex 一律拒绝。空 token 落库后，
     // 任何知道对端 id 的局域网主机都能用空 token 通过 `peer_id_from_token` 冒充它。
     if !is_token_shape(token) {
@@ -510,8 +514,35 @@ pub fn accept_invite(state: &Arc<AppState>, invite_id: &str) -> Result<String, S
     Ok(peer.name)
 }
 
-/// 接收方：点「拒绝」——给发起方一个明确的"不"，本机什么都不写。
-pub fn reject_invite(state: &AppState, invite_id: &str) {
+    /// 拉黑一台设备时，把它挂在本机界面上的配对邀请与 PAKE 会话一起清掉（F-71）。
+    pub fn cancel_peer_invites(state: &AppState, peer_id: &str, reason: &str) {
+        let removed: Vec<PendingInvite> = {
+            let mut invites = state.pair.invites.lock();
+            let (hit, rest): (Vec<_>, Vec<_>) =
+                invites.drain(..).partition(|i| i.peer.id == peer_id);
+            *invites = rest;
+            hit
+        };
+        for mut invite in removed {
+            invite.decide(Err(reason.to_string()));
+            ws::emit_ui(
+                state,
+                ui::PAIR_INVITE_CLOSED,
+                &serde_json::json!({
+                    "inviteId": invite.invite_id,
+                    "reason": reason,
+                }),
+            );
+        }
+        state
+            .pair
+            .pake
+            .lock()
+            .retain(|_, pending| pending.peer.id != peer_id);
+    }
+
+    /// 接收方：点「拒绝」——给发起方一个明确的"不"，本机什么都不写。
+    pub fn reject_invite(state: &AppState, invite_id: &str) {
     if let Some(mut invite) = state.pair.take_invite(invite_id) {
         invite.decide(Err("对方拒绝".to_string()));
     }

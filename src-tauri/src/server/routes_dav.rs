@@ -1,6 +1,7 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Body;
 use axum::extract::{Extension, Path as UrlPath, Request, State};
@@ -14,6 +15,257 @@ use tracing::{debug, error, warn};
 
 use crate::server::auth::Caller;
 use crate::state::AppState;
+
+/// LOCK 请求体很小（一份 `<D:lockinfo>` 几 KB），超过这个尺寸直接 413。
+const LOCK_BODY_LIMIT: usize = 64 * 1024;
+/// 没带 `Timeout` 或 `Timeout: Infinite` 时给的默认锁租期。
+const DEFAULT_LOCK_SECS: u64 = 3600;
+/// 单个锁允许的最长租期（服务端有权把 Infinite 收成有限时间）。
+const MAX_LOCK_SECS: u64 = 7 * 24 * 3600;
+/// 本进程同时存在的 WebDAV 锁上限（正常客户端同时只有个位数）。
+const MAX_LOCKS: usize = 1024;
+
+/// 路径归一：去掉空段与 `.`、统一 `/`（保留原始大小写，用于响应里的 lockroot href）。
+fn normalize_rel(rel: &str) -> String {
+    rel.split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// 比较用的路径键：Windows / macOS 的共享项文件系统不区分大小写。
+fn rel_key(normalized: &str) -> String {
+    if cfg!(any(windows, target_os = "macos")) {
+        normalized.to_lowercase()
+    } else {
+        normalized.to_string()
+    }
+}
+
+/// `lock_key` 是否覆盖 `target_key`：同路径，或无限深度锁的祖先目录。
+fn lock_covers(lock_key: &str, depth_infinity: bool, target_key: &str) -> bool {
+    if lock_key == target_key {
+        return true;
+    }
+    if !depth_infinity {
+        return false;
+    }
+    if lock_key.is_empty() {
+        return true;
+    }
+    target_key.len() > lock_key.len()
+        && target_key.starts_with(lock_key)
+        && target_key.as_bytes().get(lock_key.len()) == Some(&b'/')
+}
+
+/// `path_key` 是否等于或位于 `base_key` 子树内。
+fn path_under(path_key: &str, base_key: &str) -> bool {
+    base_key.is_empty()
+        || path_key == base_key
+        || (path_key.len() > base_key.len()
+            && path_key.starts_with(base_key)
+            && path_key.as_bytes().get(base_key.len()) == Some(&b'/'))
+}
+
+/// 两把独占写锁的作用域是否重叠。
+fn locks_overlap(a_key: &str, a_inf: bool, b_key: &str, b_inf: bool) -> bool {
+    lock_covers(a_key, a_inf, b_key) || lock_covers(b_key, b_inf, a_key)
+}
+
+/// 一把 WebDAV class 2 写锁（RFC 4918 独占写锁）。
+#[derive(Debug, Clone)]
+pub struct DavLock {
+    pub share_id: String,
+    /// 归一后的相对路径（保留原始大小写），用于 lockroot href。
+    pub path: String,
+    /// 比较键（Windows/macOS 上小写化）。
+    key: String,
+    /// `Depth: infinity` 的目录锁覆盖整棵子树；文件锁永远是 `false`。
+    pub depth_infinity: bool,
+    pub is_collection: bool,
+    pub token: String,
+    pub owner: Option<String>,
+    pub expires_at: Instant,
+}
+
+impl DavLock {
+    pub fn remaining_secs(&self) -> u64 {
+        let d = self.expires_at.saturating_duration_since(Instant::now());
+        if d.is_zero() {
+            0
+        } else {
+            // 向上取整：刚授予的 `Second-120` 不能因为过去了几微秒就回显成 119。
+            d.as_secs() + u64::from(d.subsec_nanos() > 0)
+        }
+    }
+}
+
+/// 进程内 WebDAV 锁表。锁不落盘：服务重启后锁自然失效（符合 RFC 4918 的服务器重启语义）。
+#[derive(Default)]
+pub struct DavLockStore {
+    inner: parking_lot::Mutex<Vec<DavLock>>,
+}
+
+impl DavLockStore {
+    fn sweep_locked(list: &mut Vec<DavLock>, now: Instant) {
+        list.retain(|lock| lock.expires_at > now);
+    }
+
+    /// 覆盖某个路径的全部活跃锁（供写操作校验 token 与 PROPFIND lockdiscovery 使用）。
+    pub fn covering(&self, share_id: &str, rel: &str) -> Vec<DavLock> {
+        let key = rel_key(&normalize_rel(rel));
+        let now = Instant::now();
+        let mut list = self.inner.lock();
+        Self::sweep_locked(&mut list, now);
+        list.iter()
+            .filter(|lock| {
+                lock.share_id == share_id && lock_covers(&lock.key, lock.depth_infinity, &key)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// 某个写操作必须提交的全部锁 token：目标自身/祖先锁，以及（删除/覆盖目录时）子树内的锁。
+    pub fn required_tokens(&self, share_id: &str, rel: &str, subtree: bool) -> Vec<String> {
+        let key = rel_key(&normalize_rel(rel));
+        let now = Instant::now();
+        let mut list = self.inner.lock();
+        Self::sweep_locked(&mut list, now);
+        let mut out = Vec::new();
+        for lock in list.iter() {
+            if lock.share_id != share_id {
+                continue;
+            }
+            if lock_covers(&lock.key, lock.depth_infinity, &key)
+                || (subtree && path_under(&lock.key, &key))
+            {
+                out.push(lock.token.clone());
+            }
+        }
+        out
+    }
+
+    fn acquire(
+        &self,
+        share_id: &str,
+        rel: &str,
+        depth_infinity: bool,
+        is_collection: bool,
+        owner: Option<String>,
+        timeout_secs: u64,
+    ) -> Result<DavLock, (StatusCode, String)> {
+        let path = normalize_rel(rel);
+        let key = rel_key(&path);
+        let now = Instant::now();
+        let mut list = self.inner.lock();
+        Self::sweep_locked(&mut list, now);
+        if list.len() >= MAX_LOCKS {
+            return Err((
+                StatusCode::INSUFFICIENT_STORAGE,
+                "WebDAV 锁数量已达上限".to_string(),
+            ));
+        }
+        if list.iter().any(|existing| {
+            existing.share_id == share_id
+                && locks_overlap(
+                    &existing.key,
+                    existing.depth_infinity,
+                    &key,
+                    depth_infinity,
+                )
+        }) {
+            return Err((StatusCode::LOCKED, "资源已被其它 WebDAV 锁占用".into()));
+        }
+        let lock = DavLock {
+            share_id: share_id.to_string(),
+            path,
+            key,
+            depth_infinity,
+            is_collection,
+            token: format!("opaquelocktoken:{}", uuid::Uuid::new_v4()),
+            owner,
+            expires_at: now + Duration::from_secs(timeout_secs),
+        };
+        list.push(lock.clone());
+        Ok(lock)
+    }
+
+    fn refresh(
+        &self,
+        share_id: &str,
+        rel: &str,
+        token: &str,
+        timeout_secs: u64,
+    ) -> Option<DavLock> {
+        let key = rel_key(&normalize_rel(rel));
+        let now = Instant::now();
+        let mut list = self.inner.lock();
+        Self::sweep_locked(&mut list, now);
+        let lock = list.iter_mut().find(|lock| {
+            lock.share_id == share_id
+                && lock.key == key
+                && lock.token.eq_ignore_ascii_case(token)
+        })?;
+        lock.expires_at = now + Duration::from_secs(timeout_secs);
+        Some(lock.clone())
+    }
+
+    fn unlock(&self, share_id: &str, rel: &str, token: &str) -> bool {
+        let key = rel_key(&normalize_rel(rel));
+        let now = Instant::now();
+        let mut list = self.inner.lock();
+        Self::sweep_locked(&mut list, now);
+        let before = list.len();
+        list.retain(|lock| {
+            !(lock.share_id == share_id
+                && lock.key == key
+                && lock.token.eq_ignore_ascii_case(token))
+        });
+        list.len() != before
+    }
+
+    /// LOCK 新建资源失败时回滚刚插入的锁。
+    fn release_token(&self, share_id: &str, token: &str) -> bool {
+        let mut list = self.inner.lock();
+        let before = list.len();
+        list.retain(|lock| !(lock.share_id == share_id && lock.token == token));
+        list.len() != before
+    }
+
+    fn remove_subtree(&self, share_id: &str, rel: &str) {
+        let key = rel_key(&normalize_rel(rel));
+        let mut list = self.inner.lock();
+        list.retain(|lock| !(lock.share_id == share_id && path_under(&lock.key, &key)));
+    }
+
+    fn move_locks(&self, share_id: &str, from_rel: &str, to_rel: &str) {
+        let from_path = normalize_rel(from_rel);
+        let to_path = normalize_rel(to_rel);
+        let from_key = rel_key(&from_path);
+        let to_key = rel_key(&to_path);
+        if from_key == to_key {
+            return;
+        }
+        let now = Instant::now();
+        let mut list = self.inner.lock();
+        Self::sweep_locked(&mut list, now);
+        // 目标位置原有资源被覆盖：旧锁随旧资源消失；源锁跟着资源搬到新路径。
+        list.retain(|lock| {
+            !(lock.share_id == share_id && path_under(&lock.key, &to_key))
+        });
+        for lock in list.iter_mut() {
+            if lock.share_id == share_id && path_under(&lock.key, &from_key) {
+                let tail = if lock.key == from_key {
+                    String::new()
+                } else {
+                    lock.key[from_key.len()..].to_string()
+                };
+                lock.key = format!("{to_key}{tail}");
+                lock.path = format!("{to_path}{tail}");
+            }
+        }
+    }
+}
 
 /// WebDAV 面（F-41 ~ F-43）：Beyond Compare 直连本机的共享项。
 ///
@@ -64,8 +316,25 @@ async fn dispatch(
     let Some(share) = share else {
         return (StatusCode::NOT_FOUND, "Share not found").into_response();
     };
+    if !crate::server::safe_relative_share_path(&rel_path) {
+        return (StatusCode::FORBIDDEN, "Path access denied").into_response();
+    }
+    if !crate::server::share_rel_path_visible(&rel_path, share.include_hidden) {
+        return (StatusCode::NOT_FOUND, "Path not found").into_response();
+    }
+    // 只读共享项：对端可以浏览/下载，但不能写入、删除、改名、复制或加写锁；
+    // 本机回环（文件管理器/Beyond Compare 自己）不受这个策略限制。
+    if !caller.is_local()
+        && !share.allow_write_back
+        && matches!(
+            req.method().as_str(),
+            "PUT" | "DELETE" | "MKCOL" | "MOVE" | "COPY" | "LOCK" | "UNLOCK"
+        )
+    {
+        return (StatusCode::FORBIDDEN, "共享项为只读，已关闭写回").into_response();
+    }
 
-    let target = match resolve_within(&share.path, &rel_path) {
+    let target = match resolve_within(&share.path, &rel_path).await {
         Ok(t) => t,
         Err(status) => return (status, "Path access denied").into_response(),
     };
@@ -83,21 +352,61 @@ async fn dispatch(
     }
     let result = match method.as_str() {
         "OPTIONS" => Ok(options_response()),
-        "PROPFIND" => propfind_response(&share_id, &rel_path, &target, &headers).await,
-        "GET" | "HEAD" => read_response(&target, &headers, method == Method::HEAD).await,
+        "PROPFIND" => {
+            propfind_response(
+                &share_id,
+                &rel_path,
+                &target,
+                &headers,
+                share.include_hidden,
+                &state.dav_locks,
+            )
+            .await
+        }
+        "GET" | "HEAD" => {
+            read_response(
+                &target,
+                &headers,
+                method == Method::HEAD,
+                share.include_hidden,
+            )
+            .await
+        }
         "PUT" if root_request => Err((
             StatusCode::FORBIDDEN,
             "不能对共享项根执行该操作".to_string(),
         )),
-        "PUT" => write_response(&target, req).await,
+        "PUT" => {
+            if let Err(e) = ensure_write_lock(&state.dav_locks, &share_id, &rel_path, &headers, false) {
+                Err(e)
+            } else {
+                write_response(&target, req).await
+            }
+        }
         // 共享项根是用户磁盘上的真实目录：删掉/移走/整树复制都会造成不可恢复的
         // 数据丢失。根级操作只能由本机界面（`remove_share` 等）发起，DAV 面一律拒绝。
         "DELETE" | "MOVE" | "COPY" if root_request => Err((
             StatusCode::FORBIDDEN,
             "不能对共享项根执行该操作".to_string(),
         )),
-        "DELETE" => delete_response(&target).await,
-        "MKCOL" => mkcol_response(&target).await,
+        "DELETE" => {
+            if let Err(e) = ensure_write_lock(&state.dav_locks, &share_id, &rel_path, &headers, true) {
+                Err(e)
+            } else {
+                let result = delete_response(&target, &headers).await;
+                if result.is_ok() {
+                    state.dav_locks.remove_subtree(&share_id, &rel_path);
+                }
+                result
+            }
+        }
+        "MKCOL" => {
+            if let Err(e) = ensure_write_lock(&state.dav_locks, &share_id, &rel_path, &headers, false) {
+                Err(e)
+            } else {
+                mkcol_response(&target, &headers).await
+            }
+        }
         "MOVE" => {
             move_response(
                 &state,
@@ -108,6 +417,8 @@ async fn dispatch(
                 &target,
                 &headers,
                 false,
+                share.include_hidden,
+                &state.dav_locks,
             )
             .await
         }
@@ -121,9 +432,24 @@ async fn dispatch(
                 &target,
                 &headers,
                 true,
+                share.include_hidden,
+                &state.dav_locks,
             )
             .await
         }
+        "LOCK" => {
+            lock_handler(
+                &state,
+                &caller,
+                &share_id,
+                &rel_path,
+                &target,
+                &headers,
+                req,
+            )
+            .await
+        }
+        "UNLOCK" => unlock_handler(&state, &share_id, &rel_path, &headers),
         "PROPPATCH" => Ok(propstat_response(
             &share_id,
             &rel_path,
@@ -151,7 +477,7 @@ async fn dispatch(
 }
 
 const ALLOW_METHODS: &str =
-    "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY";
+    "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY, LOCK, UNLOCK";
 
 /// 对端通过 WebDAV 写/删/移动时，在 watcher 看到之前登记归属。
 pub(crate) fn attribute_peer(state: &AppState, caller: &Caller, share_id: &str, path: &str) {
@@ -171,6 +497,355 @@ pub(crate) fn attribute_peer(state: &AppState, caller: &Caller, share_id: &str, 
         "dav",
         crate::share::history::ATTRIBUTION_TTL,
     );
+}
+
+// ---------------------------------------------------------------------------
+// LOCK / UNLOCK（WebDAV class 2，RFC 4918 独占写锁）
+// ---------------------------------------------------------------------------
+
+/// 收集 `If` / `Lock-Token` 头里的 `opaquelocktoken:` 令牌（接受带/不带尖括号两种写法）。
+fn collect_lock_tokens(raw: &str, out: &mut HashSet<String>) {
+    const PREFIX: &str = "opaquelocktoken:";
+    let lower = raw.to_ascii_lowercase();
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find(PREFIX) {
+        let start = from + rel;
+        let tail = &lower[start..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.')))
+            .unwrap_or(tail.len());
+        if end > PREFIX.len() {
+            out.insert(tail[..end].to_string());
+        }
+        from = start + end.max(1);
+    }
+}
+
+fn extract_lock_tokens(headers: &HeaderMap) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for name in ["if", "lock-token"] {
+        for value in headers.get_all(name) {
+            if let Ok(raw) = value.to_str() {
+                collect_lock_tokens(raw, &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn ensure_write_lock(
+    store: &DavLockStore,
+    share_id: &str,
+    rel: &str,
+    headers: &HeaderMap,
+    subtree: bool,
+) -> Result<(), (StatusCode, String)> {
+    let required = store.required_tokens(share_id, rel, subtree);
+    if required.is_empty() {
+        return Ok(());
+    }
+    let supplied = extract_lock_tokens(headers);
+    if required.iter().all(|token| supplied.contains(token)) {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::LOCKED,
+            "资源被 WebDAV 锁保护，缺少有效的锁令牌".to_string(),
+        ))
+    }
+}
+
+fn parse_timeout_secs(headers: &HeaderMap) -> u64 {
+    let Some(raw) = headers.get("timeout").and_then(|v| v.to_str().ok()) else {
+        return DEFAULT_LOCK_SECS;
+    };
+    for part in raw.split(',') {
+        let part = part.trim();
+        if let Some(rest) = part
+            .strip_prefix("Second-")
+            .or_else(|| part.strip_prefix("second-"))
+        {
+            if let Ok(secs) = rest.trim().parse::<u64>() {
+                return secs.clamp(1, MAX_LOCK_SECS);
+            }
+        }
+    }
+    // 没写、写坏了或写 Infinite：服务端有权收成一个有限租期。
+    DEFAULT_LOCK_SECS
+}
+
+fn parse_lock_depth(headers: &HeaderMap) -> Result<bool, (StatusCode, String)> {
+    match headers
+        .get("depth")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+    {
+        None => Ok(true), // RFC 4918：LOCK 省略 Depth 等价于 infinity
+        Some("0") => Ok(false),
+        Some(v) if v.eq_ignore_ascii_case("infinity") => Ok(true),
+        Some(_) => Err((
+            StatusCode::BAD_REQUEST,
+            "LOCK 的 Depth 只支持 0 或 infinity".to_string(),
+        )),
+    }
+}
+
+/// 解析 `LOCK` 请求体。
+///
+/// 返回 `Ok(None)` = 空正文（刷新已有锁）；`Ok(Some(owner))` = 新建独占写锁。
+fn parse_lockinfo(text: &str) -> Result<Option<Option<String>>, (StatusCode, String)> {
+    use quick_xml::events::Event;
+
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut reader = quick_xml::Reader::from_str(text);
+    reader.config_mut().trim_text(false);
+    let mut saw_lockinfo = false;
+    let mut exclusive = false;
+    let mut write = false;
+    let mut owner_depth = 0usize;
+    let mut owner_text = String::new();
+    loop {
+        let event = reader.read_event().map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("LOCK 请求体 XML 解析失败: {e}"),
+            )
+        })?;
+        match event {
+            Event::Start(e) => {
+                let name = local_name(e.name().as_ref());
+                match name.as_str() {
+                    "lockinfo" => saw_lockinfo = true,
+                    "exclusive" => exclusive = true,
+                    "write" => write = true,
+                    "owner" => owner_depth += 1,
+                    _ => {}
+                }
+            }
+            Event::Empty(e) => {
+                let name = local_name(e.name().as_ref());
+                match name.as_str() {
+                    "exclusive" => exclusive = true,
+                    "write" => write = true,
+                    _ => {}
+                }
+            }
+            Event::End(e) => {
+                if local_name(e.name().as_ref()) == "owner" {
+                    owner_depth = owner_depth.saturating_sub(1);
+                }
+            }
+            Event::Text(e) if owner_depth > 0 => {
+                if let Ok(text) = e.unescape() {
+                    owner_text.push_str(&text);
+                }
+            }
+            Event::CData(e) if owner_depth > 0 => {
+                owner_text.push_str(&String::from_utf8_lossy(e.as_ref()));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !saw_lockinfo || !exclusive || !write {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "只支持独占写锁（lockscope=exclusive, locktype=write）".to_string(),
+        ));
+    }
+    let owner = owner_text.trim();
+    let owner = if owner.is_empty() {
+        None
+    } else {
+        Some(owner.chars().take(512).collect())
+    };
+    Ok(Some(owner))
+}
+
+fn local_name(raw: &[u8]) -> String {
+    let name = String::from_utf8_lossy(raw);
+    name.rsplit(':')
+        .next()
+        .unwrap_or(&name)
+        .to_ascii_lowercase()
+}
+
+fn activelock_xml(lock: &DavLock) -> String {
+    let mut out = String::from("<D:activelock>");
+    out.push_str("<D:locktype><D:write/></D:locktype>");
+    out.push_str("<D:lockscope><D:exclusive/></D:lockscope>");
+    out.push_str(&format!(
+        "<D:depth>{}</D:depth>",
+        if lock.depth_infinity { "infinity" } else { "0" }
+    ));
+    if let Some(owner) = &lock.owner {
+        out.push_str(&format!("<D:owner>{}</D:owner>", xml_escape(owner)));
+    }
+    out.push_str(&format!(
+        "<D:timeout>Second-{}</D:timeout>",
+        lock.remaining_secs().max(1)
+    ));
+    out.push_str(&format!(
+        "<D:locktoken><D:href>{}</D:href></D:locktoken>",
+        xml_escape(&lock.token)
+    ));
+    out.push_str(&format!(
+        "<D:lockroot><D:href>{}</D:href></D:lockroot>",
+        xml_escape(&href_of(&lock.share_id, &lock.path, lock.is_collection))
+    ));
+    out.push_str("</D:activelock>");
+    out
+}
+
+fn lock_response(lock: &DavLock, status: StatusCode) -> Result<Response, (StatusCode, String)> {
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:prop xmlns:D=\"DAV:\"><D:lockdiscovery>{}</D:lockdiscovery></D:prop>",
+        activelock_xml(lock)
+    );
+    let mut resp = Response::new(Body::from(body));
+    *resp.status_mut() = status;
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        "application/xml; charset=\"utf-8\"".parse().unwrap(),
+    );
+    if let Ok(value) = format!("<{}>", lock.token).parse() {
+        headers.insert("lock-token", value);
+    }
+    if let Ok(value) = format!("Second-{}", lock.remaining_secs().max(1)).parse() {
+        headers.insert("timeout", value);
+    }
+    Ok(resp)
+}
+
+async fn lock_handler(
+    state: &Arc<AppState>,
+    caller: &Caller,
+    share_id: &str,
+    rel_path: &str,
+    target: &Path,
+    headers: &HeaderMap,
+    req: Request<Body>,
+) -> Result<Response, (StatusCode, String)> {
+    let timeout_secs = parse_timeout_secs(headers);
+    let body = axum::body::to_bytes(req.into_body(), LOCK_BODY_LIMIT)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "LOCK 请求体过大".to_string(),
+            )
+        })?;
+    let text = std::str::from_utf8(&body).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            "LOCK 请求体不是合法 UTF-8".to_string(),
+        )
+    })?;
+    let Some(owner) = parse_lockinfo(text)? else {
+        // 空正文 = 刷新已有锁：必须用 If 头带上那把锁的令牌。
+        let tokens = extract_lock_tokens(headers);
+        let refreshed = tokens
+            .iter()
+            .find_map(|token| state.dav_locks.refresh(share_id, rel_path, token, timeout_secs));
+        let Some(lock) = refreshed else {
+            return Err((
+                StatusCode::PRECONDITION_FAILED,
+                "刷新锁需要有效的 If 锁令牌，且必须发在锁根路径上".to_string(),
+            ));
+        };
+        return lock_response(&lock, StatusCode::OK);
+    };
+
+    let depth_infinity = parse_lock_depth(headers)?;
+    let meta = tokio::fs::symlink_metadata(target).await.ok();
+    if let Some(meta) = &meta {
+        if crate::unsendable::is_link(&meta.file_type()) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "符号链接不作为 DAV 项暴露".to_string(),
+            ));
+        }
+    }
+    check_preconditions(headers, target).await?;
+    let created = meta.is_none();
+    let is_collection = meta.as_ref().is_some_and(|m| m.is_dir());
+    let lock = state.dav_locks.acquire(
+        share_id,
+        rel_path,
+        depth_infinity && is_collection,
+        is_collection,
+        owner,
+        timeout_secs,
+    )?;
+    if created {
+        let create_result: Result<(), (StatusCode, String)> = async {
+            let _lease = acquire_lease(target)?;
+            if let Some(parent) = target.parent() {
+                if !tokio::fs::try_exists(parent).await.unwrap_or(false) {
+                    tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                        (StatusCode::CONFLICT, format!("创建父目录失败: {e}"))
+                    })?;
+                }
+            }
+            tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)
+                .await
+                .map_err(|e| {
+                    (StatusCode::FORBIDDEN, format!("创建锁占位文件失败: {e}"))
+                })?;
+            Ok(())
+        }
+        .await;
+        if let Err(e) = create_result {
+            state.dav_locks.release_token(share_id, &lock.token);
+            return Err(e);
+        }
+        attribute_peer(state, caller, share_id, rel_path);
+    }
+    lock_response(
+        &lock,
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+    )
+}
+
+fn unlock_handler(
+    state: &Arc<AppState>,
+    share_id: &str,
+    rel_path: &str,
+    headers: &HeaderMap,
+) -> Result<Response, (StatusCode, String)> {
+    let mut tokens = HashSet::new();
+    for value in headers.get_all("lock-token") {
+        if let Ok(raw) = value.to_str() {
+            collect_lock_tokens(raw, &mut tokens);
+        }
+    }
+    if tokens.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "UNLOCK 缺少 Lock-Token 头".to_string(),
+        ));
+    }
+    if tokens
+        .iter()
+        .any(|token| state.dav_locks.unlock(share_id, rel_path, token))
+    {
+        Ok(StatusCode::NO_CONTENT.into_response())
+    } else {
+        Err((
+            StatusCode::CONFLICT,
+            "锁令牌不匹配、已过期或不属于该路径".to_string(),
+        ))
+    }
 }
 
 /// `PUT` 的请求体上限（`Content-Length` 预检 + 流上硬截断都用它）。
@@ -200,8 +875,8 @@ fn is_share_root_path(rel: &str) -> bool {
 ///
 /// 目标允许尚不存在（PUT / MKCOL）：此时逐级向上找最近的已存在祖先做 canonicalize 校验——
 /// 直接 canonicalize 不存在的路径会失败，而只做字符串前缀比较挡不住 `link -> ..` 这类符号链接逃逸。
-fn resolve_within(root: &Path, rel: &str) -> Result<PathBuf, StatusCode> {
-    let root_canon = root.canonicalize().map_err(|e| {
+async fn resolve_within(root: &Path, rel: &str) -> Result<PathBuf, StatusCode> {
+    let root_canon = tokio::fs::canonicalize(root).await.map_err(|e| {
         error!("共享项根目录无法解析 {root:?}: {e}");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
@@ -211,15 +886,22 @@ fn resolve_within(root: &Path, rel: &str) -> Result<PathBuf, StatusCode> {
         if part.is_empty() || part == "." {
             continue;
         }
-        if part == ".." || part.contains('\0') || part.contains(':') {
+        if part == ".." || part.contains('\0') || (cfg!(windows) && part.contains(':')) {
             return Err(StatusCode::FORBIDDEN);
         }
         candidate.push(part);
+        // 路径上任何一段是符号链接/junction 都拒绝（包括指向共享根内部的链接）：
+        // 否则 COPY 会递归跟随链接，把根外文件带进来或无限回环。
+        if let Ok(meta) = tokio::fs::symlink_metadata(&candidate).await {
+            if crate::unsendable::is_link(&meta.file_type()) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+        }
     }
 
     let mut probe = candidate.as_path();
     let existing = loop {
-        if probe.exists() {
+        if tokio::fs::try_exists(probe).await.unwrap_or(false) {
             break probe;
         }
         match probe.parent() {
@@ -227,7 +909,7 @@ fn resolve_within(root: &Path, rel: &str) -> Result<PathBuf, StatusCode> {
             None => return Err(StatusCode::FORBIDDEN),
         }
     };
-    let existing_canon = existing.canonicalize().map_err(|e| {
+    let existing_canon = tokio::fs::canonicalize(existing).await.map_err(|e| {
         error!("路径无法解析 {existing:?}: {e}");
         StatusCode::FORBIDDEN
     })?;
@@ -331,13 +1013,18 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-fn response_element(
+async fn response_element(
     share_id: &str,
     rel: &str,
     path: &Path,
+    locks: &DavLockStore,
 ) -> Result<String, (StatusCode, String)> {
-    let meta = std::fs::metadata(path)
+    let meta = tokio::fs::symlink_metadata(path)
+        .await
         .map_err(|e| (StatusCode::NOT_FOUND, format!("读取元数据失败: {e}")))?;
+    if crate::unsendable::is_link(&meta.file_type()) {
+        return Err((StatusCode::NOT_FOUND, "符号链接不作为 DAV 项暴露".into()));
+    }
     let name = path
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -368,6 +1055,12 @@ fn response_element(
         "<D:getetag>{}</D:getetag>",
         xml_escape(&etag_for(&meta))
     ));
+    props.push_str(
+        "<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>",
+    );
+    let active = locks.covering(share_id, rel);
+    let active_xml: String = active.iter().map(activelock_xml).collect();
+    props.push_str(&format!("<D:lockdiscovery>{active_xml}</D:lockdiscovery>"));
 
     Ok(format!(
         "<D:response><D:href>{}</D:href><D:propstat><D:prop>{}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
@@ -381,19 +1074,23 @@ async fn propfind_response(
     rel: &str,
     target: &Path,
     headers: &HeaderMap,
+    include_hidden: bool,
+    locks: &DavLockStore,
 ) -> Result<Response, (StatusCode, String)> {
-    if !target.exists() {
-        return Err((StatusCode::NOT_FOUND, "Not found".into()));
-    }
-    let meta = std::fs::metadata(target)
+    let meta = tokio::fs::symlink_metadata(target)
+        .await
         .map_err(|e| (StatusCode::NOT_FOUND, format!("读取元数据失败: {e}")))?;
+    if crate::unsendable::is_link(&meta.file_type()) {
+        return Err((StatusCode::FORBIDDEN, "符号链接不作为 DAV 项暴露".into()));
+    }
 
     let mut body = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">",
     );
-    body.push_str(&response_element(share_id, rel, target)?);
+    body.push_str(&response_element(share_id, rel, target, locks).await?);
 
     if meta.is_dir() && parse_depth(headers) == Depth::One {
+        let mut listed = 0usize;
         let mut entries = tokio::fs::read_dir(target)
             .await
             .map_err(|e| (StatusCode::FORBIDDEN, format!("无权访问: {e}")))?;
@@ -403,13 +1100,37 @@ async fn propfind_response(
                 format!("读取目录失败: {e}"),
             )
         })? {
+            let file_type = entry.file_type().await.map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("读取目录项失败: {e}"),
+                )
+            })?;
+            if crate::unsendable::is_link(&file_type) {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy().to_string();
+            if crate::server::is_internal_temp_component(&name)
+                || (!include_hidden && crate::server::is_hidden_component(&name))
+            {
+                continue;
+            }
+            if listed >= crate::server::MAX_DIR_LIST_ENTRIES {
+                return Err((
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    format!(
+                        "目录条目超过上限 {} 项，请进入子目录浏览",
+                        crate::server::MAX_DIR_LIST_ENTRIES
+                    ),
+                ));
+            }
+            listed += 1;
             let child_rel = if rel.is_empty() {
                 name
             } else {
                 format!("{}/{name}", rel.trim_end_matches('/'))
             };
-            match response_element(share_id, &child_rel, &entry.path()) {
+            match response_element(share_id, &child_rel, &entry.path(), locks).await {
                 Ok(el) => body.push_str(&el),
                 // 单个子项读不到元数据（并发删除、无权限）不该让整个 PROPFIND 失败。
                 Err((_, msg)) => debug!(child = %child_rel, msg, "PROPFIND 跳过子项"),
@@ -450,9 +1171,14 @@ async fn read_response(
     target: &Path,
     headers: &HeaderMap,
     head_only: bool,
+    include_hidden: bool,
 ) -> Result<Response, (StatusCode, String)> {
-    let meta =
-        std::fs::metadata(target).map_err(|_| (StatusCode::NOT_FOUND, "Not found".to_string()))?;
+    let meta = tokio::fs::symlink_metadata(target)
+        .await
+        .map_err(|_| (StatusCode::NOT_FOUND, "Not found".to_string()))?;
+    if crate::unsendable::is_link(&meta.file_type()) {
+        return Err((StatusCode::FORBIDDEN, "符号链接不作为 DAV 项暴露".to_string()));
+    }
 
     if meta.is_dir() {
         let mut names: Vec<String> = Vec::new();
@@ -465,7 +1191,31 @@ async fn read_response(
                 format!("读取目录失败: {e}"),
             )
         })? {
-            names.push(entry.file_name().to_string_lossy().to_string());
+            let file_type = entry.file_type().await.map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("读取目录项失败: {e}"),
+                )
+            })?;
+            if crate::unsendable::is_link(&file_type) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if crate::server::is_internal_temp_component(&name)
+                || (!include_hidden && crate::server::is_hidden_component(&name))
+            {
+                continue;
+            }
+            if names.len() >= crate::server::MAX_DIR_LIST_ENTRIES {
+                return Err((
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    format!(
+                        "目录条目超过上限 {} 项，请进入子目录浏览",
+                        crate::server::MAX_DIR_LIST_ENTRIES
+                    ),
+                ));
+            }
+            names.push(name);
         }
         names.sort();
         let items: String = names
@@ -499,12 +1249,35 @@ async fn read_response(
         return Ok(resp);
     }
 
-    let total = meta.len();
-    let (start, end) = parse_range(headers, total);
-
     let mut file = tokio::fs::File::open(target)
         .await
         .map_err(|e| (StatusCode::NOT_FOUND, format!("打开失败: {e}")))?;
+    // 打开之后再取元数据：同一文件描述符保证 size/ETag/Range 与实际读到的字节一致，
+    // 不会在 stat 与 open 之间被并发 PUT 的原子替换切成半截/错长度。
+    let meta = file
+        .metadata()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("元数据读取失败: {e}")))?;
+    if !meta.is_file() {
+        return Err((StatusCode::NOT_FOUND, "Not found".to_string()));
+    }
+    let total = meta.len();
+    let (start, end) = match parse_range(headers, total) {
+        ByteRange::Full => (0, total.saturating_sub(1)),
+        ByteRange::Partial(start, end) => (start, end),
+        ByteRange::Unsatisfiable => {
+            let mut resp = Response::new(Body::empty());
+            *resp.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+            let h = resp.headers_mut();
+            h.insert(
+                header::CONTENT_RANGE,
+                format!("bytes */{total}").parse().unwrap(),
+            );
+            h.insert(header::CONTENT_LENGTH, "0".parse().unwrap());
+            return Ok(resp);
+        }
+    };
+
     if start > 0 {
         file.seek(SeekFrom::Start(start))
             .await
@@ -548,58 +1321,160 @@ async fn read_response(
     Ok(resp)
 }
 
-/// 单段 Range（`bytes=a-b` / `bytes=a-` / `bytes=-n`）；不支持/非法一律按整文件返回。
-fn parse_range(headers: &HeaderMap, total: u64) -> (u64, u64) {
+/// 单段 Range 的解析结果。
+#[derive(Debug, PartialEq, Eq)]
+enum ByteRange {
+    Full,
+    Partial(u64, u64),
+    /// 语法合法但落在文件范围外：按 HTTP 规范回 416 + `Content-Range: bytes */总长`。
+    Unsatisfiable,
+}
+
+/// 单段 Range（`bytes=a-b` / `bytes=a-` / `bytes=-n`）。
+///
+/// 没有 Range 头或语法不合法时按整文件返回（HTTP 允许忽略非法 Range）；语法合法但
+/// 字节范围落在文件外（含对空文件请求任意 Range）返回 [`ByteRange::Unsatisfiable`]。
+fn parse_range(headers: &HeaderMap, total: u64) -> ByteRange {
     let last = total.saturating_sub(1);
     let Some(spec) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) else {
-        return (0, last);
+        return ByteRange::Full;
     };
     let Some(rest) = spec.trim().strip_prefix("bytes=") else {
-        return (0, last);
+        return ByteRange::Full;
     };
+    // 只支持单段；多段按第一节处理（现代客户端很少用多段，行为与旧实现一致）。
     let first = rest.split(',').next().unwrap_or("").trim();
-    let (a, b) = match first.split_once('-') {
-        Some(pair) => pair,
-        None => return (0, last),
+    let Some((a, b)) = first.split_once('-') else {
+        return ByteRange::Full;
     };
     if a.is_empty() {
         return match b.parse::<u64>() {
-            Ok(n) if n > 0 => (total.saturating_sub(n.min(total)), last),
-            _ => (0, last),
+            Ok(0) => ByteRange::Unsatisfiable,
+            Ok(n) => {
+                if total == 0 {
+                    ByteRange::Unsatisfiable
+                } else {
+                    ByteRange::Partial(total.saturating_sub(n.min(total)), last)
+                }
+            }
+            Err(_) => ByteRange::Full,
         };
     }
     let Ok(start) = a.parse::<u64>() else {
-        return (0, last);
+        return ByteRange::Full;
     };
-    if start > last {
-        return (0, last);
+    if total == 0 || start > last {
+        return ByteRange::Unsatisfiable;
     }
     let end = match b.parse::<u64>() {
         Ok(e) => e.min(last),
         Err(_) => last,
     };
     if end < start {
-        return (0, last);
+        return ByteRange::Full;
     }
-    (start, end)
+    ByteRange::Partial(start, end)
 }
 
 // ---------------------------------------------------------------------------
 // PUT / MKCOL / DELETE / MOVE / COPY
 // ---------------------------------------------------------------------------
 
-/// 一个 PUT 落在哪：先写同目录的 `<name>.orbdrop-part`，写完再原子改名
-/// （与 `transfer`、`lib.rs::stream_peer_file` 同一套惯例）。
+/// 一个 PUT 落在哪：先写同目录的随机隐藏临时文件，写完再原子改名。
 ///
 /// 必须**同目录**：跨卷 `rename` 会失败，而共享项目录与系统临时目录不保证在同一个卷上。
+/// 名字不能复用用户可见的 `<目标名>.orbdrop-part`：那会撞到用户自己的同名文件，还会因为
+/// 两个请求持不同 TargetLease 而互相截断。
 fn part_path(target: &Path) -> PathBuf {
-    target.with_file_name(format!(
-        "{}.orbdrop-part",
-        target
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "upload".into())
+    target.with_file_name(format!(".orbdrop-put-{}.part", uuid::Uuid::new_v4()))
+}
+
+fn acquire_lease(
+    path: &Path,
+) -> Result<crate::transfer::target_lock::TargetLease, (StatusCode, String)> {
+    crate::transfer::target_lock::TargetLease::try_acquire(path).ok_or((
+        StatusCode::CONFLICT,
+        "同一文件或目录正在被另一条写操作占用，稍后重试".into(),
     ))
+}
+
+fn etag_token_eq(a: &str, b: &str) -> bool {
+    let strip = |s: &str| {
+        let s = s.trim();
+        let s = s.strip_prefix("W/").unwrap_or(s);
+        s.trim_matches('"').to_string()
+    };
+    strip(a) == strip(b)
+}
+
+fn etag_list_matches(raw: &str, current: Option<&str>) -> bool {
+    let Some(current) = current else {
+        return false;
+    };
+    raw.split(',').map(str::trim).any(|part| {
+        if part == "*" {
+            true
+        } else {
+            etag_token_eq(part, current)
+        }
+    })
+}
+
+fn parse_http_date_secs(raw: &str) -> Option<i64> {
+    let raw = raw.trim();
+    chrono::DateTime::parse_from_rfc2822(raw)
+        .or_else(|_| chrono::DateTime::parse_from_str(raw, "%a, %d %b %Y %H:%M:%S GMT"))
+        .ok()
+        .map(|dt| dt.timestamp())
+}
+
+/// 通用 WebDAV 条件写检查：`If-Match` / `If-None-Match` / `If-Unmodified-Since`。
+async fn check_preconditions(
+    headers: &HeaderMap,
+    target: &Path,
+) -> Result<(), (StatusCode, String)> {
+    let meta = tokio::fs::symlink_metadata(target).await.ok();
+    let current_etag = meta.as_ref().map(etag_for);
+
+    if let Some(raw) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) {
+        if meta.is_none() || !etag_list_matches(raw, current_etag.as_deref()) {
+            return Err((
+                StatusCode::PRECONDITION_FAILED,
+                "If-Match 条件不满足".into(),
+            ));
+        }
+    }
+    if let Some(raw) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        if meta.is_some() && etag_list_matches(raw, current_etag.as_deref()) {
+            return Err((
+                StatusCode::PRECONDITION_FAILED,
+                "If-None-Match 条件不满足".into(),
+            ));
+        }
+    }
+    if let Some(raw) = headers
+        .get(header::IF_UNMODIFIED_SINCE)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let (Some(meta), Some(limit)) = (&meta, parse_http_date_secs(raw)) {
+            if let Ok(modified) = meta.modified() {
+                let modified = modified
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                if modified > limit {
+                    return Err((
+                        StatusCode::PRECONDITION_FAILED,
+                        "If-Unmodified-Since 条件不满足".into(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `PUT` 写回：**原子替换** + 有界。
@@ -612,20 +1487,18 @@ async fn write_response(
     target: &Path,
     req: Request<Body>,
 ) -> Result<Response, (StatusCode, String)> {
-    if target.is_dir() {
-        return Err((StatusCode::METHOD_NOT_ALLOWED, "目标是目录".into()));
+    // 同一目标/目录只允许一个写者：不只看目标路径，目录级移动/删除也与树内写入互斥。
+    let _target_lease = acquire_lease(target)?;
+    check_preconditions(req.headers(), target).await?;
+    let target_meta = tokio::fs::symlink_metadata(target).await.ok();
+    if let Some(meta) = &target_meta {
+        if crate::unsendable::is_link(&meta.file_type()) {
+            return Err((StatusCode::FORBIDDEN, "目标是符号链接".into()));
+        }
+        if meta.is_dir() {
+            return Err((StatusCode::METHOD_NOT_ALLOWED, "目标是目录".into()));
+        }
     }
-    // 同一目标只允许一个写者：固定 `<name>.orbdrop-part` 在两路并发 PUT 时会互相截断/
-    // 交错写，最后 rename 成功的那个请求返回 204，共享文件却是两份内容拼起来的。
-    // 拿不到租约就让客户端稍后重试（BC/WebDAV 客户端都按 409/503 重试）。
-    let Some(_target_lease) =
-        crate::transfer::target_lock::TargetLease::try_acquire(target)
-    else {
-        return Err((
-            StatusCode::CONFLICT,
-            "同一文件正在被另一条操作写入，稍后重试".into(),
-        ));
-    };
     // 体积预检：`Content-Length` 摆在那儿就先拒，不必先读一遍再拒（BC 保存超大文件时立刻
     // 拿到明确原因，而不是等传完才 413）。放在建父目录之前 —— 被拒的请求不该在磁盘上留痕。
     if let Some(len) = req
@@ -643,13 +1516,13 @@ async fn write_response(
     }
     // 新建：父目录不存在就建（F-42「新建」要能直接落盘，不能要求调用方先 MKCOL）。
     if let Some(parent) = target.parent() {
-        if !parent.exists() {
+        if !tokio::fs::try_exists(parent).await.unwrap_or(false) {
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(|e| (StatusCode::CONFLICT, format!("创建父目录失败: {e}")))?;
         }
     }
-    let existed = target.exists();
+    let existed = target_meta.is_some();
 
     let stream = req
         .into_body()
@@ -658,7 +1531,10 @@ async fn write_response(
     let reader = StreamReader::new(stream);
     let part = part_path(target);
     // 建不出临时文件 = 这一层目录不可写：与旧写法（`File::create(target)` 失败）同码同文案。
-    let mut file = tokio::fs::File::create(&part)
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
         .await
         .map_err(|e| (StatusCode::FORBIDDEN, format!("写入失败: {e}")))?;
     // 兜底：`Content-Length` 是调用方自己写的，可缺失也可撒谎（这条路由直接吃 body 流，
@@ -681,7 +1557,16 @@ async fn write_response(
             format!("请求体过大: 超过 {PUT_BODY_LIMIT} 字节"),
         ));
     }
-    file.flush().await.ok();
+    if let Err(e) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("刷盘失败: {e}")));
+    }
+    if let Err(e) = file.sync_all().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("刷盘失败: {e}")));
+    }
     // Windows 上打开着的文件删不掉（改名也会被占用打扰），先放句柄再改名/清残骸。
     drop(file);
     if let Err(e) = tokio::fs::rename(&part, target).await {
@@ -698,8 +1583,13 @@ async fn write_response(
     })
 }
 
-async fn mkcol_response(target: &Path) -> Result<Response, (StatusCode, String)> {
-    if target.exists() {
+async fn mkcol_response(
+    target: &Path,
+    headers: &HeaderMap,
+) -> Result<Response, (StatusCode, String)> {
+    let _lease = acquire_lease(target)?;
+    check_preconditions(headers, target).await?;
+    if tokio::fs::symlink_metadata(target).await.is_ok() {
         return Err((StatusCode::METHOD_NOT_ALLOWED, "已存在".into()));
     }
     tokio::fs::create_dir(target)
@@ -708,9 +1598,18 @@ async fn mkcol_response(target: &Path) -> Result<Response, (StatusCode, String)>
     Ok(StatusCode::CREATED.into_response())
 }
 
-async fn delete_response(target: &Path) -> Result<Response, (StatusCode, String)> {
-    let meta =
-        std::fs::metadata(target).map_err(|_| (StatusCode::NOT_FOUND, "Not found".to_string()))?;
+async fn delete_response(
+    target: &Path,
+    headers: &HeaderMap,
+) -> Result<Response, (StatusCode, String)> {
+    let _lease = acquire_lease(target)?;
+    check_preconditions(headers, target).await?;
+    let meta = tokio::fs::symlink_metadata(target)
+        .await
+        .map_err(|_| (StatusCode::NOT_FOUND, "Not found".to_string()))?;
+    if crate::unsendable::is_link(&meta.file_type()) {
+        return Err((StatusCode::FORBIDDEN, "不能通过 DAV 删除符号链接".into()));
+    }
     let result = if meta.is_dir() {
         tokio::fs::remove_dir_all(target).await
     } else {
@@ -721,6 +1620,7 @@ async fn delete_response(target: &Path) -> Result<Response, (StatusCode, String)
 }
 
 /// MOVE / COPY：Destination 头可以是绝对 URI 或绝对路径，都解析回同一命名空间。
+#[allow(clippy::too_many_arguments)]
 async fn move_response(
     state: &Arc<AppState>,
     caller: &Caller,
@@ -730,9 +1630,16 @@ async fn move_response(
     target: &Path,
     headers: &HeaderMap,
     copy: bool,
+    include_hidden: bool,
+    locks: &DavLockStore,
 ) -> Result<Response, (StatusCode, String)> {
-    if !target.exists() {
-        return Err((StatusCode::NOT_FOUND, "Not found".into()));
+    let _source_lease = acquire_lease(target)?;
+    check_preconditions(headers, target).await?;
+    let src_meta = tokio::fs::symlink_metadata(target)
+        .await
+        .map_err(|_| (StatusCode::NOT_FOUND, "Not found".into()))?;
+    if crate::unsendable::is_link(&src_meta.file_type()) {
+        return Err((StatusCode::FORBIDDEN, "不能通过 DAV 操作符号链接".into()));
     }
     let dest_header = headers
         .get("destination")
@@ -742,22 +1649,40 @@ async fn move_response(
         StatusCode::BAD_GATEWAY,
         "Destination 不在本共享项内".to_string(),
     ))?;
+    if !crate::server::share_rel_path_visible(&dest_rel, include_hidden) {
+        return Err((StatusCode::NOT_FOUND, "目标路径不可用".to_string()));
+    }
     if dest_rel.trim_matches(|c| c == '/' || c == '\\').is_empty() {
         return Err((
             StatusCode::FORBIDDEN,
             "不能对共享项根执行该操作".to_string(),
         ));
     }
-    let dest =
-        resolve_within(root, &dest_rel).map_err(|status| (status, "目标路径不可用".to_string()))?;
+    let dest = resolve_within(root, &dest_rel)
+        .await
+        .map_err(|status| (status, "目标路径不可用".to_string()))?;
+    // 锁校验：MOVE 要带源锁令牌；MOVE/COPY 的目标（包括覆盖目录里的子项）都要带目标锁令牌。
+    if !copy {
+        ensure_write_lock(locks, share_id, source_rel, headers, true)?;
+    }
+    ensure_write_lock(locks, share_id, &dest_rel, headers, true)?;
     // 目录移动/复制会触发子路径的 watcher 事件：登记的是前缀，`HistoryStore` 会按前缀匹配。
     attribute_peer(state, caller, share_id, source_rel);
     attribute_peer(state, caller, share_id, &dest_rel);
     let overwrite = !matches!(
-        headers.get("overwrite").and_then(|v| v.to_str().ok()),
-        Some("F")
+        headers
+            .get("overwrite")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim),
+        Some(v) if v.eq_ignore_ascii_case("F")
     );
-    let existed = dest.exists();
+    let dest_meta = tokio::fs::symlink_metadata(&dest).await.ok();
+    let existed = dest_meta.is_some();
+    if let Some(meta) = &dest_meta {
+        if crate::unsendable::is_link(&meta.file_type()) {
+            return Err((StatusCode::FORBIDDEN, "目标路径是符号链接".into()));
+        }
+    }
     if existed && !overwrite {
         return Err((StatusCode::PRECONDITION_FAILED, "目标已存在".into()));
     }
@@ -765,9 +1690,22 @@ async fn move_response(
     // 源与目标指向同一个文件（Windows 上大小写不同的同名路径就是这一档）：
     // 旧实现会先删目标再 rename，等于把唯一的源删掉。这里改为直接 rename；
     // COPY 到自身没有意义，按已完成处理。
-    let same_file = existed
-        && std::fs::canonicalize(target).ok().is_some()
-        && std::fs::canonicalize(target).ok() == std::fs::canonicalize(&dest).ok();
+    let same_file = if existed {
+        match (
+            tokio::fs::canonicalize(target).await.ok(),
+            tokio::fs::canonicalize(&dest).await.ok(),
+        ) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+    } else {
+        false
+    };
+    let _dest_lease = if same_file || target == dest {
+        None
+    } else {
+        Some(acquire_lease(&dest)?)
+    };
     if same_file {
         if copy || target == dest {
             return Ok(StatusCode::NO_CONTENT.into_response());
@@ -782,8 +1720,8 @@ async fn move_response(
     }
 
     // 源与目标互为祖先时，任何“先删目标/边复制边递归”的做法都会毁掉源或无限递归。
-    let target_abs = canonical_for_compare(target);
-    let dest_abs = canonical_for_compare(&dest);
+    let target_abs = canonical_for_compare(target).await;
+    let dest_abs = canonical_for_compare(&dest).await;
     if dest_abs == target_abs
         || target_abs.starts_with(&dest_abs)
         || dest_abs.starts_with(&target_abs)
@@ -791,26 +1729,14 @@ async fn move_response(
         return Err((StatusCode::CONFLICT, "源与目标路径重叠".to_string()));
     }
 
-    if existed {
-        let dest_meta = std::fs::metadata(&dest).map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("读取目标失败: {e}"),
-            )
-        })?;
-        let src_meta = std::fs::metadata(target).map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("读取源失败: {e}"),
-            )
-        })?;
-        if dest_meta.is_dir() != src_meta.is_dir() {
+    if let Some(existing) = &dest_meta {
+        if existing.is_dir() != src_meta.is_dir() {
             return Err((StatusCode::CONFLICT, "文件与目录类型冲突".to_string()));
         }
     }
 
     if let Some(parent) = dest.parent() {
-        if !parent.exists() {
+        if !tokio::fs::try_exists(parent).await.unwrap_or(false) {
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(|e| (StatusCode::CONFLICT, format!("创建父目录失败: {e}")))?;
@@ -829,7 +1755,7 @@ async fn move_response(
     }
 
     let result = if copy {
-        copy_recursive(target, &dest).await
+        copy_recursive(target, &dest, include_hidden).await
     } else {
         tokio::fs::rename(target, &dest)
             .await
@@ -840,6 +1766,9 @@ async fn move_response(
         Ok(()) => {
             if let Some(backup) = &backup {
                 remove_any(backup).await;
+            }
+            if !copy {
+                locks.move_locks(share_id, source_rel, &dest_rel);
             }
             Ok(if existed {
                 StatusCode::NO_CONTENT.into_response()
@@ -862,8 +1791,8 @@ async fn move_response(
 /// **不能只用 `std::path::absolute`**：在 Windows 上 `resolve_within` 返回的是
 /// `\\?\C:\...`（canonicalize 的前缀），而 `absolute(普通路径)` 是 `C:\...`；两者
 /// `starts_with` 互不匹配，COPY 到自己子目录的检查会漏掉 → 递归复制到栈溢出。
-fn canonical_for_compare(path: &Path) -> PathBuf {
-    if let Ok(p) = std::fs::canonicalize(path) {
+async fn canonical_for_compare(path: &Path) -> PathBuf {
+    if let Ok(p) = tokio::fs::canonicalize(path).await {
         return p;
     }
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
@@ -876,11 +1805,13 @@ fn canonical_for_compare(path: &Path) -> PathBuf {
             tail.push(name.to_os_string());
         }
         cur = parent;
-        if cur.exists() {
+        if tokio::fs::try_exists(cur).await.unwrap_or(false) {
             break;
         }
     }
-    let mut out = std::fs::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
+    let mut out = tokio::fs::canonicalize(cur)
+        .await
+        .unwrap_or_else(|_| cur.to_path_buf());
     for name in tail.iter().rev() {
         out.push(name);
     }
@@ -904,20 +1835,29 @@ fn replace_backup_path(dest: &Path) -> PathBuf {
 }
 
 async fn remove_any(path: &Path) {
-    let _ = if tokio::fs::metadata(path)
-        .await
-        .map(|m| m.is_dir())
-        .unwrap_or(false)
-    {
-        tokio::fs::remove_dir_all(path).await
-    } else {
-        tokio::fs::remove_file(path).await
+    let Ok(meta) = tokio::fs::symlink_metadata(path).await else {
+        return;
     };
+    if crate::unsendable::is_link(&meta.file_type()) {
+        let _ = tokio::fs::remove_file(path).await;
+    } else if meta.is_dir() {
+        let _ = tokio::fs::remove_dir_all(path).await;
+    } else {
+        let _ = tokio::fs::remove_file(path).await;
+    }
 }
 
-async fn copy_recursive(src: &Path, dest: &Path) -> Result<(), (StatusCode, String)> {
-    let meta =
-        std::fs::metadata(src).map_err(|e| (StatusCode::NOT_FOUND, format!("读取源失败: {e}")))?;
+async fn copy_recursive(
+    src: &Path,
+    dest: &Path,
+    include_hidden: bool,
+) -> Result<(), (StatusCode, String)> {
+    let meta = tokio::fs::symlink_metadata(src)
+        .await
+        .map_err(|e| (StatusCode::NOT_FOUND, format!("读取源失败: {e}")))?;
+    if crate::unsendable::is_link(&meta.file_type()) {
+        return Err((StatusCode::FORBIDDEN, "不能复制符号链接".into()));
+    }
     if meta.is_dir() {
         tokio::fs::create_dir_all(dest)
             .await
@@ -931,8 +1871,24 @@ async fn copy_recursive(src: &Path, dest: &Path) -> Result<(), (StatusCode, Stri
                 format!("读取源目录失败: {e}"),
             )
         })? {
-            let child_dest = dest.join(entry.file_name());
-            Box::pin(copy_recursive(&entry.path(), &child_dest)).await?;
+            let file_type = entry.file_type().await.map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("读取源目录项失败: {e}"),
+                )
+            })?;
+            if crate::unsendable::is_link(&file_type) {
+                continue;
+            }
+            let name = entry.file_name();
+            let name_lossy = name.to_string_lossy();
+            if crate::server::is_internal_temp_component(&name_lossy)
+                || (!include_hidden && crate::server::is_hidden_component(&name_lossy))
+            {
+                continue;
+            }
+            let child_dest = dest.join(name);
+            Box::pin(copy_recursive(&entry.path(), &child_dest, include_hidden)).await?;
         }
         Ok(())
     } else {
@@ -1077,6 +2033,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 只读共享项：对端仍能 PROPFIND/GET，但所有写方法（PUT/DELETE/MKCOL/MOVE/COPY/LOCK）
+    /// 在方法分派前就被 403 挡下，文件原样不动；本机回环不受此限制。
+    #[tokio::test]
+    async fn readonly_share_blocks_remote_webdav_writes_but_allows_reads() {
+        let root = fixture_root();
+        let (state, share_id) = local_state_with_share(root.clone());
+        {
+            let mut config = state.config.lock();
+            let share = config.shares.iter_mut().find(|s| s.id == share_id).unwrap();
+            share.broadcast_enabled = true;
+            share.allow_write_back = false;
+        }
+        let (tx, _rx) = tokio::sync::mpsc::channel::<crate::ws::events::WsEvent>(8);
+        state.ws.register("peer-ro", tx);
+
+        let status = dispatch_for_test(
+            state.clone(),
+            Caller::Peer("peer-ro".into()),
+            &share_id,
+            "hello.txt",
+            Method::GET,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "只读仍允许读取");
+        let status = dispatch_for_test(
+            state.clone(),
+            Caller::Peer("peer-ro".into()),
+            &share_id,
+            "",
+            Method::from_bytes(b"PROPFIND").unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::MULTI_STATUS, "只读仍允许列目录");
+
+        for method in ["PUT", "DELETE", "MKCOL", "MOVE", "COPY", "LOCK"] {
+            let status = dispatch_for_test(
+                state.clone(),
+                Caller::Peer("peer-ro".into()),
+                &share_id,
+                "hello.txt",
+                Method::from_bytes(method.as_bytes()).unwrap(),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "只读共享项必须拒绝对端 {method}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(root.join("hello.txt")).unwrap(),
+            b"hello world",
+            "被拒绝的写请求不能改动文件"
+        );
+
+        // 共享方自己（本机回环）仍可写：只读策略只约束对端。
+        state.config.lock().shares[0].allow_write_back = true;
+        let status = dispatch_for_test(
+            state.clone(),
+            Caller::Local,
+            &share_id,
+            "hello.txt",
+            Method::PUT,
+        )
+        .await;
+        assert_ne!(status, StatusCode::FORBIDDEN);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn dot_and_empty_segments_are_the_share_root() {
         for yes in ["", "/", ".", "./", ".//", "/./"] {
@@ -1143,6 +2169,8 @@ mod tests {
                 &hello,
                 &destination("/hello.txt"),
                 false,
+                false,
+                &state.dav_locks,
             )
             .await
         })
@@ -1164,6 +2192,8 @@ mod tests {
                 &nested,
                 &destination("/sub"),
                 false,
+                false,
+                &state.dav_locks,
             )
             .await
         })
@@ -1184,6 +2214,8 @@ mod tests {
                 &root.join("sub"),
                 &destination("/sub/copy"),
                 true,
+                false,
+                &state.dav_locks,
             )
             .await
         })
@@ -1352,10 +2384,19 @@ mod tests {
             .unwrap_or_default()
             .to_string();
         assert!(
-            dav.contains('1'),
-            "OPTIONS 必须声明 DAV 能力（BC 靠它判断这是 WebDAV）：status={} headers={:?}",
+            dav.contains("1,2"),
+            "OPTIONS 必须声明 DAV class 1,2（支持独占写锁）：status={} headers={:?}",
             resp.status(),
             resp.headers()
+        );
+        let allow = resp
+            .headers()
+            .get(header::ALLOW)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            allow.contains("LOCK") && allow.contains("UNLOCK"),
+            "Allow 必须列出 LOCK/UNLOCK：{allow:?}"
         );
 
         let resp = client
@@ -1442,6 +2483,15 @@ mod tests {
         assert_eq!(resp.status(), HttpStatus::PARTIAL_CONTENT);
         assert_eq!(resp.headers()["content-range"], "bytes 0-2/7");
         assert_eq!(resp.text().await.unwrap(), "wri");
+
+        let resp = client
+            .get(&file_url)
+            .header("Range", "bytes=99-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), HttpStatus::RANGE_NOT_SATISFIABLE);
+        assert_eq!(resp.headers()["content-range"], "bytes */7");
 
         // 覆盖写回：文件已存在 → 204，内容换新。
         let resp = client
@@ -1720,5 +2770,673 @@ mod tests {
         assert!(root.join("sub").is_dir(), "目录必须原样还在");
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn hidden_dav_paths_require_share_opt_in() {
+        let root = fixture_root();
+        std::fs::write(root.join(".env"), b"SECRET=1").unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git").join("config"), b"[core]").unwrap();
+        let (state, share_id) = local_state_with_share(root.clone());
+        let caller = Caller::Local;
+
+        for (rel, method) in [
+            (".env", Method::GET),
+            (".env", Method::PUT),
+            (
+                ".git/config",
+                Method::from_bytes(b"PROPFIND").unwrap(),
+            ),
+        ] {
+            let status = dispatch_for_test(
+                state.clone(),
+                caller.clone(),
+                &share_id,
+                rel,
+                method.clone(),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "默认不向 DAV 暴露隐藏路径: {method} {rel}"
+            );
+        }
+        assert_eq!(std::fs::read(root.join(".env")).unwrap(), b"SECRET=1");
+
+        let propfind = |depth: &'static str| {
+            Request::builder()
+                .method(Method::from_bytes(b"PROPFIND").unwrap())
+                .uri(format!("/dav/{share_id}/"))
+                .header("depth", depth)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let resp = dispatch(
+            state.clone(),
+            caller.clone(),
+            share_id.clone(),
+            String::new(),
+            propfind("1"),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::MULTI_STATUS);
+        let xml = String::from_utf8_lossy(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .to_string();
+        assert!(xml.contains("hello.txt"), "普通项应出现: {xml}");
+        assert!(
+            !xml.contains(".env") && !xml.contains(".git"),
+            "默认 PROPFIND 不应列出隐藏项: {xml}"
+        );
+
+        state.config.lock().shares[0].include_hidden = true;
+        let status = dispatch_for_test(
+            state.clone(),
+            caller.clone(),
+            &share_id,
+            ".env",
+            Method::GET,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let resp = dispatch(
+            state.clone(),
+            caller.clone(),
+            share_id.clone(),
+            String::new(),
+            propfind("1"),
+        )
+        .await;
+        let xml = String::from_utf8_lossy(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .to_string();
+        assert!(
+            xml.contains(".env") && xml.contains(".git"),
+            "开启后 PROPFIND 应列出隐藏项: {xml}"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn copy_and_propfind_skip_links_and_reject_linked_paths() {
+        let root = fixture_root();
+        let outside =
+            std::env::temp_dir().join(format!("orbdrop_dav_outside_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"outside secret").unwrap();
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("inside.txt"), b"inside").unwrap();
+        let link = src.join("link");
+        if !crate::unsendable::make_link_for_test(&link, &outside) {
+            eprintln!("这台机器造不出目录链接，跳过链接复制回归");
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::remove_dir_all(&outside);
+            return;
+        }
+
+        // copy_recursive 必须跳过链接：不能把 outside/secret.txt 带进目标，也不能回环。
+        let dest = root.join("copy");
+        copy_recursive(&src, &dest, false).await.expect("复制普通目录");
+        assert!(dest.join("inside.txt").exists());
+        assert!(!dest.join("link").exists(), "链接不得被复制");
+
+        let (state, share_id) = local_state_with_share(root.clone());
+        let req = Request::builder()
+            .method(Method::from_bytes(b"PROPFIND").unwrap())
+            .uri(format!("/dav/{share_id}/src"))
+            .header("depth", "1")
+            .body(Body::empty())
+            .unwrap();
+        let resp = dispatch(
+            state.clone(),
+            Caller::Local,
+            share_id.clone(),
+            "src".to_string(),
+            req,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::MULTI_STATUS);
+        let xml = String::from_utf8_lossy(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .to_string();
+        assert!(xml.contains("inside.txt"), "普通项应列出: {xml}");
+        assert!(!xml.contains("link"), "PROPFIND 不得跟随/列出链接: {xml}");
+
+        let status = dispatch_for_test(
+            state,
+            Caller::Local,
+            &share_id,
+            "src/link/secret.txt",
+            Method::GET,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "经链接访问必须拒绝");
+
+        let _ = std::fs::remove_dir(&link).or_else(|_| std::fs::remove_file(&link));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[tokio::test]
+    async fn put_respects_preconditions_keeps_orbdrop_part_and_respects_locks() {
+        let root = fixture_root();
+        let target = root.join("hello.txt");
+        let sentinel = root.join("hello.txt.orbdrop-part");
+        std::fs::write(&sentinel, b"user sentinel").unwrap();
+        let old_etag = etag_for(&std::fs::metadata(&target).unwrap());
+
+        let put = |headers: &[(&'static str, String)], body: &'static [u8]| {
+            let mut builder = Request::builder().method(Method::PUT);
+            for (k, v) in headers {
+                builder = builder.header(*k, v);
+            }
+            builder.body(Body::from(body)).unwrap()
+        };
+
+        let wrong = put(&[("if-match", "\"wrong\"".into())], b"bad write");
+        let err = write_response(&target, wrong).await.unwrap_err();
+        assert_eq!(err.0, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(std::fs::read(&target).unwrap(), b"hello world");
+        assert_eq!(
+            std::fs::read(&sentinel).unwrap(),
+            b"user sentinel",
+            "PUT 不能覆盖用户自己的 .orbdrop-part 文件"
+        );
+
+        let good = put(&[("if-match", old_etag.clone())], b"new content");
+        let resp = write_response(&target, good).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        assert_eq!(std::fs::read(&target).unwrap(), b"new content");
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"user sentinel");
+        let leftovers: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".orbdrop-put-"))
+            .collect();
+        assert!(leftovers.is_empty(), "成功落盘后不得残留临时文件: {leftovers:?}");
+
+        let existing_none_match = put(&[("if-none-match", "*".into())], b"x");
+        let err = write_response(&target, existing_none_match).await.unwrap_err();
+        assert_eq!(err.0, StatusCode::PRECONDITION_FAILED);
+
+        let brand_new = root.join("brand-new.txt");
+        let create = put(&[("if-none-match", "*".into())], b"fresh");
+        let resp = write_response(&brand_new, create).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        assert_eq!(std::fs::read(&brand_new).unwrap(), b"fresh");
+
+        // 目录/文件级租约：PUT/DELETE/MOVE/MKCOL 共用，且互相树形冲突。
+        let _lease = acquire_lease(&target).unwrap();
+        let err = delete_response(&target, &HeaderMap::new()).await.unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        let err = mkcol_response(&target, &HeaderMap::new()).await.unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        drop(_lease);
+
+        let mut bad_headers = HeaderMap::new();
+        bad_headers.insert(header::IF_MATCH, "\"bad\"".parse().unwrap());
+        let err = delete_response(&target, &bad_headers).await.unwrap_err();
+        assert_eq!(err.0, StatusCode::PRECONDITION_FAILED);
+        assert!(target.exists());
+
+        let current_etag = etag_for(&std::fs::metadata(&target).unwrap());
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert(header::IF_MATCH, current_etag.parse().unwrap());
+        let resp = delete_response(&target, &ok_headers).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        assert!(!target.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn lock_method() -> HttpMethod {
+        HttpMethod::from_bytes(b"LOCK").unwrap()
+    }
+
+    fn unlock_method() -> HttpMethod {
+        HttpMethod::from_bytes(b"UNLOCK").unwrap()
+    }
+
+    fn lockinfo() -> &'static str {
+        r#"<?xml version="1.0" encoding="utf-8" ?>
+<D:lockinfo xmlns:D="DAV:">
+  <D:lockscope><D:exclusive/></D:lockscope>
+  <D:locktype><D:write/></D:locktype>
+  <D:owner><D:href>mailto:test@example.com</D:href></D:owner>
+</D:lockinfo>"#
+    }
+
+    /// LOCK / UNLOCK 的完整生命周期：独占写锁 → 无令牌写被 423 拒 → 带 If 令牌写成功 →
+    /// 刷新 → PROPFIND 能报 lockdiscovery/supportedlock → UNLOCK 解锁。
+    #[tokio::test]
+    async fn lock_and_unlock_guard_writes_and_report_in_propfind() {
+        let (state, port, root, share_id) = serve(4170).await;
+        let client = Client::new();
+        let file_url = format!("http://127.0.0.1:{port}/dav/{share_id}/hello.txt");
+
+        let locked = client
+            .request(lock_method(), &file_url)
+            .header("Depth", "0")
+            .header("Timeout", "Second-120")
+            .body(lockinfo())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            locked.status(),
+            HttpStatus::OK,
+            "已存在的文件 LOCK 应回 200"
+        );
+        assert_eq!(locked.headers().get("timeout").unwrap(), "Second-120");
+        let lock_token = locked
+            .headers()
+            .get("lock-token")
+            .expect("LOCK 响应必须带 Lock-Token 头")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            lock_token.starts_with("<opaquelocktoken:") && lock_token.ends_with('>'),
+            "Lock-Token 形状不对: {lock_token}"
+        );
+        let body = locked.text().await.unwrap();
+        assert!(body.contains("<D:activelock>"), "{body}");
+        assert!(
+            body.contains("<D:locktoken><D:href>opaquelocktoken:"),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!("/dav/{share_id}/hello.txt")),
+            "lockroot 要指向被锁的资源: {body}"
+        );
+        assert!(
+            body.contains("<D:owner>mailto:test@example.com</D:owner>"),
+            "{body}"
+        );
+
+        // PROPFIND 同时给出 class 2 的两个活属性（BC 请求时会索要它们）。
+        let pf = client
+            .request(propfind(), &file_url)
+            .header("Depth", "0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pf.status(), HttpStatus::MULTI_STATUS);
+        let pf_body = pf.text().await.unwrap();
+        assert!(
+            pf_body.contains("<D:supportedlock>"),
+            "缺 supportedlock: {pf_body}"
+        );
+        assert!(
+            pf_body.contains("<D:lockdiscovery><D:activelock>")
+                && pf_body.contains("opaquelocktoken:"),
+            "缺 lockdiscovery 当前锁: {pf_body}"
+        );
+
+        // 没有锁令牌（或错令牌）的写操作必须 423，且不能改动磁盘。
+        let blocked = client.put(&file_url).body("blocked").send().await.unwrap();
+        assert_eq!(blocked.status(), HttpStatus::LOCKED);
+        let wrong = client
+            .put(&file_url)
+            .header("If", "(<opaquelocktoken:not-the-token>)")
+            .body("blocked")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), HttpStatus::LOCKED);
+        assert_eq!(
+            std::fs::read_to_string(root.join("hello.txt")).unwrap(),
+            "hello world"
+        );
+        let del_blocked = client.delete(&file_url).send().await.unwrap();
+        assert_eq!(del_blocked.status(), HttpStatus::LOCKED);
+
+        // 正确的 If 令牌放行 PUT。
+        let ok_write = client
+            .put(&file_url)
+            .header("If", format!("({lock_token})"))
+            .body("locked write")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_write.status(), HttpStatus::NO_CONTENT);
+        assert_eq!(
+            std::fs::read_to_string(root.join("hello.txt")).unwrap(),
+            "locked write"
+        );
+
+        // 同一路径不能再拿第二把独占锁；祖先把整棵子树锁住也与文件锁重叠。
+        let second = client
+            .request(lock_method(), &file_url)
+            .header("Depth", "0")
+            .body(lockinfo())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(second.status(), HttpStatus::LOCKED, "重复 LOCK 必须冲突");
+        let parent = client
+            .request(
+                lock_method(),
+                format!("http://127.0.0.1:{port}/dav/{share_id}/"),
+            )
+            .header("Depth", "infinity")
+            .body(lockinfo())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(parent.status(), HttpStatus::LOCKED, "父目录无限深度锁必须冲突");
+
+        // 空正文 + If 令牌 = 刷新，新租期生效且令牌不变。
+        let refreshed = client
+            .request(lock_method(), &file_url)
+            .header("If", format!("({lock_token})"))
+            .header("Timeout", "Second-60")
+            .body("")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refreshed.status(), HttpStatus::OK, "刷新锁应回 200");
+        assert_eq!(refreshed.headers().get("timeout").unwrap(), "Second-60");
+        let refreshed_body = refreshed.text().await.unwrap();
+        assert!(refreshed_body.contains(&lock_token.trim_matches(['<', '>'])));
+
+        // UNLOCK：缺头 400、错令牌 409、正确令牌 204；之后无令牌 PUT 恢复可用。
+        let missing = client
+            .request(unlock_method(), &file_url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), HttpStatus::BAD_REQUEST);
+        let bad_unlock = client
+            .request(unlock_method(), &file_url)
+            .header("Lock-Token", "<opaquelocktoken:wrong>")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_unlock.status(), HttpStatus::CONFLICT);
+        let unlocked = client
+            .request(unlock_method(), &file_url)
+            .header("Lock-Token", &lock_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unlocked.status(), HttpStatus::NO_CONTENT);
+        let after_unlock = client
+            .put(&file_url)
+            .body("after unlock")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(after_unlock.status(), HttpStatus::NO_CONTENT);
+        assert_eq!(
+            std::fs::read_to_string(root.join("hello.txt")).unwrap(),
+            "after unlock"
+        );
+
+        crate::server::stop_server(&state).await;
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 目录无限深度锁覆盖整棵子树；Depth 0 的目录锁不拦子项；LOCK 不存在的路径会像
+    /// RFC 4918 那样创建一个空资源；删除目录时锁随子树一起消失。
+    #[tokio::test]
+    async fn directory_locks_and_lock_created_resources_follow_rfc_4918() {
+        let (state, port, root, share_id) = serve(4180).await;
+        let client = Client::new();
+        let sub_url = format!("http://127.0.0.1:{port}/dav/{share_id}/sub");
+        let sub_child = format!("http://127.0.0.1:{port}/dav/{share_id}/sub/new.txt");
+
+        let locked = client
+            .request(lock_method(), &sub_url)
+            .header("Depth", "infinity")
+            .body(lockinfo())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked.status(), HttpStatus::OK);
+        let token = locked
+            .headers()
+            .get("lock-token")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        // 无令牌在锁住目录里新建文件 → 423；带令牌 → 201；锁外路径不受影响。
+        assert_eq!(
+            client.put(&sub_child).body("x").send().await.unwrap().status(),
+            HttpStatus::LOCKED
+        );
+        let inside = client
+            .put(&sub_child)
+            .header("If", format!("({token})"))
+            .body("inside")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inside.status(), HttpStatus::CREATED);
+        let outside = client
+            .put(format!("http://127.0.0.1:{port}/dav/{share_id}/outside.txt"))
+            .body("out")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(outside.status(), HttpStatus::CREATED);
+
+        // 删除被无限深度锁覆盖的目录：无令牌 423、带令牌 204，且子树上的锁一起清掉。
+        assert_eq!(
+            client.delete(&sub_url).send().await.unwrap().status(),
+            HttpStatus::LOCKED
+        );
+        let deleted = client
+            .delete(&sub_url)
+            .header("If", format!("({token})"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), HttpStatus::NO_CONTENT);
+        assert!(!root.join("sub").exists());
+        assert!(
+            state.dav_locks.covering(&share_id, "sub").is_empty(),
+            "删除目录后其上的锁不应残留"
+        );
+
+        // Depth 0 的目录锁只锁目录自身，不拦子项写入。
+        let d0_url = format!("http://127.0.0.1:{port}/dav/{share_id}/d0");
+        let mkcol = client
+            .request(HttpMethod::from_bytes(b"MKCOL").unwrap(), &d0_url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mkcol.status(), HttpStatus::CREATED);
+        let d0_lock = client
+            .request(lock_method(), &d0_url)
+            .header("Depth", "0")
+            .body(lockinfo())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(d0_lock.status(), HttpStatus::OK);
+        let d0_token = d0_lock
+            .headers()
+            .get("lock-token")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let d0_child = client
+            .put(format!("http://127.0.0.1:{port}/dav/{share_id}/d0/child.txt"))
+            .body("child")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            d0_child.status(),
+            HttpStatus::CREATED,
+            "Depth 0 目录锁不该覆盖子项"
+        );
+        assert_eq!(
+            client
+                .request(unlock_method(), &d0_url)
+                .header("Lock-Token", &d0_token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            HttpStatus::NO_CONTENT
+        );
+
+        // LOCK 一个不存在的路径：201 + 创建空占位文件；带令牌 PUT 后变成正常内容。
+        let fresh_url = format!("http://127.0.0.1:{port}/dav/{share_id}/fresh.txt");
+        let created = client
+            .request(lock_method(), &fresh_url)
+            .header("Depth", "0")
+            .body(lockinfo())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status(), HttpStatus::CREATED);
+        assert!(root.join("fresh.txt").exists());
+        assert_eq!(std::fs::metadata(root.join("fresh.txt")).unwrap().len(), 0);
+        let fresh_token = created
+            .headers()
+            .get("lock-token")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            client.put(&fresh_url).body("blocked").send().await.unwrap().status(),
+            HttpStatus::LOCKED
+        );
+        let put = client
+            .put(&fresh_url)
+            .header("If", format!("({fresh_token})"))
+            .body("fresh data")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put.status(), HttpStatus::NO_CONTENT);
+        assert_eq!(std::fs::read_to_string(root.join("fresh.txt")).unwrap(), "fresh data");
+
+        crate::server::stop_server(&state).await;
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// MOVE 需要源锁令牌；移动成功后锁跟着资源走，旧路径不再受锁保护。
+    #[tokio::test]
+    async fn move_requires_lock_token_and_moves_the_lock_with_the_resource() {
+        let (state, port, root, share_id) = serve(4190).await;
+        let client = Client::new();
+        let src_url = format!("http://127.0.0.1:{port}/dav/{share_id}/hello.txt");
+        let dst_url = format!("http://127.0.0.1:{port}/dav/{share_id}/moved.txt");
+
+        let locked = client
+            .request(lock_method(), &src_url)
+            .header("Depth", "0")
+            .body(lockinfo())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked.status(), HttpStatus::OK);
+        let token = locked
+            .headers()
+            .get("lock-token")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        let move_method = HttpMethod::from_bytes(b"MOVE").unwrap();
+        let blocked = client
+            .request(move_method.clone(), &src_url)
+            .header("Destination", &dst_url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), HttpStatus::LOCKED, "MOVE 源被锁时无令牌必须拒");
+        assert!(root.join("hello.txt").exists() && !root.join("moved.txt").exists());
+
+        let moved = client
+            .request(move_method, &src_url)
+            .header("Destination", &dst_url)
+            .header("If", format!("({token})"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(moved.status(), HttpStatus::CREATED);
+
+        // 锁搬到了新路径：新路径无令牌写 423、带令牌可写；旧路径反而不再被锁。
+        assert_eq!(
+            client.put(&dst_url).body("x").send().await.unwrap().status(),
+            HttpStatus::LOCKED
+        );
+        assert_eq!(
+            client
+                .put(&dst_url)
+                .header("If", format!("({token})"))
+                .body("moved write")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            HttpStatus::NO_CONTENT
+        );
+        assert_eq!(
+            client.put(&src_url).body("new file").send().await.unwrap().status(),
+            HttpStatus::CREATED
+        );
+        assert_eq!(
+            client
+                .request(unlock_method(), &dst_url)
+                .header("Lock-Token", &token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            HttpStatus::NO_CONTENT
+        );
+
+        crate::server::stop_server(&state).await;
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn lock_store_sweeps_expired_locks_and_refuses_overlap() {
+        let store = DavLockStore::default();
+        let lock = store
+            .acquire("s", "a.txt", false, false, None, 60)
+            .unwrap();
+        assert_eq!(store.covering("s", "a.txt").len(), 1);
+        assert_eq!(store.covering("s", "a.txt").len(), 1);
+        assert!(
+            store.acquire("s", "a.txt", false, false, None, 60).is_err(),
+            "同路径第二把独占锁必须冲突"
+        );
+        assert!(
+            store.acquire("s", "", true, true, None, 60).is_err(),
+            "父目录无限深度锁与子文件锁重叠"
+        );
+        // 过期后自动清掉：覆盖查询为空，原令牌也不能再 UNLOCK。
+        store.inner.lock()[0].expires_at = Instant::now() - Duration::from_secs(1);
+        assert!(store.covering("s", "a.txt").is_empty());
+        assert!(!store.unlock("s", "a.txt", &lock.token));
+        assert!(store
+            .acquire("s", "a.txt", false, false, None, 60)
+            .is_ok());
     }
 }

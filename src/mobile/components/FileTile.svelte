@@ -1,8 +1,19 @@
 <script lang="ts">
-  import Icon from "$lib/components/Icon.svelte";
-  import { fileIcon, kindOf } from "../util";
+  import FileIcon from "$lib/components/FileIcon.svelte";
 
-  let { name, isDir = false }: { name: string; isDir?: boolean } = $props();
+  let {
+    name,
+    isDir = false,
+    path = "",
+    version = "",
+  }: {
+    name: string;
+    isDir?: boolean;
+    /** 本机路径：是图片就给图标位画方形缩略图（收件行传）。 */
+    path?: string;
+    /** 内容版本（大小 / 修改时间）：变了才重读缩略图。 */
+    version?: string | number;
+  } = $props();
 </script>
 
-<span class="ftile {isDir ? "folder" : kindOf(name)}"><Icon name={fileIcon(name, isDir)} /></span>
+<span class="ftile material"><FileIcon {name} {isDir} {path} {version} size="calc(21 * var(--u))" /></span>

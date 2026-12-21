@@ -58,6 +58,20 @@ export function isImageName(name: string): boolean {
   return dot >= 0 && IMAGE_EXTS[name.slice(dot + 1).toLowerCase()] === true;
 }
 
+/**
+ * 图片消息的后端上限（`src-tauri/src/blobs.rs::MAX_IMAGE_BYTES`，8 MB）：
+ * 字节是内联 base64 走的，超了会当场拒绝 —— 两处必须同一个数。
+ */
+export const MAX_CHAT_IMAGE_BYTES = 8 * 1024 * 1024;
+
+/**
+ * 这份文件能不能作为**图片消息**发送：扩展名在后端认得的名单里，且不超过 8 MB。
+ * 系统分享分流用：符合的走图片消息，其余（大图、HEIC/RAW、视频、文档……）走文件推送。
+ */
+export function canSendAsImageMessage(name: string, size: number): boolean {
+  return size > 0 && size <= MAX_CHAT_IMAGE_BYTES && isImageName(name);
+}
+
 /** 框里有没有值得发的东西（两段空白文字不算）。 */
 export function hasContent(segs: readonly ComposerSeg[]): boolean {
   return segs.some((s) => (s.kind === 'image' ? true : s.text.trim() !== ''));

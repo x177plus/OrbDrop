@@ -1,6 +1,7 @@
 <script lang="ts">
   import Sheet from "../components/Sheet.svelte";
   import Icon from "$lib/components/Icon.svelte";
+  import EmptyState from "$lib/components/EmptyState.svelte";
   import * as api from "$lib/api";
   import * as store from "../store.svelte";
   import * as shares from "$lib/stores/shares.svelte";
@@ -112,7 +113,7 @@
 
 <Sheet title={name} desc={meta} label={t('共享内容操作')} onClose={onClose}>
   {#if !share}
-    <div class="empty"><Icon name="folder" /><p>{t('共享项已不存在')}</p></div>
+    <EmptyState icon="folder" title={t('共享项已不存在')} />
   {:else}
     {#if !isDir}
       <button class="opt" type="button" onclick={() => void open()}>

@@ -174,6 +174,10 @@ pub async fn register(
         info!("LocalSend register 来自本机自身，忽略登记");
         return Json(localsend::info_response(&state)).into_response();
     }
+    if state.is_blocked(&localsend::id_for_fingerprint(&identity)) {
+        info!("LocalSend register 身份已被拉黑，忽略登记");
+        return Json(localsend::info_response(&state)).into_response();
+    }
 
     let now = Instant::now();
     let peer = localsend::LocalSendPeer {
@@ -384,6 +388,10 @@ pub async fn prepare_upload(
         return summary_error_status(StatusCode::FORBIDDEN, "Self");
     }
     let sender_id = localsend::id_for_fingerprint(&identity);
+    if state.is_blocked(&sender_id) {
+        info!(%sender_id, "LocalSend prepare-upload 被拒：发送方已被拉黑");
+        return summary_error_status(StatusCode::FORBIDDEN, "Blocked");
+    }
     let alias = clean_alias(&body.info.alias);
 
     // 对端可能直接调 prepare-upload（手动 IP / 没先 register）：把这条发送方也登记进
@@ -663,6 +671,10 @@ pub async fn upload(
             return summary_error_status(StatusCode::CONFLICT, "Too many attempts")
         }
     };
+    if state.is_blocked(&ticket.sender_id) {
+        fail_upload(&state, &ticket, false);
+        return summary_error_status(StatusCode::FORBIDDEN, "Blocked");
+    }
 
     // 声明长度能提前拒绝一个明显超大的请求，但**不能**当作校验依据：只有实际写到的
     // 字节数才算数。

@@ -1,6 +1,7 @@
 # OrbDrop P1 实现指南
 
 > ⚠️ **后续改动（拖放镜像那一批）**：本文 §「拖拽下载」里写的"小项提前转存到 `staging` / 大项走 OLE 虚拟文件"**已经不是现在的实现** —— 那两条路连同验证开关已整体删除，对端项统一走 CFAPI 镜像（本地占位符 + 按需拉字节，`src/mirror/`）。本节余下的结论里仍然成立的是：`/shares` 的 `isDir` 必须报真元数据、`/file` 的空 `path` 要走"共享项根自身"、跨进程拖放只有 OLE 一条路。详见 `docs/cfapi-mirror.md`。
+> **术语现状（2026-12-21）**：本文和代码注释里的“推送”是 P1 时期的内部/历史命名；当前没有独立的「推送」入口或页面，文件/文件夹发送统一经会话输入框「＋」作为**文件消息**发出（后端 `push_*`、`/push/*`、`push://*` 命名保留）。现状见 `docs/feature-status.md`。
 > P1 目标：局域网完整双路径传输链路——发现、配对、推送、断点续传、变更通知、开机自启。P0 单机版在此基础上连成真正的双机链路。
 
 ## 1. P1 范围
@@ -506,6 +507,12 @@ ODBF 2                                   ← 魔数 + 十进制版本（版本�
 
 > `/push/invite`、`/push/report`、`/push/download` 三条都在**公开**路由面上（不带 auth 中间件），
 > 认人规则写在各自的 handler 里；它们仍挂在 CORS 之外的那套 REST 命名空间里，与 WebDAV 面互不影响。
+>
+> `/push/invite`、`/push/upload/invite`、`/push/stream` 的 64 MiB 清单 JSON 走
+> `server::json_stream` 流式解析：请求体经有界通道送进 `spawn_blocking` 里的
+> `serde_json::Deserializer::from_reader`，不再把整份原始 64 MiB 缓冲进内存；清单文件数、
+> 路径长度、单文件大小与总量上限在反序列化阶段提前触发（仍回 413），提前中止读取。
+> `/push/upload/invite` 的 token 校验与 `/push/stream` 的字节上限仍在解析前由中间件/流上闸门把关。
 
 ### 状态机
 
@@ -1164,8 +1171,9 @@ ws/session.rs + heartbeat.rs + events.rs
 2. 连接池：每设备一条长连接；设备状态以真实 WS 会话为准（`WsManager::has_connection`）
 3. 长连接**只由用户点「连接」或启动恢复建立**（F-16）：配对只确立"已配对"关系，不碰链路。
    - 配对完成、mDNS 发现、5s 探活 —— 一律**不拨号**（前两条只补齐地址/在线状态）
-   - 任一台点「连接」= `ws::ensure_link_now`：带 `manual=1` 拨号；被拨号的那一侧、
-     两端同时点、对端点过「断开」，都能靠这条路径连回来
+   - 任一台点「连接」：先走 `/link/request` 同意制（F-16a），本机接受后 `link::accept`
+     撤销暂停并回 200，发起方再以 `manual=1` 拨号（`manual=1` 仅作老版本兼容信号，
+     新版本暂停期间不再凭它绕过确认）；被拨号的那一侧、两端同时点也走这条路
    - **启动恢复** = `ws::restore_links_on_startup`（`lib::setup_server_task` 里调用）：
      地址簿里 `paired && autoConnect` 的设备逐个拨回来，**不带** `manual=1`（本机自己的
      记忆，不替对端解除它的「断开」）。地址还没到就等——拨号循环拿到地址（mDNS/探活）
@@ -1175,8 +1183,8 @@ ws/session.rs + heartbeat.rs + events.rs
      `AppState::set_link_intent`（`LinkIntent::Wanted` / `LinkIntent::Paused`）——
      分头写早晚写出"本机不拨、却照收对端的自动重拨"。写点在**事情发生的那一刻**
      （链路建立：出站会话 `spawn_outbound_link`、入站会话 `run_inbound_session`，两侧
-     对称；点「断开」：`disconnect_peer`；点「连接」：`connect_peer`；对端带 `manual=1`
-     拨进来：`events_ws_handler`），不是退出时 —— 强杀进程/断电/任务管理器结束都不会丢
+     对称；点「断开」：`disconnect_peer`；点「连接」：`connect_peer`；接受对端请求：
+     `link::accept`），不是退出时 —— 强杀进程/断电/任务管理器结束都不会丢
    - 「断开」= 断链 + 本机暂停（`WsManager::pause` / `set_link_intent(Paused)`）：
      **连接由单任务持有**，丢掉事件发送端即关掉 socket，对端立刻看到掉线；此后对端那个
      拨号循环的重拨被 `events_ws_handler` 拒（403），否则点"断开"一秒后就被对端撤销。
@@ -1280,7 +1288,7 @@ autostart.rs
 ☐ 配对：A 显示 6 位码（2 分钟倒计时）→ B 输入 → 双向确认 → token 交换 → 设备变"已配对"
 ☐ 配对超时：2 分钟未配对 → 码自动失效
 ☐ 长连接：配对**不**建链（设备停在"已配对"），点「连接」才建立 WS → 设备变"长连接"；「断开」→ 双方都回到"已配对"且对端重拨被拒；任一端点「连接」→ 恢复
-☐ 重启恢复：处于长连接时关掉 App（两端任一为长连接即可）→ 重新启动 → 链接自己接回来（设备行回到"长连接"，不用再点「连接」）；点过「断开」的设备重启后仍是"已配对"，且**对端不许把它拨回来**（对端还记着上次的长连接，它看到本机上线就会拨 —— 本机的暂停要能拒绝它，`manual=1` 除外）
+☐ 重启恢复：处于长连接时关掉 App（两端任一为长连接即可）→ 重新启动 → 链接自己接回来（设备行回到"长连接"，不用再点「连接」）；点过「断开」的设备重启后仍是"已配对"，且**对端不许把它拨回来**（对端还记着上次的长连接，它看到本机上线就会拨 —— 本机暂停拒绝一切对端拨入，包括 `manual=1`；对端用户点「连接」必须先经本机接受 `/link/request`）
 ☐ 重启恢复（对端也重启）：两端都关掉再先后启动 → 先起的那台自动拨、后起的接上，两端都回到"长连接"
 ☐ 后台任务不 panic：同步命令（点「连接」/「同意接收推送」）触发的 spawn 在无 Tokio 运行时下只记日志
 ☐ 解除配对：任一端解除 → 双方凭据都清、长连接断开；两端设备行都保留为"未绑定"（仍在线）或留在列表下方的"离线"行（对方离线时），可再次配对（HTTP `POST /unpair`，不依赖长连接）
@@ -2539,8 +2547,8 @@ daemon 线程的 `run()` 在通道断开后只是不再收命令、**照旧活�
 - 发起方 `POST /link/request`（带 token，公开面上没有就 401）→ 对端 `link://request` 挂一条带
   「接受/拒绝」的通知（60s 自动作废）→ **接受**回 200，发起方随即拨号（`manual=1`）；
   拒绝/超时回 403 + 原因，本机落成 `LinkState::Stopped{ PeerRejected }`（设备行写明，再点一次＝重发）；
-- **接受＝对端那次「断开」的撤销**：`ws.resume` + `set_link_intent(Wanted)`（与收到 `manual=1` 那条路同一套），
-  否则"我同意了它却还被 403 挡着"；
+- **接受＝对端那次「断开」的撤销**：`ws.resume` + `set_link_intent(Wanted)`；这是暂停后能恢复的唯一路径
+  （`events_ws_handler` 不再接受裸 `manual=1` 绕过确认），否则"我同意了它却还被 403 挡着"；
 - **送不到就退回旧行为**（对端不在网上 / 老版本没有这个端点）：直接拨号。**404/405 必须单独认出来**
   （`outcome_of_status`：`reqwest` 不会因非 2xx 就报错，判错一档就会把老版本对端显示成"对方拒绝"）；
 - 发起方的等待是 `link://request_sent` 挂出的「等待对方同意」卡片（「取消」→ `POST /link/request/withdraw`）；
@@ -4797,3 +4805,80 @@ dirty_remote = 最近探测到的远端 rev != 本地副本基于的 rev
 
 - `npm run check` 0 errors / 1 既有 warning（`RemarkDeviceSheet`）；`npm run check:i18n` 通过（删掉两条因合并而不再使用的英文词条）。
 - 真 Chromium（dev，393×852，假 IPC）：`chat_snapshot` 带一条 `sending: true, pct: 42` 的文件消息时，收件页出现「进行中 1 个」、进度条 42%、「发送至 客厅台式机」「传输中 42%」，下面照常列「已接收文件」；页签只有三个，「收件」角标 = 1 条已接收 + 1 条进行中 = 2。换成没有进行中行的快照后，「进行中」整段不画，收件空态正常显示。
+
+## 53. 文件推送离线队列（F-53，2026-12-18）
+
+### 行为
+
+- **入队**：`push_paths` 的普通 OrbDrop 推送目标离线（`!online || ip 为空 || port == 0`）不再当场失败，落 `TargetState::Queued`（界面「等待发送」）；其余在线目标照常发邀请。上传到共享项（`dest.is_some()`）与 LocalSend 目标保持原行为（离线即失败）。
+- **不变就一直在队列里**：排队目标不设过期；`push_out.json` 的 `OutJob` 额外保存 `manifest`（文件路径 / 大小 / mtime）、`items`（源路径 + 覆盖名）、`at`（时间线位置），`PushJob` 同步持有；`PushOutStore::expired` 跳过批次里仍是 `queued` 的任务。重启时 `restore_outbound` 按批次状态恢复任务与源监视。
+- **源变化就取消**：`transfer::watch` 的监视条件扩为 `Queued | Invited`（`batch_needs_watch`，仅 OrbDrop 目标）；`notify` 收到任一非 Access 事件就 `cancel_push_batch_with` 整批取消。对端上线后、发邀请前还会用 `manifest_for_named_paths(&job.items)` 重建清单并与入队那份比对（文件集合 / 大小 / mtime / 解析后源路径 / is_dir / name）；对不上则取消这一批（原因「源文件已变化，本机已取消」）。
+- **对端上线自动发**：新增 `transfer::flush_queued_pushes` / `flush_all_queued_pushes`（与 `chat::flush_queued` 同一套单飞闸门 `begin_flush/end_flush`）：校验源 → `update_status(Invited)` → `batch_set(Invited)` → 重发 `PushInvite`（带原 `manifest`、`at` 与当前设备身份）。触发点与离线消息一致：`state.set_peer_online`、入站自报地址 / `apply_verified_address`、探活每拍（链路活着 / 探通）、WS 入站 / 出站会话建立、反向中转路由记录到达、本机切回在线、启动恢复后。
+- **邀请送不到也退回队列**：`deliver_invite_http` 区分 `InviteFailure::Unreachable`（网络错误 / 5xx / 408 / 429）与 `Rejected`（4xx / 身份指纹不符 / 响应坏）；普通推送遇到前者或 WS 写失败时 `requeue_push_invite` 把 `Invited` 退回 `Queued`，上传到共享项仍直接失败。
+- **取消**：卡片 / 会话气泡的取消对 `Queued` 同样可用（`outgoingWaitingInvites` 含 `queued`）；`cancel_push_with` 对排队目标只清本机 job 与批次状态，不向对端发 `PushDone`；`cancel_push_batch_with` 沿用 `is_waiting()`（含 `Queued`）。
+
+### 界面
+
+- `PushTargetState` 加 `queued`；桌面卡片标题「等待发送（n 项）/ 等待发送 · 名称」、逐台状态「等待发送」、可取消；源变化取消时 toast / 行内显示后端原因。
+- 文件气泡状态：一对一「等待发送」，群发 / 群聊「等待发送」或「n 台等待发送」；移动端文件气泡改读 `fileStatusText`（不再一律写传输中百分比）。
+- 入口不再把离线 OrbDrop 设备滤掉：桌面 `App.requestPushMany` / `sendDroppedToConvo` / `ConvoPanel.liveTargets`，移动端 `sendFilesToConvo` / `ChatScreen.liveCount` / `ShareTargetSheet`；LocalSend 离线目标仍过滤掉。
+
+### 校验
+
+- `cargo test --lib transfer::`：76 passed（含 `push_out::queued_source_snapshot_survives_a_restart`、`queued_targets_never_expire`、`watch::a_changed_source_cancels_the_queued_push`、`waiting_invites_filter_by_peer_and_state` 排除排队目标等）。
+- `cargo test --test p1_integration offline_file_push`：两条通过（离线入队 → 模拟重启恢复 → 上线自动送达；源变化后上线复核取消）。
+- `cargo test --test p1_integration an_undelivered_invite`：邀请送不到退回排队通过；`multi_device_push`（离线目标排队 + 手动取消 + 全不存在才报错）及既有推送用例通过。
+- `npm run check:i18n` 通过；`npm run check` 0 errors / 1 既有 warning（`RemarkDeviceSheet`）。
+
+## 54. Windows 防火墙首次运行放行（N-06，2026-12-19）
+
+### 行为
+
+- 发行形态是单文件绿色 exe（`tauri build --no-bundle`，没有安装器），所以 N-06 走**首次运行**路径而不是安装包预加规则。
+- 启动后后端按当前程序路径检测 Windows 防火墙：是否存在**入站、Allow、Enabled、覆盖 Any/Domain/Private 网络**且 `Program` 等于当前 exe 的规则；Windows 自己弹窗点「允许」生成的规则（显示名常是 `orbdrop.exe`）同样认。已有规则时静默通过，不弹应用内提示。
+- 缺失时由右上角角标计数；面板展开后弹「允许局域网访问本机」授权框（`ModalDialog`），说明规则按程序路径绑定、不依赖端口号。
+  - 「允许访问」→ 经 UAC 提权运行 `New-NetFirewallRule -Name OrbDrop-<路径哈希> -DisplayName "OrbDrop (<路径哈希>)" -Direction Inbound -Action Allow -Program <当前 exe> -Profile Domain,Private -Enabled True`（不含端口参数）。取消 UAC 会显示「已取消管理员授权，未添加防火墙规则」。
+  - 「稍后」/ 关闭弹窗 → 把当前 exe 路径写入 `Config::firewall_prompted_exe`（`config.toml` 的 `firewallPromptedExe`），同一路径下次启动不再自动弹；换路径（挪动便携版）会重新提示。
+- 设置页「本机」卡片始终显示状态：已放行（按程序路径）/ 尚未放行 / 检查失败原因，并可在未放行时点「允许访问」补加。非 Windows 平台后端返回 `supported: false`，不显示入口。
+
+### 实现位置
+
+- `src-tauri/src/firewall.rs`：状态模型、路径归一化（忽略大小写与斜杠）与稳定规则名（SHA-256 前 4 字节）；PowerShell 检测脚本（`Get-NetFirewallApplicationFilter` → `Get-NetFirewallRule`）用 `-EncodedCommand` 执行、15s 超时；添加脚本走 `Start-Process -Verb RunAs -Wait -PassThru` 并捕获用户取消。
+- `src-tauri/src/lib.rs`：`firewall_status` / `firewall_allow` / `firewall_dismiss` 三个 Tauri 命令（PowerShell 放 `spawn_blocking`，不占运行时）。
+- `src-tauri/src/config.rs`：`firewall_prompted_exe`（`#[serde(default)]`，旧配置读成 `None`）。
+- `src/lib/stores/firewall.svelte.ts` + `src/App.svelte`：首次运行授权弹窗；`SettingsPanel.svelte`：状态行与补加按钮；`en/desktop-settings.json`：英文译文。
+
+### 校验
+
+- `cargo test --lib firewall::`（4 passed）：路径/规则名哈希稳定且路径敏感；提示条件（未放行/已放行/已稍后/检查失败/不支持）；添加脚本单引号转义与 `-Program $exe`、无 `-LocalPort`；`probe` 实际执行 PowerShell 脚本并解析结果。
+- `cargo test --lib firewall_prompted_exe`（1 passed）：旧配置默认 `None` + `firewallPromptedExe` 落盘 round-trip。
+- 实机（隔离数据目录 + 独立端口 + CDP）：
+  - 无规则的 exe 副本：`firewall_status` 返回 `allowed:false, needsPrompt:true`；展开面板出现授权框；点「稍后」写入 `firewallPromptedExe`，重启后 `prompted:true, needsPrompt:false` 且不再弹；设置页显示「尚未放行」+「允许访问」。
+  - 已有系统规则的 `target/debug/orbdrop.exe`：`allowed:true, needsPrompt:false`；设置页显示「已放行（按程序路径）/已允许」；`firewall_allow` 幂等返回 Ok，不触发 UAC。
+- 添加脚本用 `New-NetFirewallRule … -WhatIf` 验证参数与语法（exit 0）；`Start-Process -EncodedCommand` 编码参数传递做了非提权演练（exit 0）。**未在非管理员会话自动点击真实 UAC**（避免弹 UAC / 修改机器防火墙），真实提权写规则需手动验收一次。
+- `npm run check`（0 errors / 1 既有 warning）、`npm run check:i18n`、`npm run build` 通过。
+
+## 55. 共享项隐藏文件策略（默认忽略、共享项显式开启）
+
+### 行为
+
+- 远程共享面统一按“点开头（`.`）算隐藏”处理：`/tree`、`/file`、`/stat`、`/entry DELETE`、`/history`、`/s/` 共享链接、`/dav`、上传到共享项，以及目录 ZIP 打包。默认 `include_hidden = false`，隐藏项不出现在列表/打包中，按精确路径访问返回 404，也不能被写入/删除。
+- 例外：用户**显式把隐藏文件/目录本身登记为共享项**（共享根就是 `.env` / `.git`），根本身始终可达；根下的隐藏子项仍由开关控制。
+- 每个共享项可在右键/移动端共享项操作表切换「包含隐藏文件」。打开后该共享项的远程浏览、下载链接、DAV 与上传才接受隐藏路径，目录 ZIP 也把隐藏子项打进去；关闭时立刻恢复隐藏。开关落盘到 `ShareItem::include_hidden`（`config.toml` 的 `includeHidden`），旧配置缺项按 `false` 读，兼容旧版本。
+- ZIP 条目名统一净化：反斜杠替换为 `_`、控制字符/Windows 非法字符替换、拒绝 `.`/`..`/空名，避免 POSIX 文件名在 Windows 解压时形成路径穿越；磁盘上的真实文件名不变。
+
+### 实现位置
+
+- `src-tauri/src/server/mod.rs`：`is_hidden_component` / `share_path_has_hidden_component` / `share_rel_path_visible`，作为所有远程面的统一可见性规则。
+- `src-tauri/src/config.rs`：`ShareItem::include_hidden`（`#[serde(default)]`）；`src/lib/types.ts` / `api.ts` / `stores/shares.svelte.ts`：`includeHidden` 与 `toggleIncludeHidden`；`src-tauri/src/lib.rs`：DTO 字段、`toggle_include_hidden` 命令、探测子项数时按开关计数、`local_tree` 传开关。
+- `src-tauri/src/server/routes_share_link.rs`：入口隐藏检查、`write_zip(..., include_hidden)`、`sanitize_zip_component`。
+- `routes_tree.rs` / `routes_file.rs` / `routes_stat.rs` / `routes_history.rs` / `routes_dav.rs`：任意路径与列目录/列 ZIP 的隐藏过滤；DAV `COPY` 不再把隐藏子项复制到目标目录。
+- `src-tauri/src/transfer/mod.rs`：上传目标目录与上传清单中的隐藏路径默认拒绝。
+- `src/App.svelte` / `ContextMenu.svelte` / `LocalTab.svelte`：右键切换「包含隐藏文件」，切换后刷新本机目录树；`mobile/sheets/ShareActionsSheet.svelte`：移动端同等入口；`en/desktop-convo.json`、`en/app.json`、`en/mobile-shares.json`：英文词条。
+
+### 校验
+
+- `cargo test --lib hidden -- --test-threads=1`：隐藏路径策略、`/tree` `/file` `/stat` `/entry`、DAV 与配置旧值默认全部通过。
+- `cargo test --lib server::routes_share_link::tests -- --test-threads=1`（8 passed）：公开链接默认隐藏、开启后返回隐藏项、显式隐藏根可下载、ZIP 名称净化。
+- `cargo test --lib server::routes_file::tests -- --test-threads=1`（3 passed）、`config::tests::config_round_trip_preserves_shares_and_settings`（1 passed）、`server::routes_dav::tests` 相关回归通过。
+- `npm run check`（0 errors / 1 既有 warning）、`npm run check:i18n` 通过。

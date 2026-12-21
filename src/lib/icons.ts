@@ -165,7 +165,9 @@ export const ICONS = {
         "attrs": {
           "cx": "5",
           "cy": "12",
-          "r": "1.6"
+          "r": "1.6",
+          "fill": "currentColor",
+          "stroke": "none"
         }
       },
       {
@@ -173,7 +175,9 @@ export const ICONS = {
         "attrs": {
           "cx": "12",
           "cy": "12",
-          "r": "1.6"
+          "r": "1.6",
+          "fill": "currentColor",
+          "stroke": "none"
         }
       },
       {
@@ -181,7 +185,9 @@ export const ICONS = {
         "attrs": {
           "cx": "19",
           "cy": "12",
-          "r": "1.6"
+          "r": "1.6",
+          "fill": "currentColor",
+          "stroke": "none"
         }
       }
     ]

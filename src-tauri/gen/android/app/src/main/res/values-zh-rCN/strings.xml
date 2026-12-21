@@ -46,6 +46,10 @@
 
     <string name="clipboard_unavailable">这台设备没有系统剪贴板服务</string>
 
+    <!-- 系统分享目标（MainActivity 的 SEND / SEND_MULTIPLE）。 -->
+    <string name="share_target_label">发送到 OrbDrop</string>
+    <string name="share_no_files">没有可发送的图片或文件</string>
+
     <!-- 安卓端把自己手机上的文件/目录登记成共享项（ShareStoragePlugin）。 -->
     <string name="share_storage_unsupported">直接共享需要 Android 11 及以上</string>
     <string name="share_storage_not_granted">还没有授予「所有文件访问」权限</string>

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6,19 +7,25 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Query, State};
+use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
+use serde::de::{Error as _, SeqAccess, Visitor};
+use serde::Deserialize;
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio_util::io::ReaderStream;
 use tracing::{info, warn};
 
 use crate::net;
 use crate::server::auth::bearer_token;
+use crate::server::json_stream::limit_error;
 use crate::state::AppState;
-use crate::transfer::push_job::{DownloadTarget, InboundInvite};
-use crate::transfer::stream::StreamRequest;
+use crate::transfer::push_job::{
+    DownloadTarget, InboundInvite, MAX_INVITE_FILE_BYTES, MAX_INVITE_FILES, MAX_INVITE_PATH_BYTES,
+    MAX_INVITE_TOTAL_BYTES,
+};
+use crate::transfer::stream::{StreamRequest, StreamTask};
 use crate::transfer::{accept_invite, reject_invite_with, schedule_invite_timeout, INVITE_TTL};
 use crate::ws::events::{FileEntry, PeerInfo, WsEvent};
 use crate::ws::session::peer_id_from_token;
@@ -27,12 +34,199 @@ use crate::ws::session::peer_id_from_token;
 // Receiver side: inbound invitation
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 清单 JSON 的流式反序列化护栏
+// ---------------------------------------------------------------------------
+
+fn too_long_path<E: serde::de::Error>(len: usize) -> E {
+    E::custom(format!("路径过长（{len} 字节）"))
+}
+
+/// 清单文件路径：在把字符串收进 Vec 之前就检查长度（超限用 413 前缀）。
+struct InvitePathVisitor;
+
+impl<'de> Visitor<'de> for InvitePathVisitor {
+    type Value = String;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("文件路径字符串")
+    }
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<String, E> {
+        if value.len() > MAX_INVITE_PATH_BYTES {
+            return Err(E::custom(limit_error(format!(
+                "路径过长（{} 字节）",
+                value.len()
+            ))));
+        }
+        Ok(value.to_owned())
+    }
+    fn visit_string<E: serde::de::Error>(self, value: String) -> Result<String, E> {
+        if value.len() > MAX_INVITE_PATH_BYTES {
+            return Err(E::custom(limit_error(format!(
+                "路径过长（{} 字节）",
+                value.len()
+            ))));
+        }
+        Ok(value)
+    }
+}
+
+fn deserialize_invite_path<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer.deserialize_string(InvitePathVisitor)
+}
+
+/// `/push/stream` 任务路径：同样在入 Vec 前检查长度（普通 400 语义，不用 413 前缀）。
+struct StreamPathVisitor;
+
+impl<'de> Visitor<'de> for StreamPathVisitor {
+    type Value = String;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("文件路径字符串")
+    }
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<String, E> {
+        if value.len() > MAX_INVITE_PATH_BYTES {
+            return Err(too_long_path(value.len()));
+        }
+        Ok(value.to_owned())
+    }
+    fn visit_string<E: serde::de::Error>(self, value: String) -> Result<String, E> {
+        if value.len() > MAX_INVITE_PATH_BYTES {
+            return Err(too_long_path(value.len()));
+        }
+        Ok(value)
+    }
+}
+
+fn deserialize_stream_path<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer.deserialize_string(StreamPathVisitor)
+}
+
+#[derive(serde::Deserialize)]
+struct BoundedFileEntry {
+    #[serde(deserialize_with = "deserialize_invite_path")]
+    path: String,
+    size: u64,
+    #[serde(default)]
+    mtime: i64,
+}
+
+fn deserialize_invite_files<'de, D>(deserializer: D) -> Result<Vec<FileEntry>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct FilesVisitor;
+    impl<'de> Visitor<'de> for FilesVisitor {
+        type Value = Vec<FileEntry>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("推送文件清单数组")
+        }
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: SeqAccess<'de>,
+        {
+            let mut files = Vec::new();
+            let mut total = 0u64;
+            while let Some(entry) = seq.next_element::<BoundedFileEntry>()? {
+                if files.len() >= MAX_INVITE_FILES {
+                    return Err(A::Error::custom(limit_error(format!(
+                        "文件数超过上限（> {MAX_INVITE_FILES}）"
+                    ))));
+                }
+                if entry.size > MAX_INVITE_FILE_BYTES {
+                    return Err(A::Error::custom(limit_error(format!(
+                        "单文件大小超过上限（{} > {MAX_INVITE_FILE_BYTES}）",
+                        entry.size
+                    ))));
+                }
+                total = total.saturating_add(entry.size);
+                if total > MAX_INVITE_TOTAL_BYTES {
+                    return Err(A::Error::custom(limit_error(format!(
+                        "单批总大小超过上限（{total} > {MAX_INVITE_TOTAL_BYTES}）"
+                    ))));
+                }
+                files.push(FileEntry {
+                    path: entry.path,
+                    size: entry.size,
+                    mtime: entry.mtime,
+                });
+            }
+            Ok(files)
+        }
+    }
+    deserializer.deserialize_seq(FilesVisitor)
+}
+
+fn deserialize_invite_count<'de, D>(deserializer: D) -> Result<usize, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let count = usize::deserialize(deserializer)?;
+    if count > MAX_INVITE_FILES {
+        return Err(D::Error::custom(limit_error(format!(
+            "文件数超过上限（{count} > {MAX_INVITE_FILES}）"
+        ))));
+    }
+    Ok(count)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireStreamTask {
+    #[serde(deserialize_with = "deserialize_stream_path")]
+    path: String,
+    index: u32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireStreamRequest {
+    id: String,
+    block_size: u32,
+    #[serde(deserialize_with = "deserialize_stream_tasks")]
+    tasks: Vec<StreamTask>,
+}
+
+fn deserialize_stream_tasks<'de, D>(deserializer: D) -> Result<Vec<StreamTask>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct TasksVisitor;
+    impl<'de> Visitor<'de> for TasksVisitor {
+        type Value = Vec<StreamTask>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("块任务数组")
+        }
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: SeqAccess<'de>,
+        {
+            let mut tasks = Vec::new();
+            while let Some(task) = seq.next_element::<WireStreamTask>()? {
+                if tasks.len() >= MAX_STREAM_TASKS {
+                    return Err(A::Error::custom("任务太多"));
+                }
+                tasks.push(StreamTask {
+                    path: task.path,
+                    index: task.index,
+                });
+            }
+            Ok(tasks)
+        }
+    }
+    deserializer.deserialize_seq(TasksVisitor)
+}
+
 /// 对端 POST 过来的邀请体。
 ///
 /// 字段就是 `WsEvent::PushInvite` 那套（`type` 字段一并送过来，这里忽略掉），
 /// 只多一个 `port`：**发送方的服务端口**。请求的源端口是一次性的，回执
 /// （进度/完成）要发回它真正的服务端口。
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 pub struct InviteBody {
     invite_id: String,
     sender: PeerInfo,
@@ -41,8 +235,10 @@ pub struct InviteBody {
     size: u64,
     is_dir: bool,
     /// 发送方选了几项（>1 = 多选合并成的一条推送）。老对端不带就按一项算。
-    #[serde(default = "one_item")]
+    #[serde(default = "one_item", deserialize_with = "deserialize_invite_count")]
     count: usize,
+    /// 清单边解析边做数量/路径长度/大小上限检查；超限立即中止读取，不等整包 64 MiB 读完。
+    #[serde(deserialize_with = "deserialize_invite_files")]
     files: Vec<FileEntry>,
     /// 发送方支持的能力位（见 `WsEvent::PushInvite::caps`）。老对端不带 → 空 → 走老循环。
     #[serde(default)]
@@ -92,14 +288,26 @@ pub async fn push_invite_handler(
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<InviteBody>,
+    request: Request,
 ) -> Result<Json<InviteResponse>, (StatusCode, String)> {
-    // 本机地址簿里这台是不是"已绑定"（已配对）。**不看凭据库的单边记录**：地址簿没标
-    // paired 时发送方不会带 token，这里若按凭据库判成"已配对"就会要求一枚它不会带的
-    // token（401，邀请根本到不了）。凭据只用于"地址簿说是已配对"时的身份核验。
-    let paired = state
-        .get_peer(&body.sender.id)
-        .is_some_and(|p| p.paired);
+    let body: InviteBody =
+        crate::server::json_stream::parse_json_body(request, crate::server::MANIFEST_BODY_LIMIT)
+            .await?;
+    if state.is_blocked(&body.sender.id) {
+        info!(sender = %body.sender.id, "推送邀请被拒：发送方已被拉黑");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
+    // 统一用 AppState::is_paired（地址簿 paired 或凭据库有 token）：否则设备行被误写丢
+    // paired 标志、凭据仍在时，这里会按"未配对"免 token，而回执/下载拨号又按已配对处理，
+    // 两边信任级别不一致；发送方按同一判据会带 token，配对关系不能因行丢失降级。
+    let paired = state.is_paired(&body.sender.id);
+    // 未配对来源的邀请按来源 IP 限额，挡住脚本刷通知卡片/清单解析（正常用户远低于 30/分钟）。
+    if !paired && !crate::server::allow_public_invite(addr.ip()) {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            "推送邀请过于频繁，请稍后再试".into(),
+        ));
+    }
     // 信任等级：已配对 + 长连接在线 = 直接收（与共享项写入同一级）；已配对但当前没连 =
     // 看「已配对设备自动接收」开关；未配对 = 永远同意。
     let auto_accept_paired = state.config.lock().auto_accept_paired;
@@ -114,10 +322,6 @@ pub async fn push_invite_handler(
     }
 
     let invite_id = body.invite_id;
-    // 一条推送邀请也是"**从它那边收到了东西**"：对端能拨进来、本机拨不回去时（AP 把单播
-    // 隔开、跨段、地址过期），会话/邀请这类入站报文是它还在网上的唯一证据（见
-    // `AppState::heard`）。只对设备表里已有的行生效 —— 载荷里的 id 不配凭空造出"在线设备"。
-    state.note_heard_online(&body.sender.id);
     // `await1` = 发送方是"投递即回"那一版（见 `push_job::CAP_AWAIT`）。哪一端老，看这一行
     // 最快：**没有**这个位就是对面老 —— 那这条邀请只能按老规矩（60 秒没人处理就作废）办。
     let await_capable = body
@@ -127,22 +331,6 @@ pub async fn push_invite_handler(
     info!(
         %invite_id, sender = %body.sender.name, name = %body.name, paired, auto, await1 = await_capable,
         "inbound push invite (http)"
-    );
-
-    crate::ws::emit_ui(
-        &state,
-        crate::ws::events::ui::PUSH_INVITE,
-        &serde_json::json!({
-            "inviteId": invite_id,
-            "sender": { "id": body.sender.id, "name": body.sender.name },
-            "name": body.name,
-            "size": body.size,
-            "isDir": body.is_dir,
-            "count": body.count,
-            "auto": auto,
-            // 这条文件消息在会话时间线上的位置（发送方点的）。
-            "at": body.at,
-        }),
     );
 
     let mut invite = InboundInvite {
@@ -170,6 +358,7 @@ pub async fn push_invite_handler(
         // 判定为"自己"时给 `None`：回执改走长连接，没有长连接就如实报"无处可送"。
         callback: net::observed_dial_target(addr.ip(), body.port, state.listening_port()),
         responder: None,
+        accepted: false,
     };
 
     // 清单数值先过闸：`download::run` 会按 size 分配块位图/任务队列，不能让远端
@@ -178,24 +367,58 @@ pub async fn push_invite_handler(
         warn!(%invite_id, %reason, "推送邀请被拒：清单超出上限");
         return Err((StatusCode::PAYLOAD_TOO_LARGE, reason));
     }
+    // 只有校验通过的邀请才记在线证据、弹通知卡；被拒的超大清单不能先污染 UI。
+    state.note_heard_online(&invite.sender.id);
+    crate::ws::emit_ui(
+        &state,
+        crate::ws::events::ui::PUSH_INVITE,
+        &serde_json::json!({
+            "inviteId": invite_id,
+            "sender": { "id": invite.sender.id, "name": invite.sender.name },
+            "name": invite.name,
+            "size": invite.size,
+            "isDir": invite.is_dir,
+            "count": invite.count,
+            "auto": auto,
+            // 这条文件消息在会话时间线上的位置（发送方点的）。
+            "at": body.at,
+        }),
+    );
 
     // `auto` = 已配对 + 长连接在线（最高信任级），或已配对 + 开关开：直接开收，并用这次
     // 同步响应告诉发送方"收下了"。其余（未绑定，或已配对但没连且开关关）仍然走同意制
     // （挂一张卡片等用户点）—— 那是"不配对也能推"的安全兜底。
     if auto {
-        state.push.insert_invite(invite);
-        if let Err(reason) = accept_invite(state.clone(), &invite_id, None, None) {
-            warn!(%invite_id, %reason, "auto-accept failed");
-            // 本机那条"正在接收"的通知得收尾（`reject_invite_with` 会把它变成一条
-            // 失败通知），再把原因作为这次同步响应回给发送方。
-            reject_invite_with(&state, &invite_id, &reason);
-            return Err((StatusCode::BAD_REQUEST, reason));
+        match state.push.insert_invite(invite) {
+            crate::transfer::push_job::InsertInviteResult::Inserted => {
+                if let Err(reason) = accept_invite(state.clone(), &invite_id, None, None) {
+                    warn!(%invite_id, %reason, "auto-accept failed");
+                    // 本机那条"正在接收"的通知得收尾（`reject_invite_with` 会把它变成一条
+                    // 失败通知），再把原因作为这次同步响应回给发送方。
+                    reject_invite_with(&state, &invite_id, &reason);
+                    return Err((StatusCode::BAD_REQUEST, reason));
+                }
+                return Ok(Json(InviteResponse {
+                    accepted: true,
+                    pending: false,
+                    reason: None,
+                }));
+            }
+            crate::transfer::push_job::InsertInviteResult::Duplicate => {
+                let accepted = state.push.invite_is_accepted(&invite_id);
+                return Ok(Json(InviteResponse {
+                    accepted,
+                    pending: !accepted,
+                    reason: None,
+                }));
+            }
+            crate::transfer::push_job::InsertInviteResult::Rejected => {
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "接收队列已满，暂时不能接收新的推送".into(),
+                ));
+            }
         }
-        return Ok(Json(InviteResponse {
-            accepted: true,
-            pending: false,
-            reason: None,
-        }));
     }
 
     // 带 `await1` 的对端（新版本）：**投递即算送达**，不在这儿等用户 ——
@@ -203,12 +426,26 @@ pub async fn push_invite_handler(
     // 而"等多久"这件事本来就该由人来定。用户点完，那道决定从回执通道过去
     // （`/push/report` 或长连接 `push_response`，见 `transfer::reject_shared`）。
     if invite.supports_await() {
-        state.push.insert_invite(invite);
-        return Ok(Json(InviteResponse {
-            accepted: false,
-            pending: true,
-            reason: None,
-        }));
+        return match state.push.insert_invite(invite) {
+            crate::transfer::push_job::InsertInviteResult::Inserted => Ok(Json(InviteResponse {
+                accepted: false,
+                pending: true,
+                reason: None,
+            })),
+            crate::transfer::push_job::InsertInviteResult::Duplicate => {
+                let accepted = state.push.invite_is_accepted(&invite_id);
+                Ok(Json(InviteResponse {
+                    // 同一个 invite_id 重投：保留原条目，不重新弹卡。
+                    accepted,
+                    pending: !accepted,
+                    reason: None,
+                }))
+            }
+            crate::transfer::push_job::InsertInviteResult::Rejected => Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "接收队列已满，暂时不能接收新的推送".into(),
+            )),
+        };
     }
 
     // 老对端：那条邀请请求挂着等本机用户的决定，同步响应就是回执（到点自动作废，
@@ -216,7 +453,18 @@ pub async fn push_invite_handler(
     info!(%invite_id, "对端没带 await1（老版本）：这条邀请按老规矩办 —— 60 秒没人处理就自动作废");
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
     invite.responder = Some(tx);
-    state.push.insert_invite(invite);
+    match state.push.insert_invite(invite) {
+        crate::transfer::push_job::InsertInviteResult::Inserted => {}
+        crate::transfer::push_job::InsertInviteResult::Duplicate => {
+            return Err((StatusCode::CONFLICT, "重复的邀请".into()));
+        }
+        crate::transfer::push_job::InsertInviteResult::Rejected => {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "接收队列已满，暂时不能接收新的推送".into(),
+            ));
+        }
+    }
     schedule_invite_timeout(state.clone(), invite_id.clone());
 
     // 等用户在通知卡片上做决定（对方自己的超时到点会先填上 false）。
@@ -247,8 +495,11 @@ pub async fn push_upload_invite_handler(
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Json(body): Json<InviteBody>,
+    request: Request,
 ) -> Result<Json<InviteResponse>, (StatusCode, String)> {
+    let body: InviteBody =
+        crate::server::json_stream::parse_json_body(request, crate::server::MANIFEST_BODY_LIMIT)
+            .await?;
     let invite_id = body.invite_id.clone();
     let Some(dest) = body.dest.clone() else {
         return Err((StatusCode::BAD_REQUEST, "缺少上传目标".into()));
@@ -260,6 +511,10 @@ pub async fn push_upload_invite_handler(
     if caller != body.sender.id || !state.is_paired(&caller) {
         info!(sender = %body.sender.id, caller = %caller, "上传邀请被拒：身份不符");
         return Err((StatusCode::UNAUTHORIZED, "身份校验失败".into()));
+    }
+    if state.is_blocked(&caller) {
+        info!(sender = %caller, "上传邀请被拒：设备已被拉黑");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
     }
     // 共享项只对长连接设备可见（`auth::Caller::sees_share` 同一口径）：没有长连接就等于
     // 看不到这个共享项，上传也不该被受理。消息不分“共享项不存在”与“没连上”，避免把
@@ -277,10 +532,17 @@ pub async fn push_upload_invite_handler(
     // 磁盘路径，不该回给对端。
     let share_name = crate::transfer::validate_upload_dest(&state, &dest).map_err(|reason| {
         warn!(%invite_id, %reason, "上传邀请被拒：目标共享项不可用");
-        (
-            StatusCode::CONFLICT,
-            "共享项不可用（可能已移除、关闭广播或目录不可写）".to_string(),
-        )
+        if reason.contains("只读") {
+            (
+                StatusCode::FORBIDDEN,
+                "共享项为只读，已关闭写回".to_string(),
+            )
+        } else {
+            (
+                StatusCode::CONFLICT,
+                "共享项不可用（可能已移除、关闭广播或目录不可写）".to_string(),
+            )
+        }
     })?;
     state.note_heard_online(&caller);
 
@@ -318,6 +580,7 @@ pub async fn push_upload_invite_handler(
         // 与普通邀请同一套：ip 取 TCP 来源，端口用发送方自报的服务端口。
         callback: net::observed_dial_target(addr.ip(), body.port, state.listening_port()),
         responder: None,
+        accepted: false,
     };
     if let Err(reason) = crate::transfer::push_job::validate_invite(&invite) {
         warn!(%invite_id, %reason, "上传邀请被拒：清单超出上限");
@@ -331,6 +594,27 @@ pub async fn push_upload_invite_handler(
         path = %dest.path, "inbound upload invite (auto-accept, http)"
     );
 
+    let ui_name = invite.name.clone();
+    let ui_size = invite.size;
+    let ui_is_dir = invite.is_dir;
+    let ui_count = invite.count;
+    match state.push.insert_invite(invite) {
+        crate::transfer::push_job::InsertInviteResult::Inserted => {}
+        crate::transfer::push_job::InsertInviteResult::Duplicate => {
+            return Ok(Json(InviteResponse {
+                accepted: true,
+                pending: false,
+                reason: None,
+            }));
+        }
+        crate::transfer::push_job::InsertInviteResult::Rejected => {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "接收队列已满，暂时不能接收新的推送".into(),
+            ));
+        }
+    }
+
     // 界面通知：自动写回（`dest.silent`）两端都不弹卡；普通上传仍显示写入位置。
     if !dest.silent {
         crate::ws::emit_ui(
@@ -339,10 +623,10 @@ pub async fn push_upload_invite_handler(
             &serde_json::json!({
                 "inviteId": invite_id,
                 "sender": { "id": caller, "name": display_name },
-                "name": invite.name,
-                "size": invite.size,
-                "isDir": invite.is_dir,
-                "count": invite.count,
+                "name": ui_name,
+                "size": ui_size,
+                "isDir": ui_is_dir,
+                "count": ui_count,
                 "auto": true,
                 "at": at,
                 "upload": true,
@@ -356,7 +640,6 @@ pub async fn push_upload_invite_handler(
         );
     }
 
-    state.push.insert_invite(invite);
     if let Err(reason) = accept_invite(
         state.clone(),
         &invite_id,
@@ -425,6 +708,10 @@ pub async fn push_report_handler(
     // 必须出示它的 token。否则只要知道 invite_id（v4 UUID，可能从日志/界面/别处漏出去），
     // 任何人都能伪造一条 `push_done` 把在途传输判完成或判失败。
     // 未绑定的对端手里没有 token（这正是"未绑定也能推"的前提），只能靠 invite_id。
+    if state.is_blocked(&sender_id) {
+        info!(%sender_id, %invite_id, "推送回执被拒：设备已被拉黑");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
     let peer_paired = state.is_paired(&sender_id);
     authorize(&state, &headers, peer_paired, &sender_id)?;
     info!(%invite_id, kind, "push report (http)");
@@ -512,7 +799,7 @@ pub async fn push_download_handler(
     // **必须回一个明确的错**：老写法会返回一段 0 字节的 200，而接收端那边的循环是
     // "没到 size 就再要一次"，于是两边进入死循环（对端狂发请求、我们狂回空包，谁也不报错）。
     // 409 让接收端当场把这条文件判成"源已变"。
-    if offset > 0 && offset >= file_size {
+    if offset >= file_size {
         return Err((StatusCode::CONFLICT, "源文件在传输中被修改".into()));
     }
 
@@ -546,8 +833,16 @@ pub async fn push_download_handler(
 pub async fn push_stream_handler(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(req): Json<StreamRequest>,
+    request: Request,
 ) -> Result<impl IntoResponse, (StatusCode, String)> {
+    let wire: WireStreamRequest =
+        crate::server::json_stream::parse_json_body(request, crate::server::MANIFEST_BODY_LIMIT)
+            .await?;
+    let req = StreamRequest {
+        id: wire.id,
+        block_size: wire.block_size,
+        tasks: wire.tasks,
+    };
     let Some(first) = req.tasks.first() else {
         return Err((StatusCode::BAD_REQUEST, "没有任务".into()));
     };
@@ -610,6 +905,9 @@ fn authorize(
     peer_paired: bool,
     peer_id: &str,
 ) -> Result<(), (StatusCode, String)> {
+    if state.is_blocked(peer_id) {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
     if !peer_paired {
         return Ok(());
     }
@@ -662,6 +960,16 @@ mod tests {
         ))
     }
 
+    fn json_request(body: &impl serde::Serialize) -> Request {
+        let bytes = serde_json::to_vec(body).unwrap();
+        Request::builder()
+            .method("POST")
+            .uri("/push/invite")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(Body::from(bytes))
+            .unwrap()
+    }
+
     fn inbound_invite(id: &str, sender: &str) -> crate::transfer::push_job::InboundInvite {
         crate::transfer::push_job::InboundInvite {
             invite_id: id.into(),
@@ -683,7 +991,47 @@ mod tests {
             root: None,
             callback: None,
             responder: None,
+            accepted: false,
         }
+    }
+
+    /// 设备行丢了 paired 标记、但凭据库仍有 token 时，`/push/invite` 仍按已配对要求
+    /// sender token；不能因为地址簿行不一致就把老搭档降级成"免 token"。
+    #[tokio::test]
+    async fn push_invite_uses_credential_paired_state() {
+        let st = state();
+        crate::credential::set_peer_credential("peer-cred-only", "tok-cred-only", &"e".repeat(64))
+            .unwrap();
+        let body = InviteBody {
+            invite_id: "inv-cred-only".into(),
+            sender: PeerInfo {
+                id: "peer-cred-only".into(),
+                name: "PC-CRED".into(),
+            },
+            port: 40000,
+            name: "a.txt".into(),
+            size: 3,
+            is_dir: false,
+            count: 1,
+            files: Vec::new(),
+            caps: vec![crate::transfer::push_job::CAP_AWAIT.into()],
+            at: 0,
+            dest: None,
+        };
+        let err = push_invite_handler(
+            State(st.clone()),
+            ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40123))),
+            HeaderMap::new(),
+            json_request(&body),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.0,
+            StatusCode::UNAUTHORIZED,
+            "凭据仍在的老搭档不能被伪造为未配对"
+        );
+        crate::credential::remove_peer("peer-cred-only").ok();
     }
 
     /// `/push/report` 不是"知道 invite_id 就能改结果"（P1-4）。
@@ -776,6 +1124,8 @@ mod tests {
             path: share_root.clone(),
             created_at: chrono::Utc::now(),
             broadcast_enabled: true,
+            include_hidden: false,
+            allow_write_back: true,
         });
         crate::credential::set_peer_credential("peer-up", "tok-upload", &"d".repeat(64)).unwrap();
 
@@ -813,7 +1163,7 @@ mod tests {
                     State(st),
                     ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 40123))),
                     headers,
-                    Json(body),
+                    json_request(&body),
                 )
                 .await
             }
@@ -867,6 +1217,18 @@ mod tests {
             "共享项必须存在且开着广播（404 留给老版本没有这条路由）"
         );
 
+        // 共享方关闭「允许对端写回」后，上传邀请当场 403，不能挂卡/自动收下。
+        st.config.lock().shares[0].allow_write_back = false;
+        let err = call(headers.clone(), body("peer-up", "share-up"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.0,
+            StatusCode::FORBIDDEN,
+            "只读共享项必须拒绝上传"
+        );
+        st.config.lock().shares[0].allow_write_back = true;
+
         let ok = call(headers, body("peer-up", "share-up")).await.unwrap();
         assert!(ok.0.accepted, "条件齐了就当场收下，不再等用户点头");
         assert!(!ok.0.pending, "上传不挂同意卡");
@@ -880,5 +1242,72 @@ mod tests {
 
         crate::credential::remove_peer("peer-up").ok();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 清单上限在反序列化过程中就触发（而不是等 64 MiB 解析完再让 validate_invite 拒），
+    /// 并且仍按原语义回 413。
+    #[tokio::test]
+    async fn invite_manifest_limits_abort_while_streaming_json() {
+        let st = state();
+        let base = |count: usize| {
+            serde_json::json!({
+                "invite_id": "inv-limit",
+                "sender": {"id": "peer-x", "name": "PC-X"},
+                "port": 40000,
+                "name": "a.txt",
+                "size": 1,
+                "is_dir": false,
+                "count": count,
+                "files": []
+            })
+        };
+        let call = |value: serde_json::Value| {
+            let st = st.clone();
+            async move {
+                push_invite_handler(
+                    State(st),
+                    ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40123))),
+                    HeaderMap::new(),
+                    json_request(&value),
+                )
+                .await
+                .unwrap_err()
+            }
+        };
+
+        let err = call(base(MAX_INVITE_FILES + 1)).await;
+        assert_eq!(err.0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(err.1.contains("文件数超过上限"), "{}", err.1);
+
+        let mut too_long = base(1);
+        too_long["files"] = serde_json::json!([{
+            "path": "a".repeat(MAX_INVITE_PATH_BYTES + 1),
+            "size": 1,
+            "mtime": 0
+        }]);
+        let err = call(too_long).await;
+        assert_eq!(err.0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(err.1.contains("路径过长"), "{}", err.1);
+
+        let mut too_big = base(1);
+        too_big["files"] = serde_json::json!([{
+            "path": "a.txt",
+            "size": MAX_INVITE_FILE_BYTES + 1,
+            "mtime": 0
+        }]);
+        let err = call(too_big).await;
+        assert_eq!(err.0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(err.1.contains("单文件大小超过上限"), "{}", err.1);
+
+        // 正常清单仍能流式解析出完整字段。
+        let parsed: InviteBody = crate::server::json_stream::parse_json_body(
+            json_request(&base(1)),
+            crate::server::MANIFEST_BODY_LIMIT,
+        )
+        .await
+        .expect("合法邀请体要能流式解析");
+        assert_eq!(parsed.invite_id, "inv-limit");
+        assert_eq!(parsed.count, 1);
+        assert!(parsed.files.is_empty());
     }
 }

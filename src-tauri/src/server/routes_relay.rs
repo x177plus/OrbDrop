@@ -35,7 +35,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
-use tracing::debug;
+use tracing::{debug, info};
 
 use crate::state::AppState;
 
@@ -84,6 +84,11 @@ pub async fn relay_open(
     headers: axum::http::HeaderMap,
     Json(req): Json<RelayOpenRequest>,
 ) -> Response {
+    // 按来源 IP 限制进入身份核实的频率（每次 verify_identity_at 都可能拖几秒，不能先探测
+    // 再限流）。开关/身份等语义仍由下面的原流程判断，保持错误码顺序不变。
+    if !crate::server::allow_public_relay_verify(addr.ip()) {
+        return (StatusCode::TOO_MANY_REQUESTS, "请求过于频繁，请稍后再试").into_response();
+    }
     // ── 谁在请求：凭据优先，其次"自报 + 核实"（F-107 §12.1）───────────────────
     let bearer = headers
         .get(axum::http::header::AUTHORIZATION)
@@ -169,7 +174,15 @@ pub async fn relay_open(
         }
     };
 
+    if state.is_blocked(&requester) {
+        info!(%requester, "中转请求被拒：请求方已被拉黑");
+        return (StatusCode::SERVICE_UNAVAILABLE, "Offline").into_response();
+    }
     let target = req.target.trim().to_string();
+    if state.is_blocked(&target) {
+        info!(%target, "中转请求被拒：目标设备已被拉黑");
+        return (StatusCode::SERVICE_UNAVAILABLE, "Offline").into_response();
+    }
     // `host:port` → (host, port)。不合法就当没给（后面那条"不认识目标"的错误更直白）。
     let hint = req.addr.as_deref().and_then(|s| {
         let (host, port) = s.rsplit_once(':')?;
@@ -346,6 +359,10 @@ pub async fn relay_route(
             claim.id.trim().to_string()
         }
     };
+    if state.is_blocked(&caller_id) {
+        info!(%caller_id, "路由记录被拒：发送方已被拉黑");
+        return (StatusCode::SERVICE_UNAVAILABLE, "Offline").into_response();
+    }
     let (accepted, ignored) = if authenticated {
         state.apply_relay_routes(&caller_id, &req.routes)
     } else {

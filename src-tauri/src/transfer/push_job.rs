@@ -42,6 +42,8 @@ pub struct PushInviteStateWire {
 
 #[derive(Clone)]
 pub enum PushStatus {
+    /// 对端离线，排在本机队列里等它上线（还没发出邀请）。
+    Queued,
     Invited,
     Accepted,
     Downloading { received: u64, total: u64 },
@@ -81,6 +83,12 @@ pub struct PushJob {
     /// `PushStore::has_job` 问就是每 256KB 抢一次全局互斥锁。换成一个原子量：`remove_job`
     /// 在这里置位，正在发的流下一帧就收手 —— 同样的即时性，零锁。
     pub cancel: Arc<AtomicBool>,
+    /// 入队那一刻的清单（`files`）：对端上线后重发邀请、以及校验源有没有变都用它。
+    pub manifest: Vec<FileEntry>,
+    /// 用户当时选的源路径 + 覆盖名：重建清单校验“源有没有变”。
+    pub items: Vec<(PathBuf, Option<String>)>,
+    /// 这批文件在会话时间线上的位置（排队后重发邀请时原样带过去）。
+    pub at: u64,
 }
 
 impl PushJob {
@@ -95,6 +103,10 @@ impl PushJob {
         sources: HashMap<String, PathBuf>,
         peer_paired: bool,
         dest: Option<UploadDest>,
+        manifest: Vec<FileEntry>,
+        items: Vec<(PathBuf, Option<String>)>,
+        at: u64,
+        queued: bool,
     ) -> Self {
         Self {
             id,
@@ -104,11 +116,14 @@ impl PushJob {
             name,
             is_dir,
             sources,
-            status: PushStatus::Invited,
+            status: if queued { PushStatus::Queued } else { PushStatus::Invited },
             created_at: Instant::now(),
             peer_paired,
             dest,
             cancel: Arc::new(AtomicBool::new(false)),
+            manifest,
+            items,
+            at,
         }
     }
 }
@@ -160,6 +175,9 @@ pub struct InboundInvite {
     /// HTTP 邀请的同步回执口：用户在界面上点同意/拒绝时把它填上。
     /// 长连接那条路没有它（回执走 WS `push_response`）。
     pub responder: Option<oneshot::Sender<bool>>,
+    /// 是否已被用户/自动接收接手中。活动接收在入站容量淘汰里**不可被挤掉**，
+    /// 超时任务也只在 `accepted == false` 时才允许取走邀请。
+    pub accepted: bool,
 }
 
 /// 新数据面（分帧并发）的能力位。
@@ -327,6 +345,7 @@ impl super::resume::PendingInbound {
             root: self.root.as_ref().map(PathBuf::from),
             callback: self.callback.clone(),
             responder: None,
+            accepted: true,
         }
     }
 }
@@ -360,6 +379,9 @@ pub enum DownloadTarget {
 /// 「失败」；两者只在"这一批算不算全成"这件事上同类（卡片的收起规则见前端）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TargetState {
+    /// 对端离线：这台目标先排在本机队列里，等它上线（并校验源文件没变）再发邀请。
+    /// 不设过期时间；源文件一变就落 `Cancelled`。
+    Queued,
     /// 邀请已发出、还没有任何回执（已配对且长连接在线，或已配对且开着「自动接收」的
     /// 会很快转 `Sending`）。
     Invited,
@@ -374,6 +396,7 @@ pub enum TargetState {
 impl TargetState {
     pub fn key(self) -> &'static str {
         match self {
+            TargetState::Queued => "queued",
             TargetState::Invited => "invited",
             TargetState::Sending => "sending",
             TargetState::Done => "done",
@@ -398,6 +421,7 @@ impl TargetState {
     /// —— 宁可让那一行显示成"失败"，也不要凭空造一个"还在等"的假象。
     pub fn from_key(key: &str) -> Option<Self> {
         Some(match key {
+            "queued" => TargetState::Queued,
             "invited" => TargetState::Invited,
             "sending" => TargetState::Sending,
             "done" => TargetState::Done,
@@ -408,8 +432,16 @@ impl TargetState {
         })
     }
 
-    /// 还在路上 —— "整批走完没有"和"还能不能取消"都看它。
+    /// 还在路上（含排队等上线）—— "整批走完没有"和"还能不能取消"都看它。
     pub fn is_waiting(self) -> bool {
+        matches!(
+            self,
+            TargetState::Queued | TargetState::Invited | TargetState::Sending
+        )
+    }
+
+    /// 邀请已经发出去了（对账时只问这些；排队中的还没发给对端，不能问）。
+    pub fn is_invite_live(self) -> bool {
         matches!(self, TargetState::Invited | TargetState::Sending)
     }
 }
@@ -500,7 +532,7 @@ fn snapshot(batch: &PushBatch) -> BatchView {
                 received += batch.per_target_total;
                 total += batch.per_target_total;
             }
-            TargetState::Invited | TargetState::Sending => {
+            TargetState::Queued | TargetState::Invited | TargetState::Sending => {
                 waiting += 1;
                 received += t.received.min(batch.per_target_total);
                 total += batch.per_target_total;
@@ -566,8 +598,16 @@ pub struct PushStore {
     /// 两个入口（`insert_invite` / `remove_invite`+`take_invite`）都同时维护两边，锁序固定
     /// `inbound` → `invite_seen`。
     invite_seen: Mutex<HashMap<String, Instant>>,
+    /// 正在接收的入站邀请最新已收字节：invite_id → 已确认落盘字节（单调推进）。
+    ///
+    /// 回执可能丢，对账（`PushAsk`）答 `waiting` 时要给出真实进度，不能每问答 0 把
+    /// 发送端/本机卡片上的进度条打回起点。
+    invite_progress: Mutex<HashMap<String, u64>>,
     /// 已经走完、但还在宽限期的批次：batch_id → 走完的时刻（见 `SETTLED_GRACE`）。
     settled: Mutex<HashMap<String, Instant>>,
+    /// 正在给这台设备补发排队推送的闸门（与 `chat::flush_queued` 同一种单飞闸门）：
+    /// peer_id → 期间是否又有人叫过。
+    flushing: Mutex<HashMap<String, bool>>,
 }
 
 /// 本机同时留着的**入站邀请**上限（未处理的卡片 + 正在跑的那几条，整张表一起算）。
@@ -593,6 +633,17 @@ const MAX_INBOUND_INVITES: usize = 128;
 /// 手上只有几张卡，512 MiB 对正常使用仍有数量级余量；到顶时与条数上限一样挤掉最老的，
 /// 只影响滥用流量，不改变正常推送的可见行为。
 const MAX_INBOUND_BYTES: usize = 512 * 1024 * 1024;
+
+/// [`PushStore::insert_invite`] 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertInviteResult {
+    /// 已登记。
+    Inserted,
+    /// 同一个 `invite_id` 已经在本机表里：保留原条目，不覆盖。
+    Duplicate,
+    /// 入站表已满且全部是活动接收，无法为新邀请腾位置。
+    Rejected,
+}
 
 /// 一条入站邀请在内存里大概占多少：结构体本身 + 对端给的字符串/清单。估算只用于触发
 /// 淘汰，不需要精确；宁可略高估。
@@ -644,17 +695,29 @@ const SETTLED_GRACE: Duration = Duration::from_secs(600);
 
 impl PushStore {
     pub fn new() -> Self {
+        Self::with_dir(&crate::config::data_dir())
+    }
+
+    /// 落盘文件放在指定目录（与 `AppState` 的 config.toml 同一个家）。
+    ///
+    /// 续传记录与发送记录都是**这个实例自己的用户数据**，不能写死全局数据目录：
+    /// 测试里每个实例各有自己的 config 目录（同一设备的“重启”复用该目录），
+    /// 共用进程级 `ORBDROP_DATA_DIR` 时并行用例会互相覆盖 `resume.json` /
+    /// `push_out.json`。生产环境 config.toml 本来就在数据目录里，路径不变。
+    pub fn with_dir(dir: &std::path::Path) -> Self {
         Self {
             jobs: Mutex::new(HashMap::new()),
             inbound: Mutex::new(HashMap::new()),
-            out: super::push_out::PushOutStore::new(),
-            resume: super::resume::ResumeStore::new(),
+            out: super::push_out::PushOutStore::with_path(dir.join("push_out.json")),
+            resume: super::resume::ResumeStore::with_path(dir.join("resume.json")),
             batches: Mutex::new(HashMap::new()),
             batch_of_invite: Mutex::new(HashMap::new()),
             recent: Mutex::new(HashMap::new()),
             asked_at: Mutex::new(HashMap::new()),
             invite_seen: Mutex::new(HashMap::new()),
+            invite_progress: Mutex::new(HashMap::new()),
             settled: Mutex::new(HashMap::new()),
+            flushing: Mutex::new(HashMap::new()),
         }
     }
 
@@ -741,12 +804,16 @@ impl PushStore {
             let Some(job) = jobs.get_mut(id) else {
                 return;
             };
-            // "对面真的开始拉了"是**一次**状态跃迁（`Invited` → 之后）：这一刻把它落盘，
-            // 重启后这条才能被重建出来（见 `push_out`）。之后的进度只挪 TTL 锚点（`touch_job`）。
+            // "对面真的开始拉了"是**一次**状态跃迁（`Invited` → 接受/传输/完成）：这一刻
+            // 把它落盘，重启后这条才能被重建出来（见 `push_out`）。退回排队（`Queued`）
+            // 不算接受，绝不能把 accepted 写成 true。之后的进度只挪 TTL 锚点（`touch_job`）。
             let was_invited = matches!(job.status, PushStatus::Invited);
             job.status = status;
-            (was_invited && !matches!(job.status, PushStatus::Invited))
-                .then(|| out_job_of(job, true))
+            let accepted = matches!(
+                job.status,
+                PushStatus::Accepted | PushStatus::Downloading { .. } | PushStatus::Completed
+            );
+            (was_invited && accepted).then(|| out_job_of(job, true))
         };
         if let Some(rec) = accepted_now {
             self.out.save_job(rec);
@@ -760,6 +827,7 @@ impl PushStore {
 
     pub fn job_status(&self, id: &str) -> Option<String> {
         self.jobs.lock().get(id).map(|j| match &j.status {
+            PushStatus::Queued => "queued".into(),
             PushStatus::Invited => "invited".into(),
             PushStatus::Accepted => "accepted".into(),
             PushStatus::Downloading { received, total } => {
@@ -806,18 +874,25 @@ impl PushStore {
     }
 
     // receiver
-    pub fn insert_invite(&self, inv: InboundInvite) {
-        self.insert_invite_with_budget(inv, MAX_INBOUND_BYTES);
+    /// 登记一条入站邀请。重复 `invite_id` 不覆盖原状态；容量上限只淘汰**尚未接受**的
+    /// pending 邀请，正在接收/已接受的活动邀请永远不被挤掉。
+    pub fn insert_invite(&self, inv: InboundInvite) -> InsertInviteResult {
+        self.insert_invite_with_budget(inv, MAX_INBOUND_BYTES)
     }
 
     /// [`insert_invite`] 的预算参数版：生产用 [`MAX_INBOUND_BYTES`]，测试用小预算跑同一条
     /// 淘汰路径（不必真的分配 512 MiB）。
-    fn insert_invite_with_budget(&self, inv: InboundInvite, max_bytes: usize) {
+    fn insert_invite_with_budget(&self, inv: InboundInvite, max_bytes: usize) -> InsertInviteResult {
         let id = inv.invite_id.clone();
         let footprint = invite_footprint(&inv);
         // 锁序固定 `inbound` → `invite_seen`（`remove_invite` / `take_invite` 同序）。
         let mut inbound = self.inbound.lock();
         let mut seen = self.invite_seen.lock();
+        // 重复投递（同一 id 已挂在本机）幂等吸收，不能覆盖原邀请的状态/responder/清单。
+        if inbound.contains_key(&id) {
+            debug!(invite = %id, "重复的入站邀请 id，保留原条目");
+            return InsertInviteResult::Duplicate;
+        }
         // 顺序记账跟着表走：表里已经没有的键一律丢掉（它在 `remove_invite`/`take_invite` 里也删，
         // 这里是兜底 —— 两个入口漏一处，淘汰就会按一条早就不在的 id 去"最老"）。
         seen.retain(|k, _| inbound.contains_key(k));
@@ -826,18 +901,23 @@ impl PushStore {
         let mut total: usize = inbound
             .values()
             .fold(0usize, |acc, inv| acc.saturating_add(invite_footprint(inv)));
-        while !inbound.is_empty()
-            && (inbound.len() >= MAX_INBOUND_INVITES
-                || total.saturating_add(footprint) > max_bytes)
+        while inbound.len() >= MAX_INBOUND_INVITES
+            || total.saturating_add(footprint) > max_bytes
         {
-            // 满了就挤掉**最老**的那条（与结局记录淘汰旧条同一套写法，见 `record_outcome`）。
-            // 挤不动（记账与表不同步到一条都对不出来）就 break：宁可留一条多的，也不空转。
+            // 满了只挤掉**最老且未被接受**的 pending 邀请；活动接收一票否决。
             let Some(oldest) = seen
                 .iter()
+                .filter(|(k, _)| inbound.get(*k).is_some_and(|inv| !inv.accepted))
                 .min_by_key(|(_, at)| **at)
                 .map(|(k, _)| k.clone())
             else {
-                break;
+                warn!(
+                    invite = %id,
+                    limit = MAX_INBOUND_INVITES,
+                    bytes = max_bytes,
+                    "入站邀请到上限且没有可淘汰的 pending 邀请，拒绝新邀请"
+                );
+                return InsertInviteResult::Rejected;
             };
             if let Some(gone) = inbound.remove(&oldest) {
                 total = total.saturating_sub(invite_footprint(&gone));
@@ -847,23 +927,55 @@ impl PushStore {
                 invite = %oldest,
                 limit = MAX_INBOUND_INVITES,
                 bytes = max_bytes,
-                "入站邀请到上限了，挤掉最老的一条（未鉴权的投递换新 id 也刷不出无上界的表）"
+                "入站邀请到上限了，挤掉最老的一条未接受邀请"
             );
         }
         seen.insert(id.clone(), Instant::now());
         inbound.insert(id, inv);
+        InsertInviteResult::Inserted
     }
 
     pub fn remove_invite(&self, id: &str) {
         self.inbound.lock().remove(id);
         self.invite_seen.lock().remove(id);
+        self.invite_progress.lock().remove(id);
     }
 
     /// 取走一条邀请（拒绝/超时/取消）。取走后下载循环就会收手。
     pub fn take_invite(&self, id: &str) -> Option<InboundInvite> {
         let taken = self.inbound.lock().remove(id);
         self.invite_seen.lock().remove(id);
+        self.invite_progress.lock().remove(id);
         taken
+    }
+
+    /// 老协议 60 秒超时专用：只在邀请仍未被接受时取走。已接受的邀请绝不因定时器
+    /// 到点被当成“超时未处理”抢走（否则刚好在临界点点的接收获会失败）。
+    pub fn take_pending_invite(&self, id: &str) -> Option<InboundInvite> {
+        let mut inbound = self.inbound.lock();
+        if inbound.get(id).is_some_and(|inv| inv.accepted) {
+            return None;
+        }
+        let taken = inbound.remove(id);
+        self.invite_seen.lock().remove(id);
+        self.invite_progress.lock().remove(id);
+        taken
+    }
+
+    /// 接收端记下最新已收字节（单调，不倒退）。
+    pub fn note_invite_received(&self, id: &str, received: u64) {
+        let mut progress = self.invite_progress.lock();
+        let slot = progress.entry(id.to_string()).or_insert(0);
+        if received > *slot {
+            *slot = received;
+        }
+    }
+
+    pub fn invite_is_accepted(&self, id: &str) -> bool {
+        self.inbound
+            .lock()
+            .get(id)
+            .is_some_and(|inv| inv.accepted)
     }
 
     // 对账（回执丢了怎么办，见 `WsEvent::PushAsk` / `PushState`）
@@ -910,10 +1022,16 @@ impl PushStore {
             .get(invite_id)
             .is_some_and(|inv| inv.sender.id == sender_id);
         if held {
+            let received = self
+                .invite_progress
+                .lock()
+                .get(invite_id)
+                .copied()
+                .unwrap_or(0);
             return PushInviteStateWire {
                 invite_id: invite_id.to_string(),
                 state: "waiting".into(),
-                received: 0,
+                received,
                 reason: None,
             };
         }
@@ -944,15 +1062,85 @@ impl PushStore {
             .is_some_and(|inv| inv.supports_await())
     }
 
-    /// 这批里还有没有"等对方点头"的台（`Invited`）。
+    /// 这批是不是还需要盯着源：还有台在等对方点头（`Invited`）或排队等对端上线（`Queued`）。
     ///
-    /// 源变化监视（`transfer::watch`）只在等待期间有意义：**都点头了（或都落了终态）就卸掉**，
+    /// 源变化监视（`transfer::watch`）只在这两档有意义：**都点头了（或都落了终态）就卸掉**，
     /// 正在传的时候不再盯 —— 那时改源是"传的东西变了"，由接收端按清单 `size`/`mtime` 对账。
-    pub fn batch_has_invited(&self, batch_id: &str) -> bool {
-        self.batches
-            .lock()
-            .get(batch_id)
-            .is_some_and(|b| b.targets.iter().any(|t| t.state == TargetState::Invited))
+    pub fn batch_needs_watch(&self, batch_id: &str) -> bool {
+        self.batches.lock().get(batch_id).is_some_and(|b| {
+            b.targets.iter().any(|t| {
+                t.transport == crate::config::PeerTransport::OrbDrop
+                    && matches!(t.state, TargetState::Queued | TargetState::Invited)
+            })
+        })
+    }
+
+    /// 这台设备有没有排队等它上线的推送目标。
+    pub fn has_queued_for(&self, peer_id: &str) -> bool {
+        self.batches.lock().values().any(|b| {
+            b.targets
+                .iter()
+                .any(|t| t.peer_id == peer_id && t.state == TargetState::Queued)
+        })
+    }
+
+    /// 还欠着推送目标（排队中）的设备 id（切回在线 / 启动时扫一遍）。
+    pub fn peers_with_queued(&self) -> Vec<String> {
+        let batches = self.batches.lock();
+        let mut ids: Vec<String> = batches
+            .values()
+            .flat_map(|b| b.targets.iter())
+            .filter(|t| t.state == TargetState::Queued)
+            .map(|t| t.peer_id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// 这台设备排队等上线的推送：按批分组（同批共用一份源清单，只需校验一次）。
+    pub fn queued_batches_for(&self, peer_id: &str) -> Vec<(String, Vec<String>)> {
+        let batches = self.batches.lock();
+        let mut out: Vec<(String, Vec<String>)> = batches
+            .values()
+            .filter_map(|b| {
+                let invites: Vec<String> = b
+                    .targets
+                    .iter()
+                    .filter(|t| t.peer_id == peer_id && t.state == TargetState::Queued)
+                    .map(|t| t.invite_id.clone())
+                    .filter(|id| !id.is_empty())
+                    .collect();
+                (!invites.is_empty()).then(|| (b.id.clone(), invites))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// 补发排队推送的单飞闸门（与 `chat::ChatStore::begin_flush` 同一套语义）。
+    pub fn begin_flush(&self, peer_id: &str) -> bool {
+        let mut flushing = self.flushing.lock();
+        match flushing.get_mut(peer_id) {
+            Some(rerun) => {
+                *rerun = true;
+                false
+            }
+            None => {
+                flushing.insert(peer_id.to_string(), false);
+                true
+            }
+        }
+    }
+
+    pub fn end_flush(&self, peer_id: &str) -> bool {
+        let mut flushing = self.flushing.lock();
+        if flushing.get(peer_id).copied().unwrap_or(false) {
+            flushing.insert(peer_id.to_string(), false);
+            return true;
+        }
+        flushing.remove(peer_id);
+        false
     }
 
     /// 对账的闸门：这台设备现在可以问了吗（可以 = 顺带把"上次问的时刻"推到现在）。
@@ -999,7 +1187,7 @@ impl PushStore {
             .lock()
             .values()
             .flat_map(|b| b.targets.iter())
-            .filter(|t| t.peer_id == peer_id && t.state.is_waiting())
+            .filter(|t| t.peer_id == peer_id && t.state.is_invite_live())
             .map(|t| t.invite_id.clone())
             .collect()
     }
@@ -1077,7 +1265,9 @@ pub fn batch_set(
         if target_state == TargetState::Done {
             target.received = per_target;
         } else if let Some(now) = received {
-            target.received = now.min(per_target);
+            // 对账/迟到的回执可能带回比已经显示更小的值：进度只能往前走。
+            let clamped = now.min(per_target);
+            target.received = target.received.max(clamped);
         }
         target.error = error;
         // 落到这里 = 这一台真的变了（换档，或进度往前挪）→ 把落盘那份做出来（纯计算），
@@ -1109,8 +1299,8 @@ pub fn batch_set(
         // 到点由 `sweep_settled_batches` 收掉。
         state.push.settle_batch(&batch_id);
     }
-    // 源变化监视只在"还有台在等对方点头"时有意义：没人等了就卸掉（见 `transfer::watch`）。
-    if !state.push.batch_has_invited(&batch_id) {
+    // 源变化监视只在"还有台在等对方点头 / 排队等上线"时有意义：没人等了就卸掉（见 `transfer::watch`）。
+    if !state.push.batch_needs_watch(&batch_id) {
         crate::transfer::watch::unwatch(state, &batch_id);
     }
 }
@@ -1140,6 +1330,16 @@ pub fn out_job_of(job: &PushJob, accepted: bool) -> super::push_out::OutJob {
         dest: job.dest.clone(),
         accepted,
         updated_at: super::push_out::now_secs(),
+        manifest: job.manifest.clone(),
+        items: job
+            .items
+            .iter()
+            .map(|(path, rename)| super::push_out::OutItem {
+                path: path.to_string_lossy().into_owned(),
+                rename: rename.clone(),
+            })
+            .collect(),
+        at: job.at,
     }
 }
 
@@ -1239,13 +1439,12 @@ pub fn restore_outbound(state: &Arc<AppState>) -> usize {
             last_emit: Instant::now(),
         };
         totals.insert(batch.id.clone(), batch.per_target_total);
-        let has_invited = batch
-            .targets
-            .iter()
-            .any(|t| t.state == TargetState::Invited);
+        let needs_watch = batch.targets.iter().any(|t| {
+            matches!(t.state, TargetState::Queued | TargetState::Invited)
+        });
         state.push.insert_batch(batch);
-        // 还有台在等对方点头 → 把源监视挂回去（不然"源变了就撤"这条只在重启前成立）。
-        if has_invited {
+        // 还有台在等对方点头 / 排队等上线 → 把源监视挂回去（不然"源变了就撤"这条只在重启前成立）。
+        if needs_watch {
             let roots: Vec<std::path::PathBuf> =
                 rec.roots.iter().map(std::path::PathBuf::from).collect();
             if !roots.is_empty() {
@@ -1263,10 +1462,12 @@ pub fn restore_outbound(state: &Arc<AppState>) -> usize {
             .map(|t| t.received)
             .unwrap_or(0);
         let total = totals.get(&rec.batch_id).copied().unwrap_or(0);
-        let status = match (rec.accepted, total) {
-            (false, _) => PushStatus::Invited,
-            (true, 0) => PushStatus::Accepted,
-            (true, total) => PushStatus::Downloading { received, total },
+        let target_state = state.push.target_of_invite(&rec.id).map(|t| t.state);
+        let status = match (target_state, rec.accepted, total) {
+            (Some(TargetState::Queued), _, _) => PushStatus::Queued,
+            (_, false, _) => PushStatus::Invited,
+            (_, true, 0) => PushStatus::Accepted,
+            (_, true, total) => PushStatus::Downloading { received, total },
         };
         let job = PushJob {
             id: rec.id.clone(),
@@ -1286,6 +1487,13 @@ pub fn restore_outbound(state: &Arc<AppState>) -> usize {
             peer_paired: rec.peer_paired,
             dest: rec.dest.clone(),
             cancel: Arc::new(AtomicBool::new(false)),
+            manifest: rec.manifest,
+            items: rec
+                .items
+                .into_iter()
+                .map(|it| (std::path::PathBuf::from(it.path), it.rename))
+                .collect(),
+            at: rec.at,
         };
         // 走 `insert_job`（**不碰盘**）：恢复不是"新建一次推送"，别把盘上那份的 `accepted`
         // 又写回 false（那会把"恢复成卡片"这件事弄丢）。
@@ -1397,7 +1605,8 @@ pub fn report_to_sender(
         .flatten()
         .filter(|t| !t.is_empty());
     // 带 token 的拨号按目标建表：同一地址上另一台已配对设备不能顶替它收走回执。
-    let paired = state.get_peer(peer_id).is_some_and(|p| p.paired);
+    // 与地址簿/凭据库统一判据：只要仍有 token 就按已配对钉住，缺指纹时 Deny 而不是 TOFU。
+    let paired = state.is_paired(peer_id);
     let client = crate::net::dial_client(&ip, &crate::credential::dial_pin(peer_id, paired));
     crate::task::spawn("push report", async move {
         // 单次失败只在 debug 里留一行：三次重试是同一个回执，按 WARN 记就是一次事件
@@ -1480,7 +1689,7 @@ pub fn spawn_download(state: Arc<AppState>, invite: InboundInvite, peer_id: Stri
             return;
         }
     };
-    let paired = state.get_peer(&peer_id).map(|p| p.paired).unwrap_or(false);
+    let paired = state.is_paired(&peer_id);
     if paired && token.is_none() {
         fail_download(
             &state,
@@ -1559,7 +1768,7 @@ fn spawn_download_legacy(
         // 暂停闸表项跟着这条任务活（完成 / 失败 / 取消都摘掉，见 `ReceiveGate`）。
         let _gate = gate;
         // 带 token 的拨号按目标建表：同一地址上另一台已配对设备不能顶替它。
-        let paired = state.get_peer(&peer_id).is_some_and(|p| p.paired);
+        let paired = state.is_paired(&peer_id);
         let dial_host = callback
             .as_ref()
             .map(|(ip, _)| ip.clone())
@@ -1588,6 +1797,10 @@ fn spawn_download_legacy(
             .root
             .as_deref()
             .unwrap_or(config.download_dir.as_path());
+        let inbox_root = invite
+            .root
+            .clone()
+            .unwrap_or_else(|| config.download_dir.clone());
         let sender_dir =
             super::resume::landing_dir(base, &invite.sender.name, config.device_subdir);
         let _ = tokio::fs::create_dir_all(&sender_dir).await;
@@ -1934,6 +2147,7 @@ fn spawn_download_legacy(
                     let now = Instant::now();
                     if last_report.map_or(true, |t| now.duration_since(t) >= REPORT_INTERVAL) {
                         last_report = Some(now);
+                        state.push.note_invite_received(&invite_id, total_received);
                         report_to_sender(
                             &state,
                             &peer_id,
@@ -1997,6 +2211,20 @@ fn spawn_download_legacy(
 
         state.push.resume.flush();
         state.push.resume.clear(&invite_id);
+        if invite.dest.is_none() {
+            let rels: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+            if !rels.is_empty() {
+                state.inbox.record_paths(
+                    &sender_dir,
+                    &inbox_root,
+                    &invite.sender.name,
+                    &peer_id,
+                    &invite_id,
+                    "push",
+                    &rels,
+                );
+            }
+        }
         // 传完了：这条不用再接手了（重启后不该再来一遍）。
         state.push.resume.drop_pending(&invite_id);
         // 结局**先**落地、再摘邀请：对账可能正好撞在这一瞬（邀请已摘、记录还没写），
@@ -2383,6 +2611,7 @@ mod reconcile_tests {
             root: None,
             callback: None,
             responder: None,
+            accepted: false,
         }
     }
 
@@ -2509,6 +2738,72 @@ mod reconcile_tests {
             total <= budget,
             "保留总量必须回到预算内，实际 {total} > {budget}"
         );
+    }
+
+    /// active（已接受/正在接收）邀请不参与容量淘汰；重复 invite_id 不覆盖原条目；
+    /// 全表都是 active 时宁可拒绝新邀请，也不能挤掉正在传输的那条。
+    #[test]
+    fn active_invites_and_duplicate_ids_are_protected() {
+        let store = PushStore::new();
+        let mut active = invite_of("active", "pc");
+        active.accepted = true;
+        active.name = "原始活动项".into();
+        assert_eq!(store.insert_invite(active), InsertInviteResult::Inserted);
+
+        let mut dup = invite_of("active", "pc");
+        dup.name = "覆盖攻击".into();
+        assert_eq!(
+            store.insert_invite(dup),
+            InsertInviteResult::Duplicate,
+            "重复 invite_id 必须幂等拒绝"
+        );
+        assert_eq!(
+            store.inbound.lock().get("active").unwrap().name,
+            "原始活动项",
+            "重复 id 不能覆盖原条目"
+        );
+
+        // 塞满 pending 让淘汰必然发生：活动项不能被挤掉，最老的 pending 被挤掉。
+        for i in 0..MAX_INBOUND_INVITES {
+            assert_eq!(
+                store
+                    .insert_invite(invite_of(&format!("p{i}"), "pc")),
+                InsertInviteResult::Inserted
+            );
+        }
+        let inbound = store.inbound.lock();
+        assert!(inbound.contains_key("active"), "active 邀请必须仍在");
+        assert_eq!(inbound.len(), MAX_INBOUND_INVITES);
+        assert!(!inbound.contains_key("p0"), "最老的 pending 被淘汰");
+        drop(inbound);
+
+        assert!(
+            store.take_pending_invite("active").is_none(),
+            "已接受邀请不能被 60 秒超时任务取走"
+        );
+        assert!(
+            store.take_pending_invite("p1").is_some(),
+            "pending 邀请仍按超时规则取走"
+        );
+    }
+
+    #[test]
+    fn full_table_of_active_invites_rejects_new_invites() {
+        let store = PushStore::new();
+        for i in 0..MAX_INBOUND_INVITES {
+            let mut inv = invite_of(&format!("a{i}"), "pc");
+            inv.accepted = true;
+            assert_eq!(store.insert_invite(inv), InsertInviteResult::Inserted);
+        }
+        let mut extra = invite_of("extra", "pc");
+        extra.accepted = false;
+        assert_eq!(
+            store.insert_invite(extra),
+            InsertInviteResult::Rejected,
+            "满了且全是活动接收时拒绝新邀请，不挤掉活动项"
+        );
+        assert_eq!(store.inbound.lock().len(), MAX_INBOUND_INVITES);
+        assert!(store.inbound.lock().contains_key("a0"));
     }
 
     /// 单文件推送那条路上对端只给了名字与大小（没有清单），清单是现场**合成**的一条；
@@ -2647,6 +2942,7 @@ mod reconcile_tests {
             targets: vec![
                 t("pc", "w1", TargetState::Invited),
                 t("pc", "w2", TargetState::Sending),
+                t("pc", "q1", TargetState::Queued),
                 t("pc", "d1", TargetState::Done),
                 t("别的", "w3", TargetState::Invited),
             ],
@@ -2655,8 +2951,9 @@ mod reconcile_tests {
 
         let mut ids = store.waiting_invites_of("pc");
         ids.sort();
-        assert_eq!(ids, vec!["w1".to_string(), "w2".to_string()]);
+        assert_eq!(ids, vec!["w1".to_string(), "w2".to_string()], "排队中的还没发邀请，不该去问对端");
         assert_eq!(store.waiting_invites_of("别的"), vec!["w3".to_string()]);
+        assert_eq!(store.queued_batches_for("pc"), vec![("b".to_string(), vec!["q1".to_string()])]);
         assert_eq!(store.target_of_invite("w3").unwrap().peer_id, "别的");
         assert!(store.target_of_invite("没有这条").is_none());
     }

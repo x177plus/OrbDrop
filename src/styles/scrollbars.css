@@ -1,0 +1,12 @@
+/* 全项目隐藏滚动条：内容仍可滚动，只是不画那条轨道。
+   注意同时把 `scrollbar-gutter` 收回去 —— 只隐藏 thumb 而保留 stable gutter，
+   左右边距仍然会差一条槽的宽度。 */
+* {
+  scrollbar-width: none !important;
+  scrollbar-gutter: auto !important;
+}
+*::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}

@@ -1,5 +1,5 @@
 import { listen } from '@tauri-apps/api/event';
-import type { PeerDevice } from '$lib/types';
+import type { BlockedPeer, PeerDevice } from '$lib/types';
 import * as api from '$lib/api';
 import { t } from '$lib/i18n.svelte';
 
@@ -23,9 +23,43 @@ let allDevices = $state<PeerDevice[]>([]);
  * 备注是用户数据（`config.toml` 的 `deviceRemarks`），与"此刻有没有那一行"无关。
  */
 let remarks = $state<Record<string, string>>({});
+/** 已拉黑名单（F-71）：设置页「已拉黑设备」的解除入口；随设备刷新一起拉。 */
+let blocked = $state<BlockedPeer[]>([]);
 let loading = $state(false);
 
+/**
+ * 设备表刷新的序号：**只认最后发起的那一次 `loadDevices`**。
+ *
+ * `devices://changed` / `peer://online` / `peer://offline` 会在启动、探活、配对、备注保存时
+ * 接连触发多次刷新，而 `list_devices` 与 `list_device_remarks` 是两条独立命令，返回顺序
+ * 没有保证。没有这道闸门时，保存备注前发出的旧请求若晚到，会把刚写好的行与备注表整体
+ * 覆盖回原名（界面看起来就像"备注没保存 / 又变回设备名"）。保存备注本身也递增它，
+ * 让保存前发出的刷新作废。
+ */
+let loadSeq = 0;
+
+/** 一份设备行 + 备注表：把两边合起来（行里没带、但备注表有的按 id 补上）。 */
+function mergeRemarks(all: PeerDevice[], saved: Record<string, string> | null): {
+  rows: PeerDevice[];
+  map: Record<string, string>;
+} {
+  const map: Record<string, string> = { ...(saved ?? {}) };
+  const rows = all.map((d) => {
+    const inline = d.remark?.trim();
+    const fromMap = map[d.id]?.trim();
+    if (inline && !fromMap) map[d.id] = inline;
+    const remark = inline ? d.remark : fromMap || d.remark;
+    return remark === d.remark ? d : { ...d, remark };
+  });
+  return { rows, map };
+}
+
 export function getDevices() { return devices; }
+export function getBlockedDevices() { return blocked; }
+/** 这台设备是否在本机拉黑名单里（会话列表 / 未读 / 打开会话都用它隐藏该设备的一对一会话）。 */
+export function isDeviceBlocked(peerId: string): boolean {
+  return blocked.some((b) => b.id === peerId);
+}
 
 /**
  * 只看 **OrbDrop 自己的**设备（F-124）：配对候选、群/群发收件人、配对表、编辑收件人这些
@@ -69,18 +103,26 @@ export function visibleDevices(all: PeerDevice[]): PeerDevice[] {
 }
 
 export async function loadDevices() {
+  const seq = ++loadSeq;
   loading = true;
   try {
     // 两份一起拉（备注那一份很小）：事件（`devices://changed`）来时两个都跟着刷新，
     // 所以本地镜像不会与后端分叉。
-    const [all, saved] = await Promise.all([api.listDevices(), api.deviceRemarks()]);
-    allDevices = all;
-    devices = visibleDevices(all);
-    remarks = saved ?? {};
+    const [all, saved, blockedList] = await Promise.all([
+      api.listDevices(),
+      api.deviceRemarks(),
+      api.listBlockedDevices(),
+    ]);
+    if (seq !== loadSeq) return; // 已经有更新的一次刷新发出：旧结果不许覆盖新的
+    const merged = mergeRemarks(all, saved);
+    allDevices = merged.rows;
+    remarks = merged.map;
+    blocked = blockedList ?? [];
+    devices = visibleDevices(merged.rows);
   } catch (e) {
     console.error('Failed to load devices:', e);
   } finally {
-    loading = false;
+    if (seq === loadSeq) loading = false;
   }
 }
 
@@ -93,7 +135,7 @@ export async function loadDevices() {
  * 名字长了照样能读全：这些地方都挂了 `title`（详见 `deviceShortName` 那段）。
  */
 export function deviceDisplayName(d: PeerDevice): string {
-  const remark = d.remark?.trim();
+  const remark = d.remark?.trim() || remarks[d.id]?.trim();
   return remark ? `${remark}(${d.name})` : d.name;
 }
 
@@ -107,7 +149,7 @@ export function deviceDisplayName(d: PeerDevice): string {
  * 但手改过的 `config.toml` 里可能有。名字被截断时全名在 `title` 里（悬停看全）。
  */
 export function deviceShortName(d: PeerDevice): string {
-  const remark = d.remark?.trim();
+  const remark = d.remark?.trim() || remarks[d.id]?.trim();
   return remark || d.name;
 }
 
@@ -186,6 +228,18 @@ export function peerShortName(peerId: string, fallback?: string): string {
   return fallback || known || peerId;
 }
 
+/** 拉黑一台设备（F-71）：后端清凭据/断链/移除设备行并持久化拒绝名单。 */
+export async function blockDevice(peerId: string): Promise<void> {
+  await api.blockPeer(peerId);
+  await loadDevices();
+}
+
+/** 解除拉黑（F-71）：从拒绝名单移除；回到发现流程后仍需重新配对。 */
+export async function unblockDevice(peerId: string): Promise<void> {
+  await api.unblockPeer(peerId);
+  await loadDevices();
+}
+
 /**
  * 写一台设备的备注（F-101）：`''` = 清除。返回后端真正存下去的值（`null` = 已清除）。
  *
@@ -193,17 +247,23 @@ export function peerShortName(peerId: string, fallback?: string): string {
  * 会再拉一次完整列表（两边同值，谁先到都不影响）。
  */
 export async function saveDeviceRemark(peerId: string, remark: string): Promise<string | null> {
-  const stored = (await api.setDeviceRemark(peerId, remark)) ?? null;
-  // 两份设备表都改（只改可见那份的话，掉出可见集的那台在会话里一直显示旧名字），
-  // 备注表也跟着改 —— 它与"有没有那一行"无关，是会话侧那一路的来源。
-  const patch = (list: PeerDevice[]) => list.map((d) => (d.id === peerId ? { ...d, remark: stored } : d));
-  devices = patch(devices);
-  allDevices = patch(allDevices);
-  const next = { ...remarks };
-  if (stored) next[peerId] = stored;
-  else delete next[peerId];
-  remarks = next;
-  return stored;
+  // 保存前已经抛出去的刷新作废：它拿的是旧配置快照，晚到会把这次保存覆盖回原名。
+  const seq = ++loadSeq;
+  try {
+    const stored = (await api.setDeviceRemark(peerId, remark)) ?? null;
+    // 两份设备表都改（只改可见那份的话，掉出可见集的那台在会话里一直显示旧名字），
+    // 备注表也跟着改 —— 它与"有没有那一行"无关，是会话侧那一路的来源。
+    const patch = (list: PeerDevice[]) => list.map((d) => (d.id === peerId ? { ...d, remark: stored } : d));
+    devices = patch(devices);
+    allDevices = patch(allDevices);
+    const next = { ...remarks };
+    if (stored) next[peerId] = stored;
+    else delete next[peerId];
+    remarks = next;
+    return stored;
+  } finally {
+    if (seq === loadSeq) loading = false;
+  }
 }
 
 // ── 设备状态：一处判据，处处共用 ────────────────────────────────────────────
@@ -227,6 +287,26 @@ export function isLocalOnline(): boolean {
 /** 本机在线状态变了（启动读到落盘值 / 面板头切换 / 后端事件）——调用方把当前值报过来。 */
 export function noteLocalOnline(on: boolean) {
   localOnline = on;
+}
+
+/**
+ * 首次连不上 / 配对失败时的排查引导是否展开。
+ *
+ * 放在共享 store 里：桌面设备页（DeviceTab）、配对弹窗、移动设备页与配对/添加底板都会
+ * 触发同一件事，用户关掉一张弹窗后，设备页上仍能看到同一份引导，直到成功连上或点「知道了」。
+ */
+let connectionHelp = $state(false);
+
+export function connectionHelpVisible(): boolean {
+  return connectionHelp;
+}
+
+export function showConnectionHelp(): void {
+  connectionHelp = true;
+}
+
+export function hideConnectionHelp(): void {
+  connectionHelp = false;
 }
 
 /**
@@ -347,48 +427,85 @@ export function threadTrusted(peerIds: string[]): boolean {
   return peerIds.length > 0 && peerIds.every((id) => deviceState(deviceById(id)).trusted);
 }
 
-/** 一行设备的状态：点（`dot`）、胶囊档位（`chip`，`unbound` 自己一档）、那句话（`label`）
- *  与信任档（`trusted`：已配对且指纹已验证；状态点实心/空心就看它）。 */
+/** 一行设备的状态：点（`dot`）、胶囊档位（`chip`）、那句话（`label`）
+ *  与信任档（`trusted`：已配对且指纹已验证；状态点实心/空心就看它）。
+ *
+ * `chip` / `label` 同时写出**连接状态**和**配对状态**（已配对 · 长连接 / 已配对 · 在线 /
+ * 未配对 · 在线 / 已配对 · 离线 / 未配对 · 离线 / 需配对），不再用「未绑定」顶替在线/离线；
+ * 状态点用颜色与实心/空心再强调一次，行尾动作仍是「配对」/「连接」/「断开」/「解除」。
+ * LocalSend 没有配对关系，只报在线/离线。 */
 export type DeviceState = {
   dot: DeviceDotState;
-  chip: DeviceDotState | 'unbound' | 'offline' | 'localsend';
+  chip: DeviceDotState;
   label: string;
   trusted: boolean;
 };
 
 /**
- * 设备行 / 收件人行 / 会话标题那一整套状态（桌面端=`DeviceTab` / `RecipientDialog` /
- * `ConvoPanel`，移动端=设备页 / 收件人表 / 配对表 / 会话头）。
+ * 设备行 / 收件人行 / 会话列表 / 会话标题那一整套状态（桌面端=`DeviceTab` / `RecipientDialog` /
+ * `DesktopConvosPage` / `ConvoPanel`，移动端=设备页 / 会话列表 / 收件人表 / 配对表 / 会话头）。
  *
  * 状态点两维：
  * - **颜色 = 链路**：绿=长连接、蓝=在线、灰=离线、琥珀=重连中、红=需配对；
  * - **填充 = 信任**：实心=已配对且指纹已验证，空心=未配对/未验证。`repair` 永远空心。
  *
  * 长连接另有浅绿光晕（`main.css`），作为颜色之外的第二条线索；未配对是局域网设备的常态，
- * 胶囊用中性灰，不跟"要你处理"的暖色抢注意力。
- * 胶囊文案说关系与链路，与点不重复（见 `visibleDevices`）。
+ * 状态点空心、行尾显示「配对」即可，状态胶囊仍然明确写在线/离线。
+ * LocalSend 的协议徽标 `LS` 在胶囊之外单独画，不占用状态位。
  */
 export function deviceState(d: PeerDevice | undefined): DeviceState {
-  const dot = deviceDotState(d);
-  // LocalSend 设备不在 OrbDrop 的关系里：胶囊只说它是另一种协议，信任档永远 false（空心点）。
-  // 胶囊里写协议缩写（全名太长，会把设备名挤淡）；全名由所在行的提示（`linkHint`）交代。
-  if (d?.transport === 'localsend') {
-    return { dot, chip: 'localsend', label: 'LS', trusted: false };
-  }
-  if (!d || !d.paired) {
-    // 关系还没建立：点照旧按链路画（蓝环/灰环），但永远是空心。
-    return { dot, chip: 'unbound', label: t('未绑定'), trusted: false };
-  }
-  // 长连接本身已经证明过指纹，是最强的一档。
-  if (d.connected) return { dot: 'live', chip: 'live', label: t('长连接'), trusted: true };
+  let dot = deviceDotState(d);
+  const ls = d?.transport === 'localsend';
   // 已配对但指纹为空（老记录），或链路明确失效：关系需要重建，画空心红。
-  // 提前把这一档露出来，别等下一次拨号失败才告诉用户。
-  if (!d.verified || dot === 'repair') {
-    return { dot: 'repair', chip: 'repair', label: t('需配对'), trusted: false };
+  // 离线优先于「需配对」：对方不在网上时，先让人看到它是离线，而不是一个此刻做不了的修复项。
+  if (dot !== 'offline' && dot !== 'live' && d && !ls && d.paired && (!d.verified || dot === 'repair')) {
+    dot = 'repair';
   }
-  if (dot === 'offline') return { dot, chip: 'offline', label: t('离线'), trusted: true };
-  if (dot === 'retrying') return { dot, chip: 'retrying', label: t('重连中'), trusted: true };
-  return { dot, chip: 'online', label: t('已配对'), trusted: true };
+  // LocalSend 不在 OrbDrop 的关系里，信任档永远 false；OrbDrop 设备已配对且指纹已验证才算信任。
+  // 连接成功本身已经证明过指纹；`repair` 永远不算信任。
+  const trusted =
+    !!d && !ls && !!d.paired && (!!d.connected || !!d.verified) && dot !== 'repair';
+  if (ls) {
+    return dot === 'online'
+      ? { dot, chip: 'online', label: t('在线'), trusted: false }
+      : { dot: 'offline', chip: 'offline', label: t('离线'), trusted: false };
+  }
+  const paired = !!d?.paired;
+  switch (dot) {
+    case 'live': return { dot, chip: 'live', label: paired ? t('已配对 · 长连接') : t('长连接'), trusted };
+    case 'online': return { dot, chip: 'online', label: paired ? t('已配对 · 在线') : t('未配对 · 在线'), trusted };
+    case 'retrying': return { dot, chip: 'retrying', label: paired ? t('已配对 · 重连中') : t('重连中'), trusted };
+    case 'repair': return { dot, chip: 'repair', label: t('需配对'), trusted: false };
+    case 'offline': return { dot, chip: 'offline', label: paired ? t('已配对 · 离线') : t('未配对 · 离线'), trusted };
+  }
+}
+
+/**
+ * 列表行里单独展示的「交互状态」：在线/离线由图标与设备名置灰表达，这里只说本机与这台设备
+ * 的关系走到哪一步（未配对 / 已配对 / 长连接 / 重连中 / 需配对）。LocalSend 没有配对关系，
+ * 显示「免配对」（协议徽标 LS 另外画）。
+ */
+export type DeviceInteractionTone = 'live' | 'paired' | 'unbound' | 'retrying' | 'repair' | 'localsend';
+
+export type DeviceInteractionChip = {
+  tone: DeviceInteractionTone;
+  label: string;
+  /** 状态点档位：沿用 `.dot` 的五档形状（实心/空心由 `solid` 决定）。 */
+  dot: DeviceDotState;
+  solid: boolean;
+};
+
+export function deviceInteractionChip(d: PeerDevice | undefined): DeviceInteractionChip | null {
+  if (!d) return null;
+  if (d.transport === 'localsend') {
+    return { tone: 'localsend', label: t('免配对'), dot: 'online', solid: false };
+  }
+  const st = deviceState(d);
+  if (st.dot === 'repair') return { tone: 'repair', label: t('需配对'), dot: 'repair', solid: false };
+  if (st.dot === 'retrying') return { tone: 'retrying', label: t('重连中'), dot: 'retrying', solid: st.trusted };
+  if (!d.paired) return { tone: 'unbound', label: t('未配对'), dot: 'offline', solid: false };
+  if (d.connected) return { tone: 'live', label: t('长连接'), dot: 'live', solid: true };
+  return { tone: 'paired', label: t('已配对'), dot: 'online', solid: st.trusted };
 }
 
 export function addDevice(d: PeerDevice) {

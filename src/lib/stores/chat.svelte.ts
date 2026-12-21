@@ -5,7 +5,7 @@ import type { ChatDelivery, ChatFileMsg, ChatGroup, ChatGroupMsg, ChatQuote, Cha
 import * as api from '$lib/api';
 import { t } from '$lib/i18n.svelte';
 import { playMessageSound } from '$lib/sound';
-import { getDevices, deviceById, deviceRemarkOf, deviceState, threadDotState, threadTrusted, peerShortName, type DeviceDotState } from './devices.svelte';
+import { getDevices, isDeviceBlocked, deviceById, deviceDotState, deviceInteractionChip, deviceRemarkOf, deviceState, devicesById, threadDotState, threadTrusted, peerShortName, type DeviceDotState, type DeviceInteractionChip } from './devices.svelte';
 
 /**
  * 会话（聊天）：后端那份记录在前端的影子 + 会话界面自己的状态。
@@ -49,6 +49,8 @@ let snapshot = $state<ChatSnapshot>(EMPTY_SNAPSHOT);
 let open = $state(false);
 /** 详情里开着哪个会话（`null` = 停在会话列表）。键见 `deviceKey` / `refOf`。 */
 let openKey = $state<string | null>(null);
+/** 打开会话那一刻的未读起点：`id` 是第一条未读，`count` 是当时的未读数。 */
+let unreadMark = $state<{ id: string; count: number } | null>(null);
 /**
  * 「这次打开就是为了立刻打字」的请求序号。
  *
@@ -241,6 +243,8 @@ function threadOf(key: string | null): ConvoThread | null {
   const ref = refOf(key);
   if (!ref) return null;
   if (ref.mode === 'direct') {
+    // 拉黑设备后，它的一对一会话在列表里隐藏；旧记录保留，解除拉黑后会重新出现。
+    if (isDeviceBlocked(ref.id)) return null;
     // 设备页那一行可能已经不在了（解绑又离线）：记录还在就照旧开着这条会话。
     if (!known(ref.id) && !hasHistory(ref.id)) return null;
     return { key: deviceKey(ref.id), mode: 'direct', id: '', name: '', participants: [ref.id], title: deviceNameOf(ref.id) };
@@ -269,6 +273,7 @@ export function activeThread(): ConvoThread | null {
 
 /** 一台设备的未读数（会话列表、底栏角标、页签上那颗点都用它）。 */
 export function unreadForPeer(peerId: string): number {
+  if (isDeviceBlocked(peerId)) return 0;
   return convoOf(peerId)?.unread ?? 0;
 }
 
@@ -289,24 +294,41 @@ export function unreadTotal(): number {
   return peers + groups;
 }
 
-/**
- * **别的会话**上等着看的未读（当前开着的那条不算）—— 会话详情头顶那颗角标记的就是它。
- *
- * 正停在 A 的会话里、B 来了话，用户要问的是"**别处**还等着几条"：把当前这条自己的未读算进去
- * 是错的，那是屏幕上已经摊开的东西。而且当前这条一进来就被标已读（`markOpenRead`，回来还要
- * 等一次 `chat_mark_read` 的往返），算进去的话数字要么恒为 0、要么在那一瞬间闪一下 —— 不是
- * 一条能读的数。减掉的那一项必须是**当前这条自己的**：一对一按台（`unreadForPeer`）、群聊按群
- * （`ChatGroup.unread`）、群发不产生未读（单向，没有要减的）。
- *
- * 顶掉的是"面板收起时看底栏角标、进了会话看不到"那一段：不显示的话，会话详情里**没有任何
- * 像素**提示别处来消息了，得退回去才知道。
- */
-export function unreadElsewhere(): number {
-  const t = activeThread();
-  if (!t) return unreadTotal();
-  if (t.mode === 'direct') return unreadTotal() - unreadForPeer(t.participants[0]);
-  if (t.mode === 'group') return unreadTotal() - (groupOf(t.id)?.unread ?? 0);
-  return unreadTotal();
+/** 会话详情页顶部（桌面 / 移动端 appbar）要显示的那组状态。 */
+export interface ConvoHeaderInfo {
+  localSend: boolean;
+  /** 一对一：与列表同一颗交互状态胶囊；群聊/群发不显示单台设备状态。 */
+  chip: DeviceInteractionChip | null;
+  /** 一对一：在线/离线只置灰标题，不再写成文字。 */
+  offline: boolean;
+  /** 群聊/群发的聚合状态。 */
+  sub: string;
+}
+
+export function headerInfo(thread: ConvoThread | null): ConvoHeaderInfo {
+  if (!thread) return { localSend: false, chip: null, offline: false, sub: '' };
+  if (thread.mode !== 'direct') {
+    const peers = devicesById(thread.participants);
+    const reachable = peers.filter((d) => deviceDotState(d) !== 'offline').length;
+    return {
+      localSend: false,
+      chip: null,
+      offline: false,
+      sub: t('{reachable}/{total} 台在线', { reachable, total: thread.participants.length }),
+    };
+  }
+  const peerId = thread.participants[0] ?? '';
+  const peer = deviceById(peerId);
+  // LocalSend 设备表是临时观察值：重启后那台不在线时行会消失，但会话还在。
+  // `ls-` 是 LocalSend 身份的唯一前缀（见后端 `id_for_fingerprint`），用它兜底。
+  const localSend = peer?.transport === 'localsend' || peerId.startsWith('ls-');
+  const chip: DeviceInteractionChip | null = localSend
+    ? { tone: 'localsend', label: t('免配对'), dot: 'online', solid: false }
+    : peer
+      ? deviceInteractionChip(peer)
+      : { tone: 'unbound', label: t('未配对'), dot: 'offline', solid: false };
+  const offline = peer ? !peer.online : threadDotState(thread.participants) === 'offline';
+  return { localSend, chip, offline, sub: '' };
 }
 
 /**
@@ -394,6 +416,50 @@ function byTime(a: ChatItem, b: ChatItem): number {
 }
 
 /** 一个会话的时间线：一对一 = 那台的记录 + 本机文件消息；群发 = 我发出去的那些；群聊 = 群消息 + 发到群里的文件。 */
+/**
+ * 打开某条会话时的未读起点（在 `markOpenRead` 清掉未读之前算好）。
+ * 一对一按 `unread` 数从时间线里倒数 inbound 文本消息；群聊同理，排除自己发的。
+ * 群发是单向台账，没有入站未读。
+ */
+function unreadMarkFor(key: string): { id: string; count: number } | null {
+  const ref = refOf(key);
+  if (!ref) return null;
+  if (ref.mode === 'direct') {
+    const convo = convoOf(ref.id);
+    const count = convo?.unread ?? 0;
+    if (count <= 0) return null;
+    const items = itemsOf(key);
+    let need = count;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (item.kind === 'text' && !item.fromMe) {
+        need -= 1;
+        if (need === 0) return { id: item.id, count };
+      }
+    }
+    return null;
+  }
+  if (ref.mode === 'group') {
+    const g = groupOf(ref.id);
+    const count = g?.unread ?? 0;
+    if (!g || count <= 0) return null;
+    let need = count;
+    for (let i = g.messages.length - 1; i >= 0; i--) {
+      const m = g.messages[i];
+      if (!m.fromMe) {
+        need -= 1;
+        if (need === 0) return { id: m.id, count };
+      }
+    }
+  }
+  return null;
+}
+
+/** 当前打开的会话里那条未读分隔线的位置（没有未读 = `null`）。 */
+export function unreadMarkOf(): { id: string; count: number } | null {
+  return unreadMark;
+}
+
 export function itemsOf(key: string): ChatItem[] {
   const ref = refOf(key);
   if (!ref) return [];
@@ -486,6 +552,8 @@ export type ConvoRow = {
   trusted: boolean;
   /** 一对一那行头像上的字（群发/群聊画图标，用不到）。 */
   initial: string;
+  /** 这一行第二行当前显示的是未发送草稿（界面加强调色，不参与排序）。 */
+  draft: boolean;
 };
 
 /**
@@ -501,20 +569,20 @@ export type ConvoRow = {
  * 列表本身按"最近一条"倒序排（见 `convoRows` 末尾），这里的次序只影响同一时刻的并列。
  */
 function directPeerIds(): string[] {
-  const ids = getDevices().map((d) => d.id);
-  const seen = new Set(ids);
-  for (const convo of snapshot.convos) {
-    if (seen.has(convo.peerId)) continue;
-    seen.add(convo.peerId);
-    ids.push(convo.peerId);
-  }
-  // 本机手上还没落盘的那份文件记录也算（收到一条推送邀请就有一条，见 `noteInboundInvite`）：
-  // 它可能比快照先到，或后端那份已经被清掉而本机这条还在。
-  for (const peerId of Object.keys(files)) {
-    if (seen.has(peerId)) continue;
+  // 已拉黑设备的一对一会话在会话列表、未读角标与托盘未读落点里一并隐藏（记录仍留在盘上，
+  // 解除拉黑后重新出现）；群聊 / 群发不按单台设备隐藏。
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  const add = (peerId: string) => {
+    if (seen.has(peerId) || isDeviceBlocked(peerId)) return;
     seen.add(peerId);
     ids.push(peerId);
-  }
+  };
+  for (const d of getDevices()) add(d.id);
+  for (const convo of snapshot.convos) add(convo.peerId);
+  // 本机手上还没落盘的那份文件记录也算（收到一条推送邀请就有一条，见 `noteInboundInvite`）：
+  // 它可能比快照先到，或后端那份已经被清掉而本机这条还在。
+  for (const peerId of Object.keys(files)) add(peerId);
   return ids;
 }
 
@@ -529,17 +597,20 @@ export function convoRows(): ConvoRow[] {
     // 原样那份里，而这一行的名字与**状态点**都要用它们 —— 只查可见那份的话，
     // 找不到 = 恒 `offline`，与后端真实状态无关。
     const dev = deviceById(peerId);
+    const key = deviceKey(peerId);
+    const draftText = draftPreview(key);
     rows.push({
-      key: deviceKey(peerId),
+      key,
       mode: 'direct' as const,
       at: last.at,
       label: deviceNameOf(peerId),
-      sub: summaryOf(peerId),
+      sub: draftText ?? summaryOf(peerId),
       time: timeOf(peerId),
       unread: unreadForPeer(peerId),
       dot: deviceState(dev).dot,
       trusted: deviceState(dev).trusted,
       initial: peerInitial(peerId),
+      draft: draftText !== null,
     });
   }
   for (const b of snapshot.batches) {
@@ -547,17 +618,19 @@ export function convoRows(): ConvoRow[] {
     if (!thread) continue;
     const items = threadItems(b.id);
     const last = items.length ? items[items.length - 1] : null;
+    const draftText = draftPreview(thread.key);
     rows.push({
       key: thread.key,
       mode: 'broadcast',
       at: last?.at ?? 0,
       label: thread.title,
-      sub: threadSummary(items),
+      sub: draftText ?? threadSummary(items),
       time: last ? clock(last.at) : '',
       unread: 0, // 群发那条只放"我发出去的"：未读在各自的 1:1 里
       dot: threadDotState(thread.participants),
       trusted: threadTrusted(thread.participants),
       initial: '',
+      draft: draftText !== null,
     });
   }
   for (const g of snapshot.groups) {
@@ -569,22 +642,51 @@ export function convoRows(): ConvoRow[] {
     const items = itemsOf(key);
     const last = items.length ? items[items.length - 1] : null;
     const body = !last ? t('还没有消息') : last.kind === 'file' ? t('[文件] {name}', { name: last.name }) : last.text;
+    const draftText = draftPreview(key);
     rows.push({
       key,
       mode: 'group',
       at: last?.at ?? 0,
       label: thread.title,
-      sub: last?.fromMe ? t('你：{body}', { body }) : body,
+      sub: draftText ?? (last?.fromMe ? t('你：{body}', { body }) : body),
       time: last ? clock(last.at) : '',
       unread: g.unread,
       dot: threadDotState(thread.participants),
       trusted: threadTrusted(thread.participants),
       initial: '',
+      draft: draftText !== null,
     });
   }
+  // 草稿不参与排序：未发送内容不是新活动，列表保持按最后一条消息时间倒序，
+  // 避免切回列表时带草稿的会话突然跳位。
   const touched = rows.filter((r) => r.at > 0).sort((a, b) => b.at - a.at);
   const untouched = rows.filter((r) => r.at === 0);
   return [...touched, ...untouched];
+}
+
+/**
+ * 还没处理的文件活动计数：两端「文件」角标与文件页「收件」标签共用这一口径，
+ * 别在页面里各算一份（`DesktopInboxPage` 只负责显示，不再反向上报角标）。
+ */
+export function pendingInviteCount(): number {
+  let n = 0;
+  for (const row of convoRows()) {
+    if (row.mode !== 'direct') continue;
+    for (const item of itemsOf(row.key)) {
+      if (item.kind === 'file' && item.inviteState === 'pending') n++;
+    }
+  }
+  return n;
+}
+
+export function activeTransferCount(): number {
+  let n = 0;
+  for (const row of convoRows()) {
+    for (const item of itemsOf(row.key)) {
+      if (item.kind === 'file' && (item.sending || item.inviteState === 'accepted')) n++;
+    }
+  }
+  return n;
 }
 
 // ── 逐台状态（群发那条视图与"接收方视角"预览共用）──────────────────────
@@ -614,6 +716,7 @@ function stateOfDelivery(d: ChatDelivery): { state: PerDeviceState; label: strin
 
 function stateOfPush(s: PushTargetState): { state: PerDeviceState; label: string } {
   if (s === 'done') return { state: 'ok', label: t('已送达') };
+  if (s === 'queued') return { state: 'waiting', label: pushStateLabel(s) };
   if (s === 'invited' || s === 'sending') return { state: 'pending', label: pushStateLabel(s) };
   return { state: 'off', label: pushStateLabel(s) };
 }
@@ -724,6 +827,7 @@ function pushStateLabel(state: PushTargetState): string {
   if (state === 'rejected') return t('已拒绝');
   if (state === 'cancelled') return t('已取消');
   if (state === 'sending') return t('传输中');
+  if (state === 'queued') return t('等待发送');
   return t('等待同意');
 }
 
@@ -733,26 +837,27 @@ export function clock(at: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** 一条消息属于哪一天（本地日期），用于判断相邻消息是否要插日期分隔。 */
+export function dayKey(at: number): string {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
 /**
- * 会话记录里一条消息的**日期 + 时刻**：`今天 14:30` / `昨天 14:30` / `10月3日 14:30`；
- * 跨年写全 `2025年10月3日 14:30`。
- *
- * 与 [`clock`]（只要 `HH:MM`，列表行用）分开：翻记录时"哪一天"和"几点"一样要看得见 ——
- * 只写 `HH:MM` 的话，昨天的消息和刚才的消息长得一模一样。相对口径与移动端收件箱
- * （`FilesTab.shortTime`）同一套。
+ * 聊天记录日期分隔上的标题：`今天` / `昨天` / `10月3日` / `2025年10月3日`。
+ * 与收件列表、会话列表的相对口径保持同一套。
  */
-export function stamp(at: number): string {
+export function dayLabel(at: number): string {
   const d = new Date(at);
   const now = new Date();
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  if (d.toDateString() === now.toDateString()) return t('今天 {time}', { time: hm });
+  if (d.toDateString() === now.toDateString()) return t('今天');
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) return t('昨天 {time}', { time: hm });
+  if (d.toDateString() === yesterday.toDateString()) return t('昨天');
   const md = t('{month}月{day}日', { month: d.getMonth() + 1, day: d.getDate() });
   return d.getFullYear() === now.getFullYear()
-    ? t('{date} {time}', { date: md, time: hm })
-    : t('{year}年{date} {time}', { year: d.getFullYear(), date: md, time: hm });
+    ? md
+    : t('{year}年{month}月{day}日', { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate() });
 }
 
 /**
@@ -817,14 +922,14 @@ export function deliveryText(peerId: string, item: ChatItem): string {
   return copy ? stateOfDelivery(copy.delivery).label : '';
 }
 
-/** 这一台此刻还能不能喊停（`invited` / `sending`，且拿着能取消的那条邀请）。 */
+/** 这一台此刻还能不能喊停（`queued` / `invited` / `sending`，且拿着能取消的那条邀请）。 */
 export function outgoingWaitingInvites(f: ChatFileMsg, peerId = ''): string[] {
   if (!f.fromMe) return [];
   return f.perTargets
     .filter(
       (t) =>
         (peerId === '' || t.peerId === peerId) &&
-        (t.state === 'invited' || t.state === 'sending') &&
+        (t.state === 'queued' || t.state === 'invited' || t.state === 'sending') &&
         !!t.inviteId,
     )
     .map((t) => t.inviteId);
@@ -836,6 +941,31 @@ export function outgoingWaitingInvites(f: ChatFileMsg, peerId = ''): string[] {
  */
 export function outgoingStoppable(f: ChatFileMsg, peerId = ''): boolean {
   return outgoingWaitingInvites(f, peerId).length > 0;
+}
+
+/**
+ * 这条文件消息能不能一键重发：必须是本机发出的、还知道源文件路径、当前不在传输/排队中。
+ *
+ * 只允许对本机发出的消息重发：对端发来的那条是接收记录，重新发出去是另一个动作（转发），
+ * 不借「重发」偷偷改语义。排队中的那几条也不给重发，否则会凭空多出一条重复任务。
+ */
+export function canResendFile(f: ChatFileMsg): boolean {
+  if (!f.fromMe || !f.path || f.sending) return false;
+  return !f.perTargets.some(
+    (t) => t.state === 'queued' || t.state === 'invited' || t.state === 'sending',
+  );
+}
+
+/**
+ * 「进行中」传输列表用的短状态：不重复百分比（百分比在行的右上角和进度条里）。
+ * 会话气泡仍用 [`fileStatusText`]，那里没有独立百分比位置。
+ */
+export function fileTransferStatusText(f: ChatFileMsg): string {
+  if (f.fromMe) return t('发送中');
+  if (f.inviteState === 'accepted') {
+    return invitePaused(f.inviteId) ? t('已暂停') : t('接收中');
+  }
+  return fileStatusText(f);
 }
 
 /**
@@ -857,7 +987,6 @@ export function fileStatusText(f: ChatFileMsg, peerId = ''): string {
         ? t('传输中 {pct}%', { pct: Math.min(100, Math.max(0, Math.round(f.pct))) })
         : label;
     }
-    if (f.sending) return t('传输中 {pct}%', { pct: Math.min(100, Math.max(0, Math.round(f.pct))) });
     if (f.targets === 0) return '';
     const targets = f.perTargets;
     if (!targets.length) {
@@ -872,10 +1001,18 @@ export function fileStatusText(f: ChatFileMsg, peerId = ''): string {
     const cancelled = count('cancelled');
     const rejected = count('rejected');
     const failed = count('failed');
+    const queued = count('queued');
+    const invited = count('invited');
+    const sending = count('sending');
     if (cancelled === f.targets) return t('已取消');
     if (done === 0 && failed === f.targets) return t('未送达');
     if (done === 0 && rejected === f.targets) return t('已拒绝');
+    if (done === 0 && queued === f.targets) return t('等待发送');
+    if (done === 0 && invited === f.targets) return t('等待同意');
     const parts: string[] = [];
+    if (sending) parts.push(t('传输中 {pct}%', { pct: Math.min(100, Math.max(0, Math.round(f.pct))) }));
+    if (invited) parts.push(t('{n} 台等待同意', { n: invited }));
+    if (queued) parts.push(t('{n} 台等待发送', { n: queued }));
     if (done) parts.push(t('已发送至 {n} 台', { n: done }));
     if (cancelled) parts.push(t('{n} 台已取消', { n: cancelled }));
     if (rejected) parts.push(t('{n} 台已拒绝', { n: rejected }));
@@ -1032,6 +1169,31 @@ function flushPendingDraftDrop(key: string | null) {
 /** 这条草稿里有没有值得发的东西（两段空白文字不算）。 */
 export function draftHasContent(key: string): boolean {
   return hasContent(draftSegsOf(key));
+}
+
+/**
+ * 会话列表第二行的草稿摘要：有草稿时取代最后一条消息预览。
+ * 文字取第一段非空文字的首行；只有图片时写「图片」。空草稿返回 null。
+ */
+export function draftPreview(key: string): string | null {
+  const segs = draftSegsOf(key);
+  if (!hasContent(segs)) return null;
+  let text = '';
+  let hasImage = false;
+  for (const s of segs) {
+    if (s.kind === 'image') {
+      hasImage = true;
+      continue;
+    }
+    if (text) continue;
+    const line = s.text.split(/\r?\n/).map((part) => part.trim()).find(Boolean);
+    if (line) text = line.replace(/\s+/g, ' ');
+  }
+  if (!text && hasImage) text = t('图片');
+  if (!text) return null;
+  const chars = Array.from(text);
+  if (chars.length > 80) text = `${chars.slice(0, 80).join('')}…`;
+  return t('[草稿] {body}', { body: text });
 }
 
 /** 引用块正文最多存多少个字符（后端 `MAX_QUOTE_CHARS` 同一档；超出补一个省略号）。 */
@@ -1305,6 +1467,8 @@ export function openConversation(key: string) {
   if (openKey !== key) flushPendingDraftDrop(openKey);
   openKey = key;
   open = true;
+  // 未读起点必须在 markOpenRead 把未读清零之前记下，界面才能在消息流里画那条分隔线。
+  unreadMark = unreadMarkFor(key);
   // 打开群会话时补拉一次：开它的人就是马上要看的人，缺的那几条此刻去要最值（`group_sync`）。
   const ref = refOf(key);
   if (ref?.mode === 'group') syncGroup(ref.id);
@@ -1320,6 +1484,7 @@ export function openDeviceChat(peerId: string) {
 export function backToList() {
   flushPendingDraftDrop(openKey);
   openKey = null;
+  unreadMark = null;
 }
 
 /**
@@ -1666,6 +1831,38 @@ export async function sendComposer(key: string): Promise<ComposerSendResult | nu
   // 引用跟着这一整条走：全都发出去了才收掉；有段落留在草稿里就留着它，重发时还是同一条回复。
   if (!failedSegs.length) clearQuoteDraft(key);
   return result;
+}
+
+/**
+ * 把一批图片按**图片消息**依次发给一台设备（系统分享进来的图片走这里）。
+ *
+ * 一对一：LocalSend 设备走 `localsend_send_image`，OrbDrop 设备走 `chat_send_image`（目标就是
+ * 这一台，不经过群发/群聊）。每张图时间戳严格递增，排在已有消息之后；单张失败不挡后面的，
+ * 返回第一份错误与下一个可用时间戳（文件推送的记录要接在它们后面）。
+ */
+export async function sendSharedImagesToDevice(
+  peerId: string,
+  images: { path: string; name: string; size: number }[],
+  startAt?: number,
+): Promise<{ sent: number; error: string | null; nextAt: number }> {
+  let stamp = startAt ?? Date.now();
+  let sent = 0;
+  let firstError: string | null = null;
+  const local = localSendPeer(peerId);
+  for (const img of images) {
+    const at = stamp++;
+    try {
+      if (local) {
+        replace((await api.localsendSendImage(peerId, img.path, img.name, at)).snapshot);
+      } else {
+        replace((await api.chatSendImage([peerId], img.path, img.name, at, null, null)).snapshot);
+      }
+      sent++;
+    } catch (e) {
+      firstError ??= e instanceof Error ? e.message : String(e);
+    }
+  }
+  return { sent, error: firstError, nextAt: stamp };
 }
 
 /**

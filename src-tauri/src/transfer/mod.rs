@@ -125,7 +125,11 @@ fn upload_share(state: &AppState, dest: &UploadDest) -> Result<crate::config::Sh
             .find(|s| s.id == dest.share_id && s.broadcast_enabled)
             .cloned()
     };
-    share.ok_or_else(|| "共享项不存在或已关闭广播".to_string())
+    let share = share.ok_or_else(|| "共享项不存在或已关闭广播".to_string())?;
+    if !share.allow_write_back {
+        return Err("共享项为只读，已关闭写回".to_string());
+    }
+    Ok(share)
 }
 
 /// 把 `dest.path` 解析成共享项内的真实上传目标。
@@ -144,6 +148,9 @@ pub fn resolve_upload_target(
         .map_err(|e| format!("共享项目录不可用: {e}"))?;
     if !crate::server::safe_relative_share_path(&dest.path) {
         return Err("上传目录不合法".into());
+    }
+    if !crate::server::share_rel_path_visible(&dest.path, share.include_hidden) {
+        return Err("共享项未开启「包含隐藏文件」，不能访问隐藏路径".into());
     }
     let rel = crate::server::normalized_share_path(&dest.path);
     if rel.is_empty() && root.is_file() {
@@ -924,7 +931,7 @@ async fn push_paths_with_dest(
             let Some(peer) = state.get_peer(id) else {
                 return Err("上传目标必须是 OrbDrop 设备".into());
             };
-            if !peer.paired {
+            if !state.is_paired(&peer.id) {
                 return Err(format!("「{}」还没配对，不能上传到它的共享项", peer.name));
             }
         }
@@ -944,14 +951,69 @@ async fn push_paths_with_dest(
     let server_port = state.server_port.load(std::sync::atomic::Ordering::SeqCst);
     let batch_id = uuid::Uuid::new_v4().to_string();
 
-    // 先给每台定一行：不在网上的这台**就地失败、不排队**（F-53），能派的进 `pending` 去发邀请。
+    // 先给每台定一行：OrbDrop 普通推送的离线目标**先排队等它上线**（`Queued`，源文件一变就取消），
+    // 在线的进 `pending` 去发邀请；上传到共享项 / LocalSend 离线仍是就地失败。
     let mut targets: Vec<push_job::BatchTarget> = Vec::new();
     let mut pending: Vec<(crate::config::PeerDevice, String)> = Vec::new();
     let mut local_pending: Vec<(crate::localsend::LocalSendPeer, String)> = Vec::new();
+    let mut queued_count = 0usize;
     let mut first_reason: Option<String> = None;
     for peer_id in &ids {
+        if state.is_blocked(peer_id) {
+            let name = state
+                .get_peer(peer_id)
+                .map(|p| p.name)
+                .or_else(|| state.localsend.get(peer_id).map(|p| p.alias))
+                .unwrap_or_else(|| peer_id.clone());
+            let reason = format!("「{name}」已被拉黑，推送未发送");
+            first_reason.get_or_insert(reason.clone());
+            targets.push(push_job::BatchTarget {
+                peer_id: peer_id.clone(),
+                peer_name: name,
+                invite_id: String::new(),
+                transport: crate::config::PeerTransport::OrbDrop,
+                paired: false,
+                state: push_job::TargetState::Failed,
+                received: 0,
+                error: Some(reason),
+            });
+            continue;
+        }
         if let Some(peer) = state.get_peer(peer_id) {
             if !peer.online || peer.ip.is_empty() || peer.port == 0 {
+                if dest.is_none() {
+                    // 文件推送排队：清单/源路径/位置都跟着 job 落盘，对端上线后重新校验源再发邀请。
+                    let invite_id = uuid::Uuid::new_v4().to_string();
+                    let job = PushJob::new(
+                        invite_id.clone(),
+                        batch_id.clone(),
+                        peer.id.clone(),
+                        peer.name.clone(),
+                        source.name.clone(),
+                        source.is_dir,
+                        source.sources.clone(),
+                        state.is_paired(&peer.id),
+                        None,
+                        source.files.clone(),
+                        items.clone(),
+                        at,
+                        true,
+                    );
+                    state.push.out.save_job(push_job::out_job_of(&job, false));
+                    state.push.insert_job(job);
+                    targets.push(push_job::BatchTarget {
+                        peer_id: peer.id.clone(),
+                        peer_name: peer.name.clone(),
+                        invite_id,
+                        transport: crate::config::PeerTransport::OrbDrop,
+                        paired: state.is_paired(&peer.id),
+                        state: push_job::TargetState::Queued,
+                        received: 0,
+                        error: None,
+                    });
+                    queued_count += 1;
+                    continue;
+                }
                 let reason = format!("「{}」不在网上，推送未发送", peer.name);
                 first_reason.get_or_insert(reason.clone());
                 targets.push(push_job::BatchTarget {
@@ -959,7 +1021,7 @@ async fn push_paths_with_dest(
                     peer_name: peer.name.clone(),
                     invite_id: String::new(),
                     transport: crate::config::PeerTransport::OrbDrop,
-                    paired: peer.paired,
+                    paired: state.is_paired(&peer.id),
                     state: push_job::TargetState::Failed,
                     received: 0,
                     error: Some(reason),
@@ -975,8 +1037,12 @@ async fn push_paths_with_dest(
                 source.name.clone(),
                 source.is_dir,
                 source.sources.clone(),
-                peer.paired,
+                state.is_paired(&peer.id),
                 dest.clone(),
+                source.files.clone(),
+                items.clone(),
+                at,
+                false,
             );
             // **这条从这一刻起就该被接手**：先落盘再进内存（`accepted = false` —— 等对面真的开始拉，
             // 由 `update_status` 升级成 `true`，见 `push_out::OutJob::accepted`）。
@@ -988,7 +1054,7 @@ async fn push_paths_with_dest(
                 peer_name: peer.name.clone(),
                 invite_id: invite_id.clone(),
                 transport: crate::config::PeerTransport::OrbDrop,
-                paired: peer.paired,
+                paired: state.is_paired(&peer.id),
                 state: push_job::TargetState::Invited,
                 received: 0,
                 error: None,
@@ -1038,8 +1104,8 @@ async fn push_paths_with_dest(
         }
     }
 
-    if pending.is_empty() && local_pending.is_empty() {
-        // 一台都派不出去 = 单台推送那条"就地失败"（F-53）：界面弹一条提示，不建卡片。
+    if pending.is_empty() && local_pending.is_empty() && queued_count == 0 {
+        // 一台都派不出去（上传到共享项 / LocalSend 离线 / 设备不存在）：界面弹一条提示，不建卡片。
         // 单台时沿用原来那句原话，多台时给一句能概括的。
         return Err(if ids.len() == 1 {
             first_reason.unwrap_or_else(|| "推送未发送".into())
@@ -1050,7 +1116,6 @@ async fn push_paths_with_dest(
             )
         });
     }
-    let has_orbdrop_pending = !pending.is_empty();
 
     let batch = push_job::PushBatch {
         id: batch_id.clone(),
@@ -1152,10 +1217,7 @@ async fn push_paths_with_dest(
     // LocalSend 目标不走源监视（它没有可续的 job，客户端自己会失败）。
     // 写回（`trusted_source`）不挂：源是镜像里的副本，接收端来拉时会触发占位符水合，
     // 那种读/元数据刷新在 `notify` 眼里可能像"源变了"，把一趟正常写回误取消。
-    if has_orbdrop_pending
-        && trusted_source.is_none()
-        && state.push.batch_has_invited(&batch_id)
-    {
+    if trusted_source.is_none() && state.push.batch_needs_watch(&batch_id) {
         watch::watch_sources(&state, &batch_id, &roots);
     }
 
@@ -1176,7 +1238,11 @@ fn spawn_invite_delivery(
 ) {
     let peer_id = peer.id.clone();
     let peer_name = peer.name.clone();
-    let paired = peer.paired;
+    let paired = state.is_paired(&peer_id);
+    if state.is_blocked(&peer_id) {
+        fail_invite(&state, &invite_id, "对方已被拉黑，推送未发送");
+        return;
+    }
     crate::task::spawn("push invite", async move {
         // 上传**只走 HTTP 新路由**：老对端的 WS 事件解析不认识上传语义，而且新路由对
         // 老版本自然是 404 —— 发送方据此报"对端版本不支持"，不会静默落到下载目录。
@@ -1186,6 +1252,8 @@ fn spawn_invite_delivery(
                 // 对端一直不点头就一直等着（它带 `await1` 时两边都没有时钟；老对端自己
                 // 那边会 60 秒作废，或者由它的回答/对账把话带回来）。
                 debug!(%invite_id, %peer_id, "invite sent over the long connection; waiting for the decision");
+            } else if upload.is_none() && requeue_push_invite(&state, &invite_id) {
+                debug!(%invite_id, %peer_id, "长连接写不进去，推送已排回等待队列");
             } else {
                 fail_invite(&state, &invite_id, "对方离线");
             }
@@ -1246,9 +1314,63 @@ fn spawn_invite_delivery(
                     }),
                 );
             }
-            Err(reason) => fail_invite(&state, &invite_id, &reason),
+            Err(failure) => {
+                let retryable = matches!(failure, InviteFailure::Unreachable(_));
+                if retryable
+                    && upload.is_none()
+                    && requeue_push_invite(&state, &invite_id)
+                {
+                    debug!(%invite_id, %peer_id, "对端够不着，推送已排回等待队列");
+                } else {
+                    fail_invite(&state, &invite_id, &failure.message());
+                }
+            }
         }
     });
+}
+
+/// 邀请没送到的两类：够不着（普通推送排回队列等对端上线）/ 明确拒绝或协议不认（不重试）。
+enum InviteFailure {
+    Unreachable(String),
+    Rejected(String),
+}
+
+impl InviteFailure {
+    fn message(self) -> String {
+        match self {
+            InviteFailure::Unreachable(m) | InviteFailure::Rejected(m) => m,
+        }
+    }
+}
+
+/// 把一条已发出邀请的目标退回到「等待发送」队列（对端离线 / 长连接刚好断开 / HTTP 5xx）。
+///
+/// 只处理还停在 `Invited` 的目标：取消、已接受或被对端拒绝的不该退回来。
+/// job 还在（接收方还没拿到邀请）；失败的那条路径（如 HTTP 4xx）不会走到这里。
+fn requeue_push_invite(state: &AppState, invite_id: &str) -> bool {
+    let Some(target) = state.push.target_of_invite(invite_id) else {
+        return false;
+    };
+    if target.state != push_job::TargetState::Invited {
+        return false;
+    }
+    // 老版本恢复出来的 job 没有源清单（那时还没有排队这一档）：校验不了源就别排进队列。
+    let Some(job) = state.push.job(invite_id) else {
+        return false;
+    };
+    if job.manifest.is_empty() || job.items.is_empty() {
+        return false;
+    }
+    state.push.update_status(invite_id, PushStatus::Queued);
+    push_job::batch_set(
+        state,
+        invite_id,
+        push_job::TargetState::Queued,
+        None,
+        None,
+        true,
+    );
+    true
 }
 
 /// 邀请没能送到（对方不在网上/请求失败）：清掉 job 并把这一台标成失败。
@@ -1320,11 +1442,13 @@ async fn deliver_invite_http(
     paired: bool,
     endpoint: &str,
     upload: Option<&UploadDest>,
-) -> Result<InviteDecision, String> {
-    let mut body = serde_json::to_value(event).map_err(|e| format!("邀请序列化失败: {e}"))?;
+) -> Result<InviteDecision, InviteFailure> {
+    let mut body = serde_json::to_value(event)
+        .map_err(|e| InviteFailure::Rejected(format!("邀请序列化失败: {e}")))?;
     body["port"] = serde_json::json!(server_port);
     if let Some(dest) = upload {
-        body["dest"] = serde_json::to_value(dest).map_err(|e| format!("上传目标序列化失败: {e}"))?;
+        body["dest"] = serde_json::to_value(dest)
+            .map_err(|e| InviteFailure::Rejected(format!("上传目标序列化失败: {e}")))?;
     }
 
     let url = format!(
@@ -1344,24 +1468,29 @@ async fn deliver_invite_http(
         }
     }
 
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("联系不上「{}」：{e}", peer.name))?;
+    let resp = req.send().await.map_err(|e| {
+        let msg = format!("联系不上「{}」：{e}", peer.name);
+        // 指纹不符 / 证书被换：重试不会变好，不能排进离线队列里空转。
+        if crate::net::is_identity_rejected(&e) {
+            InviteFailure::Rejected(msg)
+        } else {
+            InviteFailure::Unreachable(msg)
+        }
+    })?;
     if !resp.status().is_success() {
         // 上传走的是新路由：404 只有一种解释 —— 对面还是老版本，别把这条说成"对方拒绝"。
         // 共享项不可用那一档接收方回 409（见 handler），它的原话在 body 里。
         if upload.is_some() {
             if resp.status() == reqwest::StatusCode::NOT_FOUND {
-                return Err(format!(
+                return Err(InviteFailure::Rejected(format!(
                     "「{}」不支持上传到共享项（对方版本过旧，请升级后重试）",
                     peer.name
-                ));
+                )));
             }
             let status = resp.status();
             let reason = resp.text().await.unwrap_or_default();
             let reason = reason.trim();
-            return Err(if reason.is_empty() {
+            return Err(InviteFailure::Rejected(if reason.is_empty() {
                 format!(
                     "「{}」拒绝了这次上传（HTTP {}）",
                     peer.name,
@@ -1369,18 +1498,29 @@ async fn deliver_invite_http(
                 )
             } else {
                 format!("「{}」拒绝了这次上传：{reason}", peer.name)
-            });
+            }));
         }
-        return Err(format!(
+        let status = resp.status();
+        let msg = format!(
             "「{}」没能接收这次推送（HTTP {}）",
             peer.name,
-            resp.status().as_u16()
-        ));
+            status.as_u16()
+        );
+        // 5xx（含对端隐身时 presence 回 503）/ 超时 / 限流 = 此刻够不着，排回队列等它上线；
+        // 其余 4xx 是明确拒绝或不认请求，重试不会变好。
+        return Err(if status.is_server_error()
+            || status == reqwest::StatusCode::REQUEST_TIMEOUT
+            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        {
+            InviteFailure::Unreachable(msg)
+        } else {
+            InviteFailure::Rejected(msg)
+        });
     }
     let decision: InviteDecision =
         crate::net::read_json_capped(resp, crate::net::CONTROL_BODY_MAX)
             .await
-            .map_err(|e| format!("「{}」的回应无法解析：{e}", peer.name))?;
+            .map_err(|e| InviteFailure::Rejected(format!("「{}」的回应无法解析：{e}", peer.name)))?;
     Ok(decision)
 }
 
@@ -1419,6 +1559,11 @@ fn cancel_push_with(
         .push
         .job(invite_id)
         .ok_or_else(|| "推送不存在".to_string())?;
+    // 排队中的目标还没把邀请发给对端：只在本机撤掉，别凭空给对端发一条它不认识的取消。
+    let queued = state
+        .push
+        .target_of_invite(invite_id)
+        .is_some_and(|t| t.state == push_job::TargetState::Queued);
     state.push.remove_job(invite_id);
     push_job::batch_set(
         state,
@@ -1428,15 +1573,17 @@ fn cancel_push_with(
         Some(card.to_string()),
         true,
     );
-    notify_peer(
-        state,
-        &job.peer_id,
-        WsEvent::PushDone {
-            invite_id: invite_id.to_string(),
-            status: "cancelled".into(),
-            reason: Some(wire.to_string()),
-        },
-    );
+    if !queued {
+        notify_peer(
+            state,
+            &job.peer_id,
+            WsEvent::PushDone {
+                invite_id: invite_id.to_string(),
+                status: "cancelled".into(),
+                reason: Some(wire.to_string()),
+            },
+        );
+    }
     ws::emit_ui(
         state,
         ws::events::ui::PUSH_DONE,
@@ -1496,6 +1643,175 @@ pub fn notify_peer(state: &AppState, peer_id: &str, event: WsEvent) {
 }
 
 // ---------------------------------------------------------------------------
+// 离线文件推送队列：对端上线后校验源并自动重发邀请
+// ---------------------------------------------------------------------------
+
+/// 这台设备此刻能不能收推送（与 `push_paths_with_dest` 建批次时的在线判据一致；本机隐身不算）。
+fn peer_ready_for_push(state: &AppState, peer_id: &str) -> bool {
+    state.is_online()
+        && !state.is_blocked(peer_id)
+        && state
+            .get_peer(peer_id)
+            .is_some_and(|p| p.online && !p.ip.is_empty() && p.port != 0)
+}
+
+/// 现场重建的清单与排队时那份一致吗（路径 / 大小 / 修改时刻 / 解析后的源路径）。
+fn same_manifest(fresh: &PushSource, job: &PushJob) -> bool {
+    if fresh.is_dir != job.is_dir || fresh.name != job.name {
+        return false;
+    }
+    if fresh.files.len() != job.manifest.len() || fresh.sources.len() != job.sources.len() {
+        return false;
+    }
+    let old: HashMap<&str, (u64, i64)> = job
+        .manifest
+        .iter()
+        .map(|f| (f.path.as_str(), (f.size, f.mtime)))
+        .collect();
+    if old.len() != job.manifest.len() {
+        return false;
+    }
+    if fresh
+        .files
+        .iter()
+        .any(|f| old.get(f.path.as_str()) != Some(&(f.size, f.mtime)))
+    {
+        return false;
+    }
+    fresh
+        .sources
+        .iter()
+        .all(|(rel, abs)| job.sources.get(rel) == Some(abs))
+}
+
+/// 对端上线后、发邀请前，重新走一遍源清单并和入队时那份比对：任何文件被改 / 删 / 改名 /
+/// 新增（目录）都对不上 → 这条排队推送取消（调用方落「源文件已变化，本机已取消」）。
+async fn validate_queued_job(job: &PushJob) -> Result<PushSource, String> {
+    if job.items.is_empty() || job.manifest.is_empty() {
+        return Err("排队推送缺少源清单".into());
+    }
+    let fresh = manifest_for_named_paths(&job.items).await?;
+    if !same_manifest(&fresh, job) {
+        return Err("源文件已变化".into());
+    }
+    Ok(fresh)
+}
+
+/// 对端上线了：把排队等它的推送按源校验一遍，没变的重新发出邀请，源变了的取消这一批。
+///
+/// 与 `chat::flush_queued` 同一套触发点（5s 探活判在线、WS 接上、入站自报地址、反向中转
+/// 路由、本机切回在线、启动）和同一套单飞闸门（`begin_flush` / `end_flush`）：探活每一拍
+/// 都会叫，重复叫是安全的，同一台设备同时只有一条补发在跑。
+pub fn flush_queued_pushes(state: &Arc<AppState>, peer_id: &str) {
+    if !peer_ready_for_push(state, peer_id) || !state.push.has_queued_for(peer_id) {
+        return;
+    }
+    if !state.push.begin_flush(peer_id) {
+        return;
+    }
+    let state = state.clone();
+    let peer_id = peer_id.to_string();
+    crate::task::spawn("push queue flush", async move {
+        loop {
+            if peer_ready_for_push(&state, &peer_id) {
+                flush_peer_queued_once(&state, &peer_id).await;
+            }
+            // 这一轮在飞时又有人叫过（多半是"对端刚上线"）：再走一轮，拿新证据重试。
+            if !state.push.end_flush(&peer_id) {
+                break;
+            }
+        }
+    });
+}
+
+/// 还欠着推送目标（排队中）的每一台设备各叫一次补发（启动 / 本机切回在线 / 路由更新）。
+pub fn flush_all_queued_pushes(state: &Arc<AppState>) {
+    for peer_id in state.push.peers_with_queued() {
+        flush_queued_pushes(state, &peer_id);
+    }
+}
+
+async fn flush_peer_queued_once(state: &Arc<AppState>, peer_id: &str) {
+    let batches = state.push.queued_batches_for(peer_id);
+    for (batch_id, invite_ids) in batches {
+        // 同批目标共用一份清单：取任意一条 job 校验源即可。
+        let Some(job) = invite_ids.iter().find_map(|id| state.push.job(id)) else {
+            continue;
+        };
+        let fresh = match validate_queued_job(&job).await {
+            Ok(fresh) => fresh,
+            Err(reason) => {
+                debug!(%batch_id, %reason, "排队推送的源已变化，取消这一批");
+                let _ = cancel_push_batch_with(
+                    state,
+                    &batch_id,
+                    "源文件已变化，本机已取消",
+                    "源文件已变化，对方已取消",
+                );
+                continue;
+            }
+        };
+        if !peer_ready_for_push(state, peer_id) {
+            return;
+        }
+        let Some(peer) = state.get_peer(peer_id) else {
+            return;
+        };
+        let (device_id, self_name) = {
+            let config = state.config.lock();
+            (config.device_id.clone(), config.device_name.clone())
+        };
+        let server_port = state.listening_port();
+        for invite_id in invite_ids {
+            // 校验期间用户可能把这一台取消了：只处理还停在「排队」里的。
+            let Some(target) = state.push.target_of_invite(&invite_id) else {
+                continue;
+            };
+            if target.state != push_job::TargetState::Queued {
+                continue;
+            }
+            let Some(job) = state.push.job(&invite_id) else {
+                continue;
+            };
+            state.push.update_status(&invite_id, PushStatus::Invited);
+            push_job::batch_set(
+                state,
+                &invite_id,
+                push_job::TargetState::Invited,
+                None,
+                None,
+                true,
+            );
+            let event = WsEvent::PushInvite {
+                invite_id: invite_id.clone(),
+                sender: PeerInfo {
+                    id: device_id.clone(),
+                    name: self_name.clone(),
+                },
+                name: fresh.name.clone(),
+                size: fresh.total,
+                is_dir: fresh.is_dir,
+                count: fresh.count,
+                files: fresh.files.clone(),
+                caps: vec![
+                    push_job::CAP_STREAM.to_string(),
+                    push_job::CAP_AWAIT.to_string(),
+                ],
+                at: job.at,
+            };
+            spawn_invite_delivery(
+                state.clone(),
+                peer.clone(),
+                invite_id,
+                event,
+                server_port,
+                job.dest.clone(),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Receiver side
 // ---------------------------------------------------------------------------
 
@@ -1510,8 +1826,10 @@ pub fn schedule_invite_timeout(state: Arc<AppState>, invite_id: String) {
     }
     crate::task::spawn("push invite decision timeout", async move {
         tokio::time::sleep(INVITE_TTL).await;
-        let Some(invite) = state.push.take_invite(&invite_id) else {
-            return; // 已经处理过了
+        // 只取仍未被接受的 pending 邀请：用户刚好在临界点点了同意时，
+        // accepted 已先一步置位，定时器绝不能把进行中的接收当“超时未处理”抢走。
+        let Some(invite) = state.push.take_pending_invite(&invite_id) else {
+            return;
         };
         info!(%invite_id, "invite expired, auto-rejecting");
         reject_shared(&state, invite, "超时未处理");
@@ -1542,6 +1860,11 @@ pub fn accept_invite(
         let inv = inbound
             .get(invite_id)
             .ok_or_else(|| "推送不存在或已超时".to_string())?;
+        // 重复点击/重复触发「接收」已经是同一条活动接收：直接成功返回，不重新校验、
+        // 不再次 put_pending、不启动第二条下载（否则第二条会失败并把第一条从 inbound 清掉）。
+        if inv.accepted {
+            return Ok(());
+        }
         // 下载要连的地址：邀请带来的地址，或现从地址簿里补一个 —— 补不上就不能开始
         // （缺了它只会空转到天荒地老），也就还没到"放行"的时候。
         let callback = inv
@@ -1572,6 +1895,7 @@ pub fn accept_invite(
                 root: if inv.dest.is_some() { None } else { root.clone() },
                 callback: Some(callback),
                 responder: None,
+                accepted: true,
             },
             inv.sender.id.clone(),
         )
@@ -1581,6 +1905,21 @@ pub fn accept_invite(
         // 共享项目录：逐段校验 + 建目录（不跟随链接），建完 `resolve_upload_conflicts` 才有东西可查。
         // 单文件共享项根不是目录：目标就是那个文件本身，只允许一个清单项，不做改名/跳过。
         let target = resolve_upload_target(&state, &dest)?;
+        if matches!(&target, UploadTarget::Dir(_)) {
+            let share = upload_share(&state, &dest)?;
+            if !share.include_hidden {
+                if let Some(hidden) = invite
+                    .files
+                    .iter()
+                    .find(|file| crate::server::share_path_has_hidden_component(&file.path))
+                {
+                    return Err(format!(
+                        "共享项未开启「包含隐藏文件」，不能写入隐藏路径：{}",
+                        hidden.path
+                    ));
+                }
+            }
+        }
         let dir = ensure_upload_dir(&state, &dest)?;
         let policy = conflict.unwrap_or_default();
         match target {
@@ -1631,12 +1970,17 @@ pub fn accept_invite(
     }
 
     // 放行发送方；但**保留**这条邀请：下载循环拿它当"没被取消"的标志。
-    // 这一拍才拿走 `responder` —— 上面的目录/共享项校验失败时发送方还在等，用户能重试。
+    // 标记 accepted 与拿 responder 必须在同一把锁里完成：并发第二次 accept 或 60 秒
+    // 定时器只会有一个拿到受理权。
     {
         let mut inbound = state.push.inbound.lock();
         let Some(inv) = inbound.get_mut(invite_id) else {
             return Err("推送已被取消".into());
         };
+        if inv.accepted {
+            return Ok(());
+        }
+        inv.accepted = true;
         if let Some(tx) = inv.responder.take() {
             let _ = tx.send(true);
         }
@@ -1861,9 +2205,18 @@ pub fn resume_pending(state: &Arc<AppState>) {
         }
         state.push.resume.note_attempt(&rec.invite_id);
         // 挂回 `inbound`：它同时是"这一轮在跑"的标志（`cancel_receive` 也靠它叫停）。
-        state.push.insert_invite(rec.to_invite());
-        debug!(invite = %rec.invite_id, sender = %rec.sender_id, "接着收这条没传完的推送");
-        push_job::spawn_download(state.clone(), rec.to_invite(), rec.sender_id.clone());
+        match state.push.insert_invite(rec.to_invite()) {
+            push_job::InsertInviteResult::Inserted => {
+                debug!(invite = %rec.invite_id, sender = %rec.sender_id, "接着收这条没传完的推送");
+                push_job::spawn_download(state.clone(), rec.to_invite(), rec.sender_id.clone());
+            }
+            push_job::InsertInviteResult::Duplicate => {
+                debug!(invite = %rec.invite_id, "续传邀请已在 inbound 中，跳过重复启动");
+            }
+            push_job::InsertInviteResult::Rejected => {
+                debug!(invite = %rec.invite_id, "入站表已满且全是活动接收，稍后再续传");
+            }
+        }
     }
 }
 
@@ -1981,7 +2334,14 @@ pub fn apply_push_states(
             "waiting" => {
                 // 对端还拿着这条邀请：未绑定的是"等它点同意"（界面别改口），已配对的它自己
                 // 就开收了 —— 那就是"传输中"，卡片该从「等待开始」挪到进度那一档。
-                state.push.update_status(&s.invite_id, PushStatus::Accepted);
+                // 已有进度（Downloading/Completed）时不能被对账的 waiting 回答打回 Accepted。
+                let job_invited = state
+                    .push
+                    .job(&s.invite_id)
+                    .is_some_and(|job| matches!(job.status, PushStatus::Invited));
+                if job_invited {
+                    state.push.update_status(&s.invite_id, PushStatus::Accepted);
+                }
                 if target.paired {
                     batch_set(
                         state,
@@ -2064,6 +2424,8 @@ mod tests {
             path: share,
             created_at: chrono::Utc::now(),
             broadcast_enabled: true,
+            include_hidden: false,
+            allow_write_back: true,
         });
         (state, dir)
     }
@@ -2100,6 +2462,7 @@ mod tests {
             root: None,
             callback: None,
             responder: None,
+            accepted: false,
         }
     }
 
@@ -2486,6 +2849,66 @@ mod tests {
             "落盘目录不可用",
             "对端给了原因就原话用它"
         );
+    }
+
+    /// 同一邀请重复点「接收」必须幂等：第二次直接返回，不重新启动下载；
+    /// 已接受标记还让 60 秒超时任务不能再把它当“超时未处理”取走。
+    #[tokio::test]
+    async fn accepting_the_same_invite_twice_is_idempotent() {
+        let dir = temp_dir("accept_twice");
+        let state = Arc::new(AppState::new(
+            crate::config::Config::default(),
+            dir.join("config.toml"),
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let holder = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                drop(stream);
+            }
+        });
+        let invite = InboundInvite {
+            invite_id: "inv-twice".into(),
+            sender: PeerInfo {
+                id: "peer-twice".into(),
+                name: "PC-TWICE".into(),
+            },
+            name: "a.txt".into(),
+            size: 1,
+            is_dir: false,
+            count: 1,
+            files: Vec::new(),
+            caps: Vec::new(),
+            dest: None,
+            conflict: UploadConflict::default(),
+            resolved: HashMap::new(),
+            skipped_files: 0,
+            skipped_bytes: 0,
+            root: None,
+            callback: Some(("127.0.0.1".into(), port)),
+            responder: None,
+            accepted: false,
+        };
+        assert_eq!(
+            state.push.insert_invite(invite),
+            push_job::InsertInviteResult::Inserted
+        );
+
+        accept_invite(state.clone(), "inv-twice", None, None).expect("第一次放行");
+        accept_invite(state.clone(), "inv-twice", None, None).expect("第二次必须幂等成功");
+        assert!(
+            state.push.inbound.lock().get("inv-twice").is_some_and(|i| i.accepted),
+            "受理后 accepted 必须置位"
+        );
+        assert!(
+            state.push.take_pending_invite("inv-twice").is_none(),
+            "已接受的邀请不能被超时逻辑取走"
+        );
+
+        holder.abort();
+        state.push.take_invite("inv-twice");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // ── 对账：回执丢了怎么办（`PushAsk` / `PushState`）────────────────────────

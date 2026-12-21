@@ -27,6 +27,12 @@ pub enum Caller {
 }
 
 impl Caller {
+    /// 本机回环 UI。`/shares` 对本机保留失效项（本地列表要显示「路径不可用」），
+    /// 对端只下发路径可达的项。
+    pub fn is_local(&self) -> bool {
+        matches!(self, Caller::Local)
+    }
+
     /// 共享项可见性（F-22 / F-25）：对端要看到某个共享项，必须
     /// ① 该共享项开着广播，且 ② 该对端**此刻**处于长连接。
     ///
@@ -77,10 +83,22 @@ pub async fn auth_middleware(
         );
     }
 
+    let cert_fp = request
+        .extensions()
+        .get::<crate::net::ClientCertFingerprint>()
+        .and_then(|c| c.0.clone());
     let headers = request.headers();
     let auth_header = match headers.get("Authorization").and_then(|v| v.to_str().ok()) {
         Some(h) => h,
-        None => return unauthorized("Missing Authorization header"),
+        None => {
+            if state
+                .blocked_peer_for_identity(None, cert_fp.as_deref())
+                .is_some()
+            {
+                return offline();
+            }
+            return unauthorized("Missing Authorization header");
+        }
     };
 
     let mut basic_user: Option<String> = None;
@@ -103,10 +121,21 @@ pub async fn auth_middleware(
         return unauthorized("Unsupported auth scheme");
     };
 
+    // 拉黑设备从对端看来应当只是「本机离线」：旧 token 已不在凭据库，但仍留在
+    // 黑名单的哈希里。必须在 401 之前认出来并回与隐身相同的 503，否则对端会把
+    // 它当作「需配对」——那就暴露了拉黑。
+    if let Some(peer_id) = state.blocked_peer_for_identity(Some(&token), cert_fp.as_deref()) {
+        debug!(%peer_id, "已拉黑设备的请求按本机离线回 503");
+        return offline();
+    }
     // token → 对端 id：这一步既完成鉴权，也确定了「谁在看」。
     // 未配对（token 不在凭据库）一律 401——没有身份就没有可见范围可言。
     match peer_id_from_token(&state, &token) {
         Some(peer_id) => {
+            if state.is_blocked(&peer_id) {
+                debug!(%peer_id, "已拉黑设备的请求按本机离线回 503");
+                return offline();
+            }
             if let Some(user) = basic_user {
                 note_dav_caller(&peer_id, &user);
             }
@@ -129,6 +158,28 @@ fn note_dav_caller(peer_id: &str, user: &str) {
     }
     seen.push(peer_id.to_string());
     info!(%peer_id, user, "WebDAV 请求已认证：发起方用的是本应用写下的 BC profile");
+}
+
+/// 拉黑设备的入站请求统一伪装成「本机离线」，与 `presence_middleware` 隐身时同一响应。
+pub(crate) fn offline() -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, "Offline").into_response()
+}
+
+/// 从 Authorization 头取 Bearer / Basic 里的 token。给中间件在鉴权前识别
+/// 「这是不是黑名单里的旧 token」用；空 token 返回 `None`。
+pub(crate) fn request_auth_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers
+        .get("Authorization")
+        .and_then(|v| v.to_str().ok())?;
+    if let Some(t) = raw.strip_prefix("Bearer ") {
+        return (!t.is_empty()).then(|| t.to_string());
+    }
+    if let Some(t) = raw.strip_prefix("Basic ") {
+        let decoded = base64_decode_basic(t).ok()?;
+        let (_, token) = split_basic(&decoded)?;
+        return Some(token.to_string());
+    }
+    None
 }
 
 /// 401 必须带 `WWW-Authenticate: Basic`：Beyond Compare 的 WebDAV 客户端先发一次不带凭据的

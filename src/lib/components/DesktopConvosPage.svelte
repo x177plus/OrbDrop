@@ -1,11 +1,26 @@
 <script lang="ts">
   import * as chat from '$lib/stores/chat.svelte';
-  import { deviceById } from '$lib/stores/devices.svelte';
+  import { convoAvatarTone, convoStatusChip, isLocalSendConvo, isOfflineConvo } from '$lib/convoStatus';
   import Icon from '$lib/components/Icon.svelte';
+  import EmptyState from '$lib/components/EmptyState.svelte';
   import { t } from '$lib/i18n.svelte';
+  import { matchesSearch } from '$lib/search';
+  import { roving } from '$lib/roving';
 
   const rows = $derived(chat.convoRows());
   const invites = $derived(chat.pendingGroups());
+  /** 最近会话的本地筛选：只筛显示（名称 + 最后一条预览），不碰会话数据。 */
+  let query = $state('');
+  const visibleRows = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((row) => matchesSearch(`${row.label} ${row.sub}`, q));
+  });
+  const countLabel = $derived(
+    query.trim()
+      ? t('匹配 {matched} / {total}', { matched: visibleRows.length, total: rows.length })
+      : t('{n} 个会话', { n: rows.length })
+  );
 
   async function join(id: string): Promise<void> {
     try {
@@ -15,28 +30,6 @@
         detail: t('加入群聊失败：{error}', { error: e instanceof Error ? e.message : String(e) }),
       }));
     }
-  }
-
-  /** 直接会话行尾的状态胶囊；没有需要说明的状态就不画（设计稿里在线已配对是裸行）。 */
-  function directChip(row: { key: string; dot: string; trusted: boolean }): { label: string; tone: string } | null {
-    const device = deviceById(row.key.slice(4));
-    if (device?.transport === 'localsend') return { label: 'LS', tone: 'plain' };
-    if (row.dot === 'live') return { label: t('长连接'), tone: 'live' };
-    if (row.dot === 'retrying') return { label: t('重连中'), tone: 'warn' };
-    if (row.dot === 'repair') return { label: t('需配对'), tone: 'danger' };
-    if (!row.trusted) return { label: t('未绑定'), tone: 'warn' };
-    if (row.dot === 'offline') return { label: t('离线'), tone: 'plain' };
-    return null;
-  }
-
-  /** 直接会话的头像沿用设计稿的四档软色；关系/链路不同的设备不画成同一种灰。 */
-  function avatarTone(row: { key: string; mode: string; dot: string; trusted: boolean }): string {
-    if (row.mode !== 'direct') return '';
-    const device = deviceById(row.key.slice(4));
-    if (device?.transport === 'localsend') return 'live';
-    if (!row.trusted || row.dot === 'retrying' || row.dot === 'repair') return 'bc';
-    if (row.dot === 'offline') return 'direct';
-    return 'violet';
   }
 
   async function dismiss(id: string): Promise<void> {
@@ -83,36 +76,56 @@
   <section class="ua-section">
     <header class="ua-section-head">
       <span>{t('最近会话')}</span>
-      <span class="num">{rows.length}</span>
+      <span class="ua-head-actions">
+        {#if rows.length > 0}
+          <input
+            class="dev-search ua-convo-search"
+            type="search"
+            bind:value={query}
+            placeholder={t('搜索会话')}
+            aria-label={t('搜索会话')}
+            autocomplete="off"
+            spellcheck="false"
+          />
+        {/if}
+        <span class="num">{countLabel}</span>
+      </span>
     </header>
 
-    {#if rows.length}
-      <div class="ua-card ua-list">
-        {#each rows as row (row.key)}
-          {@const chip = directChip(row)}
-          <button class="ua-convo" type="button" onclick={() => chat.openConversation(row.key)}>
+    {#if rows.length && visibleRows.length}
+      <div class="ua-card ua-list" use:roving={{ mode: 'list' }}>
+        {#each visibleRows as row (row.key)}
+          {@const chip = convoStatusChip(row)}
+          {@const localSend = isLocalSendConvo(row)}
+          {@const offline = isOfflineConvo(row)}
+          {@const avatarTone = convoAvatarTone(row)}
+          <button class="ua-convo" class:is-offline={offline} type="button" tabindex="-1" data-roving-row onclick={() => chat.openConversation(row.key)}>
             {#if row.mode === 'broadcast'}
               <span class="ua-avatar bc"><Icon name="bc" /></span>
             {:else if row.mode === 'group'}
               <span class="ua-avatar group"><Icon name="group" /></span>
             {:else}
-              <span class="ua-avatar {avatarTone(row)}">
+              <span class="ua-avatar tone-{avatarTone ?? 'offline'}">
                 {row.initial}
               </span>
             {/if}
 
             <span class="ua-rowmain">
               <span class="ua-convo-top">
-                <span class="ua-rowtitle">{row.label}</span>
-                {#if row.mode === 'broadcast'}
-                  <span class="ua-chip bc">{t('群发')}</span>
-                {:else if row.mode === 'group'}
-                  <span class="ua-chip group">{t('群聊')}</span>
-                {:else if chip}
-                  <span class="ua-chip {chip.tone}">{chip.label}</span>
+                <span class="ua-rowtitle" title={offline ? `${row.label} · ${t('离线')}` : row.label}>{row.label}</span>
+                {#if offline}<span class="sr-only">{t('离线')}</span>{/if}
+              </span>
+              <span class="ua-convo-sub">
+                <span class="ua-rowsub" class:is-draft={row.draft}>{row.sub}</span>
+                {#if localSend}
+                  <span class="ls-badge" title="LocalSend">LS</span>
+                {/if}
+                {#if chip}
+                  <span class="ua-chip {chip.tone}">
+                    <span class="ua-dot {chip.dot} {chip.solid ? 'solid' : ''}" aria-hidden="true"></span>{chip.label}
+                  </span>
                 {/if}
               </span>
-              <span class="ua-rowsub">{row.sub}</span>
             </span>
 
             <span class="ua-convo-side">
@@ -124,12 +137,16 @@
           </button>
         {/each}
       </div>
+    {:else if rows.length && !visibleRows.length}
+      <EmptyState icon="chat" title={t('没有匹配「{query}」的会话', { query: query.trim() })}>
+        {#snippet children()}
+          <button class="ua-btn ua-btn-secondary ua-btn-sm" type="button" onclick={() => (query = '')}>
+            {t('清除搜索')}
+          </button>
+        {/snippet}
+      </EmptyState>
     {:else if !invites.length}
-      <div class="ua-empty">
-        <Icon name="chat" />
-        <p>{t('还没有会话')}</p>
-        <p class="ua-empty-sub">{t('点右上「＋」选一台设备开始。')}</p>
-      </div>
+      <EmptyState icon="chat" title={t('还没有会话')} sub={t('点右上「＋」选一台设备开始。')} />
     {/if}
   </section>
 </div>

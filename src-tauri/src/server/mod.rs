@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, Query, State, WebSocketUpgrade};
 use axum::http::StatusCode;
@@ -13,13 +13,14 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::timeout::RequestBodyTimeoutLayer;
 use tracing::{info, warn};
 
-use crate::state::{AppState, LinkIntent};
+use crate::state::AppState;
 use crate::ws;
 
 mod auth;
+pub(crate) mod json_stream;
 pub mod proxy;
 mod routes_chat;
-mod routes_dav;
+pub(crate) mod routes_dav;
 mod routes_discover;
 mod routes_file;
 mod routes_history;
@@ -89,6 +90,114 @@ fn ip_rank(ip: &std::net::Ipv4Addr) -> u8 {
 /// 更大的目录会在邀请那一步 413。长连接那条路的帧上限本来就是 64MB（tungstenite 默认），
 /// 这里与它对齐，两条通道的能力才一致。
 const MANIFEST_BODY_LIMIT: usize = 64 << 20;
+
+/// `/push/report` 只收 push_response / push_progress / push_done 三种小事件；以前也跟着清单
+/// 放开到 64 MiB，公开面上白白多了一个大 JSON 解析入口。
+const REPORT_BODY_LIMIT: usize = 256 << 10;
+
+/// 同进程同时解析的公开大 body 上限（仅局域网来源；回环本机/测试不限）。
+const MAX_LARGE_PUBLIC_BODIES: usize = 8;
+
+/// 单层目录列表（`/tree`、DAV `PROPFIND`/目录 `GET`）最多返回多少项。
+/// 正常共享目录远低于这个数；超限时明确报错，避免把整棵大目录拼进内存/响应。
+pub(crate) const MAX_DIR_LIST_ENTRIES: usize = 10_000;
+static LARGE_PUBLIC_BODY_PERMITS: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(MAX_LARGE_PUBLIC_BODIES));
+
+struct PublicWindowRate {
+    per_minute: u32,
+    buckets: parking_lot::Mutex<HashMap<IpAddr, (Instant, u32)>>,
+}
+
+impl PublicWindowRate {
+    fn allow(&self, ip: IpAddr) -> bool {
+        // 回环是本机 UI/测试，不走这道闸（也避免同机多实例互相限）。
+        if ip.is_loopback() {
+            return true;
+        }
+        let mut map = self.buckets.lock();
+        let now = Instant::now();
+        map.retain(|_, (at, _)| now.duration_since(*at) < Duration::from_secs(60));
+        let entry = map.entry(ip).or_insert((now, 0));
+        if now.duration_since(entry.0) >= Duration::from_secs(60) {
+            *entry = (now, 0);
+        }
+        if entry.1 >= self.per_minute {
+            return false;
+        }
+        entry.1 += 1;
+        true
+    }
+}
+
+/// 未配对设备每小时/分钟刷配对邀请、推送邀请的上限（正常用户个位数，不影响体验）。
+static PUBLIC_INVITE_RATE: LazyLock<PublicWindowRate> = LazyLock::new(|| PublicWindowRate {
+    per_minute: 30,
+    buckets: parking_lot::Mutex::new(HashMap::new()),
+});
+
+pub(crate) fn allow_public_invite(ip: IpAddr) -> bool {
+    PUBLIC_INVITE_RATE.allow(ip)
+}
+
+/// `/relay/open` 在进入外部身份核实前的按来源限流：每个探测最多几秒，不能无限发起。
+static RELAY_VERIFY_RATE: LazyLock<PublicWindowRate> = LazyLock::new(|| PublicWindowRate {
+    per_minute: 20,
+    buckets: parking_lot::Mutex::new(HashMap::new()),
+});
+
+pub(crate) fn allow_public_relay_verify(ip: IpAddr) -> bool {
+    RELAY_VERIFY_RATE.allow(ip)
+}
+
+/// 公开大 body 路由（邀请/流式数据面）在解析正文前的按来源限流；正常推送远低于 60/分钟。
+static LARGE_BODY_RATE: LazyLock<PublicWindowRate> = LazyLock::new(|| PublicWindowRate {
+    per_minute: 60,
+    buckets: parking_lot::Mutex::new(HashMap::new()),
+});
+
+/// 公开大 body 路由的并发闸：先占名额再让 handler 读正文（`json_stream` 流式解析，仍要按
+/// 目标结构大小占内存），避免几十路同时把 64 MiB 清单解析成目标结构。回环直接放行。
+async fn limit_large_public_body(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if addr.ip().is_loopback() {
+        return next.run(req).await;
+    }
+    if !LARGE_BODY_RATE.allow(addr.ip()) {
+        return (StatusCode::TOO_MANY_REQUESTS, "请求过于频繁，请稍后再试").into_response();
+    }
+    let Ok(_permit) = LARGE_PUBLIC_BODY_PERMITS.try_acquire() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "请求过于频繁，请稍后再试",
+        )
+            .into_response();
+    };
+    next.run(req).await
+}
+
+/// `/push/upload/invite` 只允许已配对设备，认人只看 Authorization 头 —— 在开始流式读取/解析
+/// 64 MiB JSON 之前就先挡住没有有效 token 的来源（handler 里还会继续核对 sender.id）。
+async fn require_pair_token_before_body(
+    State(state): State<Arc<AppState>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let ok = auth::bearer_token(req.headers())
+        .and_then(|token| ws::session::peer_id_from_token(&state, &token))
+        .is_some();
+    if !ok {
+        return (
+            StatusCode::UNAUTHORIZED,
+            "需要已配对设备的 token".to_string(),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
 
 /// 图片消息那条路由的体积上限：`blobs::MAX_IMAGE_BYTES` 的 base64（4/3）再加一点信封余量
 /// （`id`/`name`/`sender`/JSON 那几格）。
@@ -244,19 +353,25 @@ fn build_router_with_body_idle_timeout(
             // 且看不出为什么。清单是发送方自己算出来的、有对端同意/取消两道闸，把它放开
             // 到 64MB（与长连接那条路的 tungstenite 帧上限同量级）是安全且必要的。
             axum::routing::post(routes_push::push_invite_handler)
-                .layer(axum::extract::DefaultBodyLimit::max(MANIFEST_BODY_LIMIT)),
+                .layer(axum::extract::DefaultBodyLimit::max(MANIFEST_BODY_LIMIT))
+                .layer(axum::middleware::from_fn(limit_large_public_body)),
         )
         // 上传到共享项：新路由（老版本 404 → 发送方报"对端版本不支持"）。
         // 认证比普通邀请更严：必须已配对 + token 身份与 sender.id 一致，见 handler。
         .route(
             "/push/upload/invite",
             axum::routing::post(routes_push::push_upload_invite_handler)
-                .layer(axum::extract::DefaultBodyLimit::max(MANIFEST_BODY_LIMIT)),
+                .layer(axum::extract::DefaultBodyLimit::max(MANIFEST_BODY_LIMIT))
+                .layer(axum::middleware::from_fn(limit_large_public_body))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    require_pair_token_before_body,
+                )),
         )
         .route(
             "/push/report",
             axum::routing::post(routes_push::push_report_handler)
-                .layer(axum::extract::DefaultBodyLimit::max(MANIFEST_BODY_LIMIT)),
+                .layer(axum::extract::DefaultBodyLimit::max(REPORT_BODY_LIMIT)),
         )
         .route(
             "/push/download",
@@ -266,7 +381,8 @@ fn build_router_with_body_idle_timeout(
             // 新数据面：一批块任务 + 分帧记录流（老对端不会来，见 `InboundInvite::supports_stream`）。
             "/push/stream",
             axum::routing::post(routes_push::push_stream_handler)
-                .layer(axum::extract::DefaultBodyLimit::max(MANIFEST_BODY_LIMIT)),
+                .layer(axum::extract::DefaultBodyLimit::max(MANIFEST_BODY_LIMIT))
+                .layer(axum::middleware::from_fn(limit_large_public_body)),
         )
         // 会话（聊天）没有长连接时的那一跳：同样挂在公开路由上、自己认人
         // （未绑定设备没有 token 可带），判断规则与 `/push/invite` 一模一样。
@@ -360,7 +476,9 @@ fn build_router_with_body_idle_timeout(
         .route(
             "/proxy/{peer_id}/{*rest}",
             axum::routing::any(proxy::dav_proxy),
-        );
+        )
+        // 与公开面同一道请求体空闲时限：BC 上传时挂在半路同样不能永久占连接。
+        .layer(RequestBodyTimeoutLayer::new(PUBLIC_BODY_IDLE_TIMEOUT));
 
     // Authenticated routes (auth middleware).
     let auth_routes = Router::new()
@@ -421,7 +539,9 @@ fn build_router_with_body_idle_timeout(
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::auth_middleware,
-        ));
+        ))
+        // 与大公开面同一道请求体空闲时限（PUT 流式上传挂在半路也要被回收）。
+        .layer(RequestBodyTimeoutLayer::new(PUBLIC_BODY_IDLE_TIMEOUT));
 
     // CORS 层只盖在"本机 UI 用的那几条 REST 路由"上（见上面对 `proxy_routes` 的说明）：
     // BC 的两个面（`/proxy` 与 `/dav`）都在它之外单挂，OPTIONS 才能原样到对端。
@@ -512,6 +632,45 @@ pub(crate) fn safe_relative_share_path(rel: &str) -> bool {
     true
 }
 
+/// 点开头的文件名/目录名在远程共享面上默认视为隐藏。
+///
+/// 这里只认名字本身（`.`/`..` 由调用方按路径段处理）；与 `/tree`、ZIP 过滤使用同一口径。
+pub(crate) fn is_hidden_component(name: &str) -> bool {
+    name.starts_with('.')
+}
+
+/// `rel` 是否包含隐藏路径段。空路径与 `.` 代表共享项根，不算隐藏。
+pub(crate) fn share_path_has_hidden_component(rel: &str) -> bool {
+    rel.split(['/', '\\'])
+        .any(|part| !part.is_empty() && part != "." && is_hidden_component(part))
+}
+
+/// OrbDrop 自己写到共享项里的临时/隔离文件（不是用户资料）。
+///
+/// 新建的 PUT 临时名、覆盖备份、旧版本 `.orbdrop-part`、镜像隔离项都不应出现在
+/// `/tree`、共享链接 ZIP、DAV 列表、更新记录或变更广播里；即使共享项打开了「包含隐藏文件」
+/// 也不暴露内部文件。
+pub(crate) fn is_internal_temp_component(name: &str) -> bool {
+    name.contains(".orbdrop-part")
+        || name.contains(".orbdrop-old-")
+        || name.contains(".orbdrop-replace-")
+        || name.starts_with(".orbdrop-put-")
+        || name.starts_with(".orbdrop-corrupt-")
+}
+
+pub(crate) fn share_path_has_internal_temp_component(rel: &str) -> bool {
+    rel.split(['/', '\\'])
+        .any(|part| !part.is_empty() && part != "." && is_internal_temp_component(part))
+}
+
+/// 共享项远程访问的可见性：路径语法合法、不是内部临时文件，且共享项开了「包含隐藏文件」
+/// 或路径不含隐藏段。
+pub(crate) fn share_rel_path_visible(rel: &str, include_hidden: bool) -> bool {
+    safe_relative_share_path(rel)
+        && !share_path_has_internal_temp_component(rel)
+        && (include_hidden || !share_path_has_hidden_component(rel))
+}
+
 /// 共享项免配对下载链接的路径段。命令层拼 URL 与公开路由用同一个拼法。
 pub fn share_link_path(share_id: &str) -> String {
     format!("/s/{share_id}")
@@ -584,17 +743,40 @@ async fn presence_middleware(
     if !state.is_online() {
         return (StatusCode::SERVICE_UNAVAILABLE, "Offline").into_response();
     }
+    // F-71：拉黑设备从对端看来只是「本机离线」。凭据在拉黑时已删除，这里靠黑名单里
+    // 留的旧 token 哈希 / 证书指纹认出它，连公开的 `/pair/info`、`/discover` 和
+    // `/events?token=` 也在进入 handler 前统一回 503，避免 401 把它推向「需配对」。
+    let cert_fp = req
+        .extensions()
+        .get::<crate::net::ClientCertFingerprint>()
+        .and_then(|c| c.0.clone());
+    let token = auth::request_auth_token(req.headers()).or_else(|| events_query_token(req.uri()));
+    if let Some(peer_id) = state.blocked_peer_for_identity(token.as_deref(), cert_fp.as_deref()) {
+        info!(%peer_id, "blocked peer request presented as offline (503)");
+        return (StatusCode::SERVICE_UNAVAILABLE, "Offline").into_response();
+    }
     next.run(req).await
+}
+
+/// `/events?token=...` 把 token 放在 query 里；只在 WS 路径上读，避免误伤 LocalSend
+/// 上传接口里同名的单文件 ticket 参数。
+fn events_query_token(uri: &axum::http::Uri) -> Option<String> {
+    if uri.path() != "/events" {
+        return None;
+    }
+    uri.query()?.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key == "token" && !value.is_empty()).then(|| value.to_string())
+    })
 }
 
 /// WS upgrade handler — validates the token in the query string before
 /// accepting the upgrade.
 ///
-/// `manual=1` marks a dial the peer's user asked for ("连接" button). Our own
-/// "断开" is a *pause*: it drops the link and turns away the peer's automatic
-/// reconnects (otherwise the peer's dial loop would undo the click a second
-/// later), but a human on the other side asking to connect is honoured — and it
-/// ends our pause.
+/// 本机点「断开」是一个**暂停**（落盘在地址簿 `paused`）：暂停期间拒绝一切对端拨入，
+/// 包括带 `manual=1` 的拨号。对端用户点「连接」必须先走 `POST /link/request`，本机
+/// 用户在通知里点「接受」后 [`crate::link::accept`] 会撤销暂停并回 200，对端才拨号。
+/// `manual=1` 仍由老版本客户端携带（也继续发给老版本对端），但本端不再用它绕过确认制。
 async fn events_ws_handler(
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -602,7 +784,6 @@ async fn events_ws_handler(
     ws: WebSocketUpgrade,
 ) -> Response {
     let token = params.get("token").cloned().unwrap_or_default();
-    let manual = params.get("manual").map(|v| v == "1").unwrap_or(false);
     // 拨号方的服务端口（`net::peer_ws_url` 带上来的）。IP 只能取这条连接的 TCP 来源，
     // 端口只能由对端自报 —— 两者合起来才是"本机现在怎么拨它"。老版本不带，回落成
     // 地址簿里记着的旧端口（`AppState::learn_link_endpoint`）。
@@ -612,6 +793,12 @@ async fn events_ws_handler(
         .filter(|p| *p != 0)
         .unwrap_or(0);
 
+    // 拉黑设备的旧 token 已经不在凭据库，但在黑名单里留着哈希：按「本机离线」503
+    // 处理，让对端保持「已配对 · 离线」，而不是把 WS 拒绝成 401/403（那会变成需配对）。
+    if let Some(peer_id) = state.blocked_peer_for_identity(Some(&token), None) {
+        info!(%peer_id, "WS upgrade refused: blocked peer presented as offline");
+        return (StatusCode::SERVICE_UNAVAILABLE, "Offline").into_response();
+    }
     // 必须能反解出身份才放行。这里**没有**"本机一台设备都没配对就放行"的 P0 后门：
     // 那会让一个刚被解除配对的对端拿旧 token 连上、还被登记成本机的 "self" ——
     // 对端显示"长连接"，本机却把它当"未绑定"，共享可见性也全乱。
@@ -623,17 +810,14 @@ async fn events_ws_handler(
         }
     };
 
+    if state.is_blocked(&peer_id) {
+        info!(%peer_id, "WS upgrade refused: blocked peer presented as offline");
+        return (StatusCode::SERVICE_UNAVAILABLE, "Offline").into_response();
+    }
+
     if state.ws.is_paused(&peer_id) {
-        if manual {
-            info!(%peer_id, "peer asked to connect, clearing local pause");
-            state.ws.resume(&peer_id);
-            // 暂停的那一份也要从地址簿里清掉：只清内存的话，本机下次启动又会拒绝它
-            // （对端那边已经按了「连接」，双方却对同一件事有两种记忆）。
-            state.set_link_intent(&peer_id, LinkIntent::Wanted);
-        } else {
-            info!(%peer_id, "link refused: locally paused (断开)");
-            return (StatusCode::FORBIDDEN, "Paused").into_response();
-        }
+        info!(%peer_id, "link refused: locally paused (需本机用户通过连接请求确认)");
+        return (StatusCode::FORBIDDEN, "Paused").into_response();
     }
 
     ws.on_upgrade(move |socket| async move {
@@ -888,6 +1072,7 @@ mod tests {
         let items = json["shares"].as_array().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["isDir"], true);
+        assert_eq!(items[0]["available"], true);
         // 卡片副标题那两个数：目录给**直接**子项数（fixture 是 `hello.txt` + `sub` 两项 ——
         // 递归数会得到 3，这个断言就是为了挡住"顺手递归"），大小则不给（那要遍历整棵树）。
         assert_eq!(items[0]["itemCount"], 2);
@@ -1047,6 +1232,45 @@ mod tests {
             for ok in ["12:30.log", r"a\b", "C:foo"] {
                 assert!(safe_relative_share_path(ok), "Unix 合法名字不能误伤: {ok:?}");
             }
+        }
+    }
+
+    #[test]
+    fn hidden_path_policy_defaults_to_hidden_and_can_be_enabled_per_share() {
+        assert!(is_hidden_component(".env"));
+        assert!(is_hidden_component(".git"));
+        assert!(!is_hidden_component("README.md"));
+
+        for root in ["", ".", "./"] {
+            assert!(
+                !share_path_has_hidden_component(root),
+                "根路径不应被当成隐藏: {root:?}"
+            );
+        }
+        assert!(share_path_has_hidden_component("sub/../x"));
+        assert!(share_path_has_hidden_component(".env"));
+        assert!(share_path_has_hidden_component("project/.git/config"));
+        assert!(share_path_has_hidden_component(r"project\.git\config"));
+        assert!(!share_path_has_hidden_component("project/visible.txt"));
+
+        assert!(share_rel_path_visible("visible.txt", false));
+        assert!(!share_rel_path_visible(".env", false));
+        assert!(!share_rel_path_visible("project/.git/config", false));
+        assert!(share_rel_path_visible(".env", true));
+        assert!(share_rel_path_visible("project/.git/config", true));
+        assert!(!share_rel_path_visible("../outside", true), "隐藏开关不能关闭路径语法检查");
+        for temp in [
+            ".orbdrop-put-x.part",
+            "project/f.orbdrop-part",
+            "project/f.orbdrop-old-1",
+            "project/f.orbdrop-replace-1",
+            ".orbdrop-corrupt-1",
+        ] {
+            assert!(share_path_has_internal_temp_component(temp), "{temp}");
+            assert!(
+                !share_rel_path_visible(temp, true),
+                "内部临时文件即使开了包含隐藏文件也不能暴露: {temp}"
+            );
         }
     }
 
@@ -1808,5 +2032,102 @@ mod tests {
 
         stop_server(&receiver).await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn public_window_rates_bypass_loopback_and_cap_lan_sources() {
+        let ip: IpAddr = "203.0.113.201".parse().unwrap();
+        assert!(allow_public_invite("127.0.0.1".parse().unwrap()));
+        for _ in 0..30 {
+            assert!(allow_public_invite(ip));
+        }
+        assert!(!allow_public_invite(ip), "第 31 次应被限流");
+        assert!(
+            allow_public_invite("127.0.0.1".parse().unwrap()),
+            "回环本机/测试不受限"
+        );
+    }
+
+    /// F-71：拉黑后本机对旧 token 的入站请求按「本机离线」503，不暴露 401/403；
+    /// 对端因此保持「已配对 · 离线」。解除拉黑后旧 token 再也认不出，`/pair/info`
+    /// 恢复 200 且 pairedAs=null，对端自动降级为「需配对」。
+    #[tokio::test]
+    async fn blocked_peer_old_token_is_masked_as_offline_until_unblock() {
+        let root = temp_share_dir();
+        let state = make_state(root.clone());
+        let token = "ab".repeat(32);
+        let fp = "cd".repeat(32);
+        crate::credential::set_peer_credential("blocked-peer", &token, &fp).unwrap();
+        state.add_peer_book(crate::config::PeerDevice {
+            id: "blocked-peer".into(),
+            name: "手机".into(),
+            ip: "10.0.0.9".into(),
+            port: 3890,
+            online: true,
+            paired: true,
+            ..Default::default()
+        });
+        crate::block_peer_impl(&state, "blocked-peer").expect("block");
+        let port = start_server_loopback(state.clone(), 3991)
+            .await
+            .expect("server start");
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{port}");
+        let info = format!("{base}/pair/info");
+
+        assert_eq!(
+            client
+                .get(&info)
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "拉黑设备的探活必须伪装成本机离线 503，否则对端会判 token 失效"
+        );
+        assert_eq!(
+            client.get(&info).send().await.unwrap().status(),
+            StatusCode::OK,
+            "其他设备仍应看到本机在线"
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/discover"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "拉黑设备的 /discover 同样按离线处理"
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/events?token={token}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "拉黑设备的 WS 升级也按离线处理"
+        );
+
+        crate::unblock_peer_impl(&state, "blocked-peer").expect("unblock");
+        let after = client
+            .get(&info)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(after.status(), StatusCode::OK, "解除拉黑后旧 token 不再被伪装");
+        let body: serde_json::Value = after.json().await.unwrap();
+        assert!(
+            body["pairedAs"].is_null(),
+            "对端问 /pair/info 得到 online + pairedAs=null，自动降级为未匹配"
+        );
+
+        stop_server(&state).await;
+        let _ = std::fs::remove_dir_all(root);
     }
 }

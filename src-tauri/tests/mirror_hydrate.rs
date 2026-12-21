@@ -727,6 +727,53 @@ async fn placeholder_hydrates_from_peer_and_leaves_nothing_behind() {
         "目录重拖后子树仍要能枚举出来"
     );
 
+    // ---- 4.96 空目录按需填充：TRANSFER_PLACEHOLDERS 必须给 NULL 数组 ----
+    //
+    // 空目录也要能枚举/复制。旧实现把 `Vec::as_mut_ptr()`（len=0 时是悬垂的非空对齐地址）
+    // 交给平台，`CfExecute(TRANSFER_PLACEHOLDERS)` 一律返回 `ERROR_CLOUD_FILE_INVALID_REQUEST`
+    // （0x8007017C）：实机把空目录拖到资源管理器时平台连问几次、每次都被判失败，最后以
+    // 0x8007018E（用户取消）收尾 —— 目标里始终看不到这个空目录。
+    std::fs::create_dir_all(share_root.join("empty-sub")).unwrap();
+    let empty_dir_item = MirroredItem {
+        peer_id: peer.clone(),
+        share_id: share_id.clone(),
+        path: "empty-sub".into(),
+        name: "empty-sub".into(),
+        is_dir: true,
+    };
+    let empty_dir_local = mirror::place(&state, &empty_dir_item)
+        .await
+        .expect("放空目录镜像");
+    let empty_target = empty_dir_local.to_string_lossy().to_string();
+    let out = std::process::Command::new("cmd")
+        .args(["/c", "dir", "/b", &empty_target])
+        .output()
+        .expect("起子进程枚举空目录");
+    assert!(
+        out.status.success(),
+        "空目录必须能枚举出来：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).trim().is_empty(),
+        "空目录不该列出任何条目"
+    );
+    let empty_dest = data_dir.join("copied-empty");
+    std::fs::create_dir_all(&empty_dest).unwrap();
+    let empty_src = empty_dir_local.clone();
+    let empty_dest2 = empty_dest.clone();
+    let copied_empty = tokio::task::spawn_blocking(move || shell_copy(&empty_src, &empty_dest2))
+        .await
+        .unwrap();
+    assert!(
+        copied_empty.is_ok(),
+        "空目录复制应当成功：{copied_empty:?}"
+    );
+    assert!(
+        empty_dest.join("empty-sub").is_dir(),
+        "复制出来的空目录应当存在"
+    );
+
     // ---- 5. 父目录链：平台会问"我们自己建出来的普通目录"的填充（实测踩过）----
     //
     // 资源管理器在落下时要把这个路径解析成 shell 条目，途中会碰到镜像里的父目录

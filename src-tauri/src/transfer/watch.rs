@@ -72,8 +72,8 @@ pub fn watch_sources(state: &Arc<AppState>, batch_id: &str, roots: &[PathBuf]) {
             debug!(batch = %owned, kind = ?event.kind, paths = ?event.paths, "推送的源变了");
             // 先卸监视（丢监视器 → 这个通道关闭 → 本循环下一拍自然收工）。
             unwatch(&state, &owned);
-            if !state.push.batch_has_invited(&owned) {
-                // 已经没人等着点头了（都点了 / 都落了终态）：这场变化跟本批无关。
+            if !state.push.batch_needs_watch(&owned) {
+                // 已经没人等着点头 / 排队了（都点了 / 都落了终态）：这场变化跟本批无关。
                 return;
             }
             if let Err(e) = crate::transfer::cancel_push_batch_with(
@@ -161,6 +161,10 @@ mod tests {
             std::collections::HashMap::new(),
             false,
             None,
+            Vec::new(),
+            Vec::new(),
+            0,
+            false,
         ));
 
         watch_sources(&state, "b1", &[src.clone()]);
@@ -214,7 +218,7 @@ mod tests {
             }],
             last_emit: Instant::now(),
         });
-        assert!(!state.push.batch_has_invited("b2"), "没人等点头");
+        assert!(!state.push.batch_needs_watch("b2"), "没人等点头");
         watch_sources(&state, "b2", &[src.clone()]);
         std::fs::write(src.join("a.txt"), b"two").unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -223,6 +227,65 @@ mod tests {
             TargetState::Sending,
             "同意之后改源不该撤销这批"
         );
+        std::fs::remove_dir_all(&src).unwrap();
+    }
+
+    /// 排队等对端上线期间源变了 → 同样当场取消，而且还没发出邀请，不该留下等待项。
+    #[tokio::test]
+    async fn a_changed_source_cancels_the_queued_push() {
+        let state = state();
+        let src = temp_dir("queued");
+        std::fs::write(src.join("a.txt"), b"one").unwrap();
+        state.push.insert_batch(PushBatch {
+            id: "b3".into(),
+            name: "src".into(),
+            count: 1,
+            skipped: 0,
+            per_target_total: 3,
+            dest: None,
+            targets: vec![BatchTarget {
+                peer_id: "p1".into(),
+                peer_name: "p1".into(),
+                invite_id: "i3".into(),
+                transport: crate::config::PeerTransport::OrbDrop,
+                paired: false,
+                state: TargetState::Queued,
+                received: 0,
+                error: None,
+            }],
+            last_emit: Instant::now(),
+        });
+        state.push.insert_job(PushJob::new(
+            "i3".into(),
+            "b3".into(),
+            "p1".into(),
+            "p1".into(),
+            "src".into(),
+            true,
+            std::collections::HashMap::new(),
+            false,
+            None,
+            Vec::new(),
+            Vec::new(),
+            0,
+            true,
+        ));
+
+        watch_sources(&state, "b3", &[src.clone()]);
+        std::fs::write(src.join("a.txt"), b"two").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let target = state.push.target_of_invite("i3").unwrap();
+            if target.state.is_terminal() {
+                assert_eq!(target.state, TargetState::Cancelled, "排队期间源变了 → 取消");
+                assert_eq!(target.error.as_deref(), Some("源文件已变化，本机已取消"));
+                break;
+            }
+            assert!(Instant::now() < deadline, "排队期间源变了该取消");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(state.push.job("i3").is_none(), "排队任务也要一并清掉");
         std::fs::remove_dir_all(&src).unwrap();
     }
 }

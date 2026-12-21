@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import Sheet from "../components/Sheet.svelte";
   import Icon from "$lib/components/Icon.svelte";
+  import EmptyState from "$lib/components/EmptyState.svelte";
   import FileTile from "../components/FileTile.svelte";
   import * as api from "$lib/api";
   import * as store from "../store.svelte";
@@ -128,7 +129,7 @@
   onClose={onClose}
 >
   {#if access === null}
-    <div class="empty"><Icon name="folder" /><p>{t("正在读取…")}</p></div>
+    <EmptyState loading title={t("正在读取…")} />
   {:else if !access.supported}
     <div class="card gcard">
       <div class="srow">
@@ -172,13 +173,9 @@
     {/if}
 
     {#if error}
-      <div class="empty">
-        <Icon name="x" />
-        <p>{t("读取目录失败")}</p>
-        <p class="es">{error}</p>
-      </div>
+      <EmptyState icon="x" title={t("读取目录失败")} sub={error} />
     {:else if loading}
-      <div class="empty"><Icon name="folder" /><p>{t("正在读取…")}</p></div>
+      <EmptyState loading title={t("正在读取…")} />
     {:else if listing}
       <div class="card list">
         {#if listing.parent}
@@ -209,7 +206,7 @@
             </span>
           </button>
         {:else}
-          <div class="empty"><Icon name="folder" /><p>{t("空文件夹")}</p></div>
+          <EmptyState framed={false} icon="folder" title={t("空文件夹")} />
         {/each}
       </div>
       {#if listing.truncated}

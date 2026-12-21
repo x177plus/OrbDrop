@@ -115,6 +115,17 @@ pub struct ShareItem {
     /// 开播开关（F-22）。可见范围不在这里存：广播对象 = **当前**处于长连接的设备，
     /// 由 `Caller::sees_share` 实时判定（F-25）。
     pub broadcast_enabled: bool,
+    /// 是否把点开头的隐藏项也纳入远程目录/下载/DAV（默认关；共享方显式打开）。
+    ///
+    /// 旧配置没有这一项时按 `false` 读：保持“共享目录默认不泄露 .env/.git”的安全默认。
+    #[serde(default)]
+    pub include_hidden: bool,
+    /// 是否允许对端把内容写回这个共享项（上传、删除、WebDAV/BC 保存）。
+    ///
+    /// 默认**允许**（保持旧行为）；共享方关闭后，对端仍能浏览/下载，但所有写入路径
+    /// 都在服务端拦截。本机自己的操作不受影响。
+    #[serde(default = "default_allow_write_back")]
+    pub allow_write_back: bool,
 }
 
 /// 本机为"直连够不着的对端"开好的**中转端点**（F-106）。
@@ -214,6 +225,38 @@ pub struct RelayRoute {
     /// 这条临时提示最后一次被刷新/创建的时刻（TTL 用；`ephemeral` 为 `false` 时无意义）。
     #[serde(skip)]
     pub ephemeral_at: Option<std::time::Instant>,
+}
+
+/// 被拉黑的设备（F-71）：**本机的拒绝名单**，按对端设备 id 持久化。
+///
+/// 与 `device_remarks` 同一类"本机对它的看法"，单独一张表而不是 `PeerDevice` 上的一个
+/// 布尔位：拉黑会把设备行、配对标记与 token 一起清掉，如果名单挂在行上，行没了或对端
+/// 换 id 回来时就会丢掉拉黑状态。存下最后一次已知的名字/地址/协议，供设置页展示与
+/// 解除拉黑后尽快重新发现；它不参与任何对外报文。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedPeer {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub ip: String,
+    #[serde(default)]
+    pub port: u16,
+    /// `orbdrop` / `localsend`；缺省按 `orbdrop` 处理（旧记录/手改配置）。
+    #[serde(default)]
+    pub transport: String,
+    /// 拉黑前那枚配对 token 的 SHA-256（小写 hex）。拉黑会删本机凭据，但为了对端
+    /// 「离线 + 配对状态不变」，入站请求还得能认出它、按隐身回 503 而不是 401。
+    /// 不存明文 token；旧版本写的记录为空。
+    #[serde(default)]
+    pub token_hash: String,
+    /// 拉黑前钉住的对端证书指纹（小写 hex），用于没有带 token 的探活/请求识别。
+    #[serde(default)]
+    pub fingerprint: String,
+    /// 拉黑时刻（RFC3339），只用于展示与稳定排序。
+    #[serde(default)]
+    pub blocked_at: String,
 }
 
 /// 「以前见过这台设备」：名字 + 最后一次地址 + 最后见到的时刻（RFC3339）。
@@ -324,8 +367,9 @@ pub struct PeerDevice {
     /// 的长连接意图抹掉。
     #[serde(default)]
     pub auto_connect: bool,
-    /// 「断开」的另一半（F-16）：**拒绝对端的自动重拨**（`server::events_ws_handler`
-    /// 对不带 `manual=1` 的升级回 403）。
+    /// 「断开」的另一半（F-16）：**拒绝对端的全部拨入**（`server::events_ws_handler`
+    /// 在暂停期间一律回 403；对端用户点「连接」必须先经 `/link/request` 获得本机确认，
+    /// 同意后 `link::accept` 才会撤销这个暂停）。
     ///
     /// 必须落盘，否则「断开」只在**本进程**里算数：本机是安静了，可对端还记着这次长
     /// 连接（`auto_connect` 在它那侧照旧），它一看见本机回到网上就拨过来 —— 而本机的
@@ -733,6 +777,12 @@ pub struct Config {
     /// 同一个坑里（重装会清数据目录，于是这个标记也跟着没了，正好）。
     #[serde(default)]
     pub keepalive_guided: bool,
+    /// Windows 防火墙首次提示已经对哪个可执行文件点过「稍后」（N-06）。
+    ///
+    /// 规则按程序路径添加：同一路径不再自动弹窗，但换到另一个路径（便携版挪目录）要重新提示；
+    /// 真正放行之后状态检查直接是 allowed，不再看这一项。设置页始终保留状态与「允许访问」。
+    #[serde(default)]
+    pub firewall_prompted_exe: Option<String>,
     /// 是否允许本机**为群聊中转消息**（设置里的「允许中转」那颗开关管的第二条路，默认开）。
     ///
     /// 只在**群消息**上生效，而且是"本机也在那个群里"时才转（见 `group::relay_to`）：
@@ -793,6 +843,10 @@ pub struct Config {
     /// 广播出去（对端看到的始终是它自己的名字，见 `lib.rs::list_devices`）。
     #[serde(default)]
     pub device_remarks: HashMap<String, String>,
+    /// 被拉黑的设备（F-71）：见 [`BlockedPeer`]。独立于地址簿与凭据库，清空凭据不会
+    /// 解除拉黑；解除拉黑只能从设置页的「已拉黑设备」里显式操作。
+    #[serde(default)]
+    pub blocked_peers: Vec<BlockedPeer>,
     /// 「以前见过」那一档（见 [`KnownPeer`]）：`设备 id → 名字 + 最后一次地址 + 最后见到`。
     ///
     /// 只装"没有关系的"设备（与地址簿互斥）；启动时给它们补一行，好让名字当场就有、
@@ -857,6 +911,10 @@ pub(crate) fn default_port() -> u16 {
 }
 
 fn default_online() -> bool {
+    true
+}
+
+fn default_allow_write_back() -> bool {
     true
 }
 
@@ -981,6 +1039,56 @@ impl Config {
         self.device_remarks
             .insert(peer_id.to_string(), remark.clone());
         Some(remark)
+    }
+
+    /// 这台设备是否在拉黑名单里（F-71）。
+    pub fn is_blocked(&self, peer_id: &str) -> bool {
+        !peer_id.is_empty() && self.blocked_peers.iter().any(|b| b.id == peer_id)
+    }
+
+    /// 写入/覆盖一条拉黑记录，返回之前那一条（用于保留更早的显示名/地址）。
+    pub fn block_peer(&mut self, mut entry: BlockedPeer) -> Option<BlockedPeer> {
+        let id = entry.id.trim().to_string();
+        entry.id = id.clone();
+        if id.is_empty() {
+            return None;
+        }
+        if entry.blocked_at.is_empty() {
+            entry.blocked_at = Utc::now().to_rfc3339();
+        }
+        if let Some(pos) = self.blocked_peers.iter().position(|b| b.id == id) {
+            let old = self.blocked_peers.remove(pos);
+            if entry.name.trim().is_empty() {
+                entry.name = old.name.clone();
+            }
+            if entry.ip.trim().is_empty() {
+                entry.ip = old.ip.clone();
+                entry.port = old.port;
+            }
+            if entry.transport.trim().is_empty() {
+                entry.transport = old.transport.clone();
+            }
+            if entry.token_hash.trim().is_empty() {
+                entry.token_hash = old.token_hash.clone();
+            }
+            if entry.fingerprint.trim().is_empty() {
+                entry.fingerprint = old.fingerprint.clone();
+            }
+            if entry.blocked_at.trim().is_empty() {
+                entry.blocked_at = old.blocked_at.clone();
+            }
+            self.blocked_peers.push(entry);
+            Some(old)
+        } else {
+            self.blocked_peers.push(entry);
+            None
+        }
+    }
+
+    /// 解除拉黑，返回被移除的那一条（没有则 `None`）。
+    pub fn unblock_peer(&mut self, peer_id: &str) -> Option<BlockedPeer> {
+        let pos = self.blocked_peers.iter().position(|b| b.id == peer_id)?;
+        Some(self.blocked_peers.remove(pos))
     }
 
     /// 记下"以前见过这台设备"：名字 + 最后一次地址。返回 `true` = 真的写进去了
@@ -1126,6 +1234,9 @@ impl Config {
         self.peers.retain(|p| p.id.as_str() != own);
         changed |= self.known_peers.remove(own).is_some();
         changed |= self.device_remarks.remove(own).is_some();
+        let before_blocked = self.blocked_peers.len();
+        self.blocked_peers.retain(|b| b.id.as_str() != own);
+        changed |= self.blocked_peers.len() != before_blocked;
         changed |= self.observed_fingerprints.remove(own).is_some();
         // 设备级链路：键是目标、值是"经谁中转" —— 两边都可能是本机。
         let before = self.relay_links.len();
@@ -1251,6 +1362,7 @@ impl Default for Config {
             auto_broadcast_new: false,
             sticker_suggest_enabled: false,
             keepalive_guided: false,
+            firewall_prompted_exe: None,
             group_relay: default_relay_enabled(),
             allow_relay: default_relay_enabled(),
             relay_links: HashMap::new(),
@@ -1259,6 +1371,7 @@ impl Default for Config {
             relay_bytes_total: 0,
             relay_conns_total: 0,
             device_remarks: HashMap::new(),
+            blocked_peers: Vec::new(),
             known_peers: HashMap::new(),
             observed_fingerprints: HashMap::new(),
             transfer_workers: default_transfer_workers(),
@@ -1877,6 +1990,8 @@ impl ShareItem {
             path,
             created_at: Utc::now(),
             broadcast_enabled: false,
+            include_hidden: false,
+            allow_write_back: true,
         }
     }
 }
@@ -1891,6 +2006,47 @@ mod tests {
     fn toggle_shortcut_defaults_when_missing() {
         let config: Config = toml::from_str("deviceId = \"device-1\"\n").unwrap();
         assert_eq!(config.toggle_shortcut, default_toggle_shortcut());
+    }
+
+    /// F-71：拉黑名单缺省为空、按 id 覆盖/解除；旧配置没有这一项也能正常解析。
+    #[test]
+    fn blocked_peer_list_defaults_and_roundtrips() {
+        let old: Config = toml::from_str("deviceId = \"device-1\"\n").unwrap();
+        assert!(old.blocked_peers.is_empty());
+        assert!(!old.is_blocked("peer-a"));
+
+        let mut config = Config::default();
+        config.block_peer(BlockedPeer {
+            id: "peer-a".into(),
+            name: "手机".into(),
+            ip: "192.168.1.20".into(),
+            port: 3890,
+            transport: "orbdrop".into(),
+            token_hash: "a".repeat(64),
+            fingerprint: "b".repeat(64),
+            blocked_at: String::new(),
+        });
+        assert!(config.is_blocked("peer-a"));
+        let previous = config
+            .block_peer(BlockedPeer {
+                id: "peer-a".into(),
+                ..Default::default()
+            })
+            .expect("再次拉黑应返回旧记录");
+        assert_eq!(previous.name, "手机");
+        let saved = config
+            .blocked_peers
+            .iter()
+            .find(|b| b.id == "peer-a")
+            .expect("仍只有一条");
+        assert_eq!(saved.name, "手机", "空名不覆盖已知名字");
+        assert_eq!((saved.ip.as_str(), saved.port), ("192.168.1.20", 3890));
+        assert_eq!(saved.token_hash, "a".repeat(64), "再次拉黑不丢旧 token 哈希");
+        assert_eq!(saved.fingerprint, "b".repeat(64), "再次拉黑不丢旧指纹");
+
+        let removed = config.unblock_peer("peer-a").expect("解除应返回旧记录");
+        assert_eq!(removed.name, "手机");
+        assert!(!config.is_blocked("peer-a"));
     }
 
     /// 私钥文件从临时文件那一刻就是 0600（rename 之后也是）；普通 write_atomic 不改
@@ -1923,6 +2079,8 @@ mod tests {
             path: inner.clone(),
             created_at: Utc::now(),
             broadcast_enabled: false,
+            include_hidden: false,
+            allow_write_back: true,
         }];
 
         assert!(find_share_by_path(&shares, &inner).is_some(), "同一条路径");
@@ -1960,6 +2118,8 @@ mod tests {
             path: gone.clone(),
             created_at: Utc::now(),
             broadcast_enabled: false,
+            include_hidden: false,
+            allow_write_back: true,
         }];
         assert!(
             find_share_by_path(&stale, &gone).is_some(),
@@ -2101,6 +2261,8 @@ mod tests {
             path: path.clone(),
             created_at: Utc::now(),
             broadcast_enabled: true,
+            include_hidden: false,
+            allow_write_back: true,
         };
         let (created, stored) = register_share(&mut shares, first.clone());
         assert!(created, "第一次登记是新增");
@@ -2112,6 +2274,8 @@ mod tests {
             path: path.clone(),
             created_at: Utc::now(),
             broadcast_enabled: false,
+            include_hidden: false,
+            allow_write_back: true,
         };
         let (created, stored) = register_share(&mut shares, again);
         assert!(!created, "同一条路径不该再插一条");
@@ -2129,12 +2293,39 @@ mod tests {
                 path: PathBuf::from(format!("{}\\", path.display())),
                 created_at: Utc::now(),
                 broadcast_enabled: false,
+                include_hidden: false,
+                allow_write_back: true,
             },
         );
         assert!(!created);
         assert_eq!(shares.len(), 1);
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 旧配置里的共享项没有 `includeHidden`：必须按 `false` 读回来，不能因此丢整份配置。
+    #[test]
+    fn share_include_hidden_defaults_off_for_old_config() {
+        let config: Config = toml::from_str(
+            r#"deviceId = "device-1"
+[[shares]]
+id = "share-old"
+name = "old"
+path = "C:/old"
+createdAt = "2026-01-01T00:00:00Z"
+broadcastEnabled = false
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.shares.len(), 1);
+        assert!(
+            !config.shares[0].include_hidden,
+            "旧配置未声明 includeHidden 时默认不包含隐藏项"
+        );
+        assert!(
+            config.shares[0].allow_write_back,
+            "旧配置未声明 allowWriteBack 时默认允许对端写回"
+        );
     }
 
     /// Round-trip: save a config with a share, load it back, and check equality.
@@ -2168,6 +2359,7 @@ mod tests {
             auto_broadcast_new: true,
             sticker_suggest_enabled: false,
             keepalive_guided: true,
+            firewall_prompted_exe: Some("C:/Apps/OrbDrop/OrbDrop.exe".into()),
             group_relay: true,
             allow_relay: false,
             relay_links: HashMap::from([(
@@ -2216,6 +2408,16 @@ mod tests {
                 },
             ],
             device_remarks: HashMap::from([("peer-1".to_string(), "客厅台式机".to_string())]),
+            blocked_peers: vec![BlockedPeer {
+                id: "peer-blocked".into(),
+                name: "打扰设备".into(),
+                ip: "192.168.1.99".into(),
+                port: 3890,
+                transport: "orbdrop".into(),
+                token_hash: "c".repeat(64),
+                fingerprint: "d".repeat(64),
+                blocked_at: "2026-12-21T10:00:00Z".into(),
+            }],
             known_peers: HashMap::from([(
                 "peer-2".to_string(),
                 KnownPeer {
@@ -2238,6 +2440,8 @@ mod tests {
                 path: PathBuf::from("C:/Projects"),
                 created_at: Utc::now(),
                 broadcast_enabled: true,
+                include_hidden: true,
+                allow_write_back: true,
             }],
         };
 
@@ -2264,6 +2468,10 @@ mod tests {
         assert_eq!(loaded.shares[0].name, "Projects");
         assert_eq!(loaded.shares[0].path, PathBuf::from("C:/Projects"));
         assert_eq!(loaded.shares[0].broadcast_enabled, true);
+        assert_eq!(
+            loaded.shares[0].include_hidden, true,
+            "「包含隐藏文件」也要跨重启保留"
+        );
         assert_eq!(
             loaded.picker_favorites,
             vec![
@@ -2340,6 +2548,11 @@ mod tests {
         assert_eq!(
             loaded.auto_broadcast_new, true,
             "「添加后自动共享」要跨重启保留（开着就一直开着）"
+        );
+        assert_eq!(
+            loaded.firewall_prompted_exe.as_deref(),
+            Some("C:/Apps/OrbDrop/OrbDrop.exe"),
+            "防火墙首次提示的「稍后」记录要按 exe 路径跨重启保留（N-06）"
         );
         assert_eq!(
             loaded.device_remarks.get("peer-1").map(String::as_str),
@@ -2714,6 +2927,33 @@ mod tests {
         let back = toml::to_string(&guided).unwrap();
         let again: Config = toml::from_str(&back).unwrap();
         assert!(again.keepalive_guided, "落盘再读回来还在");
+    }
+
+    /// 防火墙首次提示的「稍后」按 exe 路径落盘；旧配置缺这一项仍能正常读成 `None`。
+    #[test]
+    fn firewall_prompted_exe_defaults_to_none_and_round_trips() {
+        let old: Config = toml::from_str("deviceId = \"device-1\"\n").unwrap();
+        assert!(
+            old.firewall_prompted_exe.is_none(),
+            "老配置没有这一项：还没对任何路径点过稍后"
+        );
+
+        let dismissed: Config = toml::from_str(
+            "deviceId = \"device-1\"\nfirewallPromptedExe = \"C:\\\\Apps\\\\OrbDrop.exe\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            dismissed.firewall_prompted_exe.as_deref(),
+            Some(r"C:\Apps\OrbDrop.exe")
+        );
+
+        let back = toml::to_string(&dismissed).unwrap();
+        let again: Config = toml::from_str(&back).unwrap();
+        assert_eq!(
+            again.firewall_prompted_exe.as_deref(),
+            Some(r"C:\Apps\OrbDrop.exe"),
+            "落盘再读回来还在"
+        );
     }
 
     /// 悬浮形态跨重启有效；**旧配置**（没有这一项）读出来是圆球。

@@ -1,8 +1,10 @@
 <script lang="ts">
   import Sheet from "../components/Sheet.svelte";
+  import EmptyState from "$lib/components/EmptyState.svelte";
   import * as store from "../store.svelte";
   import * as shares from "$lib/stores/shares.svelte";
   import { t } from "$lib/i18n.svelte";
+  import { onEnterSubmit } from "$lib/keyboard";
 
   // 与桌面端 `rename_share` 同一件事：只改 `config.toml` 里的显示名，不碰磁盘上的文件名。
   let { shareId, onClose }: { shareId: string; onClose: () => void } = $props();
@@ -53,7 +55,7 @@
   onClose={onClose}
 >
   {#if !share}
-    <div class="empty"><p>{t("共享项已不存在")}</p></div>
+    <EmptyState icon="folder" title={t("共享项已不存在")} />
   {:else}
     <div class="field">
       <label for="shareNameInput">{t("名称")}</label>
@@ -62,9 +64,8 @@
         id="shareNameInput"
         maxlength="80"
         bind:value={value}
-        onkeydown={(e) => {
-          if (e.key === "Enter") void save();
-        }}
+        enterkeyhint="done"
+        onkeydown={(e) => onEnterSubmit(e, () => void save(), !busy && !!share)}
       />
     </div>
   {/if}

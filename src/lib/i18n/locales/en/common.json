@@ -10,7 +10,6 @@
   "保存": "Save",
   "保存设置": "Save settings",
   "保存失败": "Save failed",
-  "保存失败 · 点此重试": "Save failed · Retry",
   "设置": "Settings",
   "重试": "Retry",
   "刷新": "Refresh",
@@ -37,9 +36,11 @@
   "本机": "This device",
   "对端": "Peer",
   "配对": "Pair",
+  "重配": "Re-pair",
   "未配对": "Not paired",
   "未绑定": "Not bound",
   "已配对": "Paired",
+  "免配对": "No pairing needed",
   "连接": "Connect",
   "断开": "Disconnect",
   "已连接": "Connected",
@@ -52,6 +53,14 @@
   "失败": "Failed",
   "错误": "Error",
   "知道了": "Got it",
+  "查看排查步骤": "View troubleshooting steps",
+  "连不上？按这几步排查": "Can't connect? Try these steps",
+  "确认两台设备连着同一个 Wi-Fi / 局域网，且都已打开 OrbDrop、处于在线状态。": "Make sure both devices are on the same Wi-Fi / LAN, both have OrbDrop open, and both are online.",
+  "路由器若开启了「AP 隔离 / 客户端隔离」，会挡住设备之间的连接；先关闭它，或让一台双方都连得上的设备开启中转。": "If your router has AP isolation / client isolation enabled, it blocks device-to-device connections. Turn it off, or enable relay on a device that can reach both sides.",
+  "两台设备的防火墙都要允许 OrbDrop；Windows 可在「设置 → Windows 防火墙」点「允许访问」。": "Allow OrbDrop through the firewall on both devices; on Windows, click “Allow” in Settings → Windows Firewall.",
+  "自动发现不到时，可手动输入对方的 IP:端口（端口可留空，会自动扫 3890-3899）。": "If discovery doesn't find the peer, enter its IP:port manually (you can leave the port blank to scan 3890-3899).",
+  "暂无长连接设备，请在设备列表建立连接": "No live-connected devices — connect one on the Devices page",
+  "已开启广播 · 暂无长连接设备，请在设备列表建立连接": "Broadcast on · no live-connected devices — connect one on the Devices page",
   "全部": "All",
   "无": "None",
   "是": "Yes",
@@ -172,5 +181,23 @@
   "正在加载…": "Loading…",
   "上一张": "Previous",
   "下一张": "Next",
-  "{total} 台": "{total} devices"
+  "{total} 台": "{total} devices",
+  "选择浏览设备": "Choose a device to browse",
+  "切换浏览设备：{name}": "Switch browse device: {name}",
+  "{n} 个会话": {
+    "one": "{n} conversation",
+    "other": "{n} conversations"
+  },
+  "{n} 项共享": {
+    "one": "{n} shared item",
+    "other": "{n} shared items"
+  },
+  "{n} 台设备可浏览": {
+    "one": "{n} device available to browse",
+    "other": "{n} devices available to browse"
+  },
+  "GitHub 仓库": "GitHub repository",
+  "打开 GitHub 仓库": "Open GitHub repository",
+  "选择两台以上后可命名": "Select two or more devices to name",
+  "单独会话直接使用设备名称": "One-to-one conversations use the device name"
 }

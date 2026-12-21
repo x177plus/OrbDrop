@@ -36,20 +36,20 @@ pub async fn file_handler(
 
     let len = params.get("len").and_then(|v| v.parse::<u64>().ok());
 
-    let share_root = {
+    let share = {
         let config = state.config.lock();
-        let share = config
+        config
             .shares
             .iter()
             // 不可见与不存在都回 404：不向对端泄露「本机有这么个共享项」。
             .find(|s| s.id == *share_id && caller.sees_share(&state, s))
+            .cloned()
             .ok_or_else(|| {
                 (
                     StatusCode::NOT_FOUND,
                     format!("Share '{}' not found", share_id),
                 )
-            })?;
-        share.path.clone()
+            })?
     };
 
     // 先校验再 `join`：Windows 上绝对/UNC 路径会让 `join` 清空共享项基址，`canonicalize`
@@ -57,6 +57,10 @@ pub async fn file_handler(
     if !crate::server::safe_relative_share_path(rel_path) {
         return Err((StatusCode::FORBIDDEN, "Path access denied".into()));
     }
+    if !crate::server::share_rel_path_visible(rel_path, share.include_hidden) {
+        return Err((StatusCode::NOT_FOUND, "Path not found".into()));
+    }
+    let share_root = share.path;
 
     // 空 `path` = 共享项根自身。**不能**写成 `share_root.join("")`：那样会带上结尾分隔符
     // （`F:\x\a.txt\`），`canonicalize` 对文件立刻报 `ERROR_INVALID_NAME`(os 267) → 本 handler
@@ -69,11 +73,11 @@ pub async fn file_handler(
     };
 
     // Path traversal guard: canonicalize and ensure it stays under the share root.
-    let canonical_target = target.canonicalize().map_err(|e| {
+    let canonical_target = tokio::fs::canonicalize(&target).await.map_err(|e| {
         error!("Failed to canonicalize {target:?}: {e}");
         (StatusCode::FORBIDDEN, "Path access denied".into())
     })?;
-    let canonical_root = share_root.canonicalize().map_err(|_| {
+    let canonical_root = tokio::fs::canonicalize(&share_root).await.map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             "Failed to resolve share root".into(),
@@ -84,7 +88,11 @@ pub async fn file_handler(
         return Err((StatusCode::FORBIDDEN, "Path traversal denied".into()));
     }
 
-    if !canonical_target.is_file() {
+    let is_file = tokio::fs::metadata(&canonical_target)
+        .await
+        .map(|m| m.is_file())
+        .unwrap_or(false);
+    if !is_file {
         return Err((StatusCode::BAD_REQUEST, "Path is not a file".into()));
     }
 
@@ -159,13 +167,13 @@ pub async fn delete_entry_handler(
     }
 
     // 不可见与不存在都回 404：不向对端泄露「本机有这么个共享项」。
-    let share_root = {
+    let share = {
         let config = state.config.lock();
         config
             .shares
             .iter()
             .find(|s| s.id == *share_id && caller.sees_share(&state, s))
-            .map(|s| s.path.clone())
+            .cloned()
             .ok_or_else(|| {
                 (
                     StatusCode::NOT_FOUND,
@@ -173,6 +181,13 @@ pub async fn delete_entry_handler(
                 )
             })?
     };
+    if !crate::server::share_rel_path_visible(&rel_path, share.include_hidden) {
+        return Err((StatusCode::NOT_FOUND, "路径不存在".to_string()));
+    }
+    if !caller.is_local() && !share.allow_write_back {
+        return Err((StatusCode::FORBIDDEN, "共享项为只读，已关闭写回".to_string()));
+    }
+    let share_root = share.path;
 
     let root = tokio::fs::canonicalize(&share_root).await.map_err(|_| {
         (
@@ -181,13 +196,23 @@ pub async fn delete_entry_handler(
         )
     })?;
     let target = root.join(&rel_path);
-    let canonical = tokio::fs::canonicalize(&target)
+    // 只 canonicalize **父目录**：目标本身若是符号链接（甚至指向共享根外），删除它的
+    // 语义是删链接本身、不跟随目标；旧写法 canonicalize 目标会把这种坏链接判 403，
+    // 导致远程永远清不掉它。父目录必须在共享根内，仍能挡住 `link/../outside` 一类逃逸。
+    let parent = target
+        .parent()
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "路径不合法".to_string()))?;
+    let parent_canon = tokio::fs::canonicalize(parent)
         .await
         .map_err(|_| (StatusCode::NOT_FOUND, "路径不存在".to_string()))?;
-    if !canonical.starts_with(&root) {
+    if !parent_canon.starts_with(&root) {
         return Err((StatusCode::FORBIDDEN, "Path traversal denied".into()));
     }
-    // 检查/删除的是**这一条路径本身**（符号链接删链接，不删目标）；canonicalize 只做越界检查。
+    let file_name = target
+        .file_name()
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "路径不合法".to_string()))?;
+    let target = parent_canon.join(file_name);
+    // 检查/删除的是**这一条路径本身**（符号链接删链接，不删目标）。
     let meta = tokio::fs::symlink_metadata(&target)
         .await
         .map_err(|e| (StatusCode::NOT_FOUND, format!("读取元数据失败: {e}")))?;
@@ -197,7 +222,12 @@ pub async fn delete_entry_handler(
     let removed = if is_dir {
         tokio::fs::remove_dir_all(&target).await
     } else {
-        tokio::fs::remove_file(&target).await
+        match tokio::fs::remove_file(&target).await {
+            // Windows 上目录符号链接要经 RemoveDirectory 删链接本身；`remove_file` 可能
+            // 回 ERROR_ACCESS_DENIED，此时退回 `remove_dir`（只删链接，不会递归目标）。
+            Err(_) if meta.file_type().is_symlink() => tokio::fs::remove_dir(&target).await,
+            other => other,
+        }
     };
     removed.map_err(|e| (StatusCode::FORBIDDEN, format!("删除失败: {e}")))?;
     Ok(StatusCode::NO_CONTENT)
@@ -316,6 +346,160 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+        crate::server::stop_server(&state).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 只读共享项：对端 DELETE /entry 被 403 拒绝，文件保留；本机回环仍可删除。
+    #[tokio::test]
+    async fn readonly_share_blocks_remote_delete_entry() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbdrop_readonly_entry_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keep.txt"), b"keep").unwrap();
+
+        let mut config = crate::config::test_config();
+        let mut share = ShareItem::new(dir.clone());
+        let share_id = share.id.clone();
+        share.broadcast_enabled = true;
+        share.allow_write_back = false;
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(
+            config,
+            std::env::temp_dir().join(format!(
+                "orbdrop_readonly_entry_cfg_{}.toml",
+                uuid::Uuid::new_v4()
+            )),
+        ));
+        let (tx, _rx) = tokio::sync::mpsc::channel::<crate::ws::events::WsEvent>(8);
+        state.ws.register("peer-ro", tx);
+
+        let params = HashMap::from([
+            ("share".to_string(), share_id.clone()),
+            ("path".to_string(), "keep.txt".to_string()),
+        ]);
+        let res = delete_entry_handler(
+            State(state.clone()),
+            Extension(Caller::Peer("peer-ro".into())),
+            Query(params.clone()),
+        )
+        .await;
+        assert_eq!(
+            res.unwrap_err().0,
+            StatusCode::FORBIDDEN,
+            "只读共享项必须拒绝对端删除"
+        );
+        assert!(dir.join("keep.txt").exists());
+
+        let res = delete_entry_handler(
+            State(state.clone()),
+            Extension(Caller::Local),
+            Query(params),
+        )
+        .await;
+        assert_eq!(res.unwrap(), StatusCode::NO_CONTENT, "本机仍可删除");
+        assert!(!dir.join("keep.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 隐藏项默认不出现在 /tree、/file、/stat，也不能被 DELETE；
+    /// 共享方显式打开 include_hidden 后同一批路径才可用（共享根自身不受影响）。
+    #[tokio::test]
+    async fn hidden_entries_are_denied_until_share_opt_in() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbdrop_hidden_file_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".env"), b"SECRET=1").unwrap();
+        std::fs::write(dir.join(".git").join("config"), b"[core]").unwrap();
+        std::fs::write(dir.join("visible.txt"), b"ok").unwrap();
+
+        let mut config = crate::config::test_config();
+        let share = ShareItem::new(dir.clone());
+        let share_id = share.id.clone();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(
+            config,
+            std::env::temp_dir().join(format!(
+                "orbdrop_hidden_file_cfg_{}.toml",
+                uuid::Uuid::new_v4()
+            )),
+        ));
+        let port = crate::server::start_server_loopback(state.clone(), 4131)
+            .await
+            .expect("起服务");
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{port}");
+
+        for endpoint in ["file", "stat"] {
+            let resp = client
+                .get(format!("{base}/{endpoint}"))
+                .query(&[("share", share_id.as_str()), ("path", ".env")])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::NOT_FOUND,
+                "/{endpoint} 默认不能访问隐藏文件"
+            );
+        }
+
+        let resp = client
+            .get(format!("{base}/tree"))
+            .query(&[("share", share_id.as_str()), ("path", "")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let json: serde_json::Value = resp.json().await.unwrap();
+        let names: Vec<&str> = json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["name"].as_str())
+            .collect();
+        assert!(names.contains(&"visible.txt"));
+        assert!(!names.contains(&".env"));
+        assert!(!names.contains(&".git"));
+
+        let resp = client
+            .delete(format!("{base}/entry"))
+            .query(&[("share", share_id.as_str()), ("path", ".env")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
+        assert!(dir.join(".env").exists());
+
+        state.config.lock().shares[0].include_hidden = true;
+        let resp = client
+            .get(format!("{base}/file"))
+            .query(&[("share", share_id.as_str()), ("path", ".env")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), b"SECRET=1");
+        let resp = client
+            .get(format!("{base}/tree"))
+            .query(&[("share", share_id.as_str()), ("path", "")])
+            .send()
+            .await
+            .unwrap();
+        let json: serde_json::Value = resp.json().await.unwrap();
+        let names: Vec<&str> = json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["name"].as_str())
+            .collect();
+        assert!(names.contains(&".env") && names.contains(&".git"));
 
         crate::server::stop_server(&state).await;
         let _ = std::fs::remove_dir_all(&dir);

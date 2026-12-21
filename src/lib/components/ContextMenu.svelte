@@ -19,6 +19,7 @@
     bcCompareEnabled = true,
     chatSel = false,
     chatQuote = false,
+    chatImage = false,
     chatSticker = false,
     convoBrowse = false,
     convoThread = false,
@@ -37,12 +38,20 @@
     onDeleteEntry,
     onCopy,
     onCopyUrl,
+    includeHidden = false,
+    onToggleIncludeHidden,
+    shareBroadcast = false,
+    shareBroadcastDisabled = false,
+    onToggleBroadcast,
+    shareAllowWriteBack = true,
+    onToggleAllowWriteBack,
     onRemove,
     onConnect,
     onDisconnect,
     onPair,
     onUnpair,
     onForget,
+    onBlock,
     onRemark,
     onPeerDownload,
     /** 设备页的对端项：用系统默认程序打开（Windows 是 CFAPI 占位符，按需水合）。 */
@@ -55,9 +64,15 @@
     onPeerUpload,
     /** 共享项（本机或对端）文件/目录：查看更新记录。 */
     onShareHistory,
+    /** 收件目录里的文件/目录：右键菜单四项。 */
+    onInboxOpen,
+    onInboxOpenFolder,
+    onInboxCopy,
+    onInboxDelete,
     onBcCompare,
     onBcAddLeft,
     onChatCopy,
+    onChatResend,
     onChatQuote,
     onChatSticker,
     onConvoFiles,
@@ -68,7 +83,7 @@
   }: {
     x: number; y: number;
     /** `chat` = 会话里那条消息（复制）；`convo` = 会话本身的菜单。 */
-    kind: 'share' | 'device' | 'peer' | 'chat' | 'convo';
+    kind: 'share' | 'device' | 'peer' | 'chat' | 'convo' | 'inbox';
     shareId?: string;
     path?: string;
     isDir?: boolean;
@@ -101,6 +116,8 @@
      * `onChatQuote` 不传 = 不画引用项。
      */
     chatQuote?: boolean;
+    /** 消息右键：这是一条有落盘图的图片消息 —— 「复制整条」改成「复制图片」。 */
+    chatImage?: boolean;
     /** 消息右键：这是一条有落盘图的图片消息，给「收藏为表情」。 */
     chatSticker?: boolean;
     /** 会话菜单：「查看该设备文件」只在对方**正处在长连接**时给 —— 对端浏览标签只存在于长连接设备。 */
@@ -148,6 +165,19 @@
      * （后端 `/s/<shareId>` 的 gate 就是同一个字段）。不传 = 不画这一项。
      */
     onCopyUrl?: () => void;
+    /** 本机共享项：当前是否已向远程面开放隐藏项（点开头文件/目录）。 */
+    includeHidden?: boolean;
+    /** 本机共享项：切换「包含隐藏文件」；不传 = 不画这一项。 */
+    onToggleIncludeHidden?: () => void;
+    /** 本机共享项根：当前是否开启广播（行内开关的键盘/菜单等价入口）。 */
+    shareBroadcast?: boolean;
+    shareBroadcastDisabled?: boolean;
+    /** 本机共享项根：切换广播；不传 = 不画这一项。 */
+    onToggleBroadcast?: () => void;
+    /** 本机共享项根：当前是否允许对端写回；缺省按允许。 */
+    shareAllowWriteBack?: boolean;
+    /** 本机共享项根：切换「允许对端写回」；不传 = 不画这一项。 */
+    onToggleAllowWriteBack?: () => void;
     onRemove: () => void;
     onConnect: () => void;
     onDisconnect: () => void;
@@ -155,6 +185,8 @@
     onUnpair: () => void;
     /** 未配对设备：忘掉它（只清本机记录，不通知对端）。不传 = 不画这一项。 */
     onForget?: () => void;
+    /** 设备菜单：拉黑这台设备（解除配对、撤销凭据并拒绝后续发现/请求）。不传 = 不画。 */
+    onBlock?: () => void;
     /** 设备 / 一对一会话菜单：改本机给这台设备起的备注（F-101）—— 纯本机动作，任何状态的行都给。 */
     onRemark: () => void;
     onPeerDownload: () => void;
@@ -169,12 +201,19 @@
     onPeerForceWriteback?: () => void;
     /** 共享项（本机或对端）文件/目录：查看更新记录。不传 = 不画。 */
     onShareHistory?: () => void;
+    /** 收件目录里的文件/目录：打开自身、打开所在目录、复制路径、删除本地副本。 */
+    onInboxOpen?: () => void;
+    onInboxOpenFolder?: () => void;
+    onInboxCopy?: () => void;
+    onInboxDelete?: () => void;
     /** 设备页的目录：上传到这一项。不传 = 不画这一项（文件行没有"上传到文件里"这回事）。 */
     onPeerUpload?: () => void;
     onBcCompare: () => void;
     onBcAddLeft: () => void;
     /** 复制会话里的一条消息：`all` = 整条，`sel` = 只复制选中的那段。 */
     onChatCopy: (which: 'all' | 'sel') => void;
+    /** 重发文件消息；不传 = 不画。 */
+    onChatResend?: () => void;
     /** 引用会话里的一条消息：`all` = 整条，`sel` = 只引用选中的那段。不传 = 不画。 */
     onChatQuote?: (which: 'all' | 'sel') => void;
     /** 把这条图片消息收藏为表情。不传 = 不画。 */
@@ -196,6 +235,23 @@
   }
 
   let root = $state<HTMLDivElement | null>(null);
+  /** 打开菜单前的焦点元素：Esc 关闭菜单时把焦点还回去（点菜单项触发的动作不抢焦点）。 */
+  let previousFocus: HTMLElement | null = null;
+  let restoreFocusOnClose = false;
+
+  function menuItems(): HTMLButtonElement[] {
+    return root ? Array.from(root.querySelectorAll<HTMLButtonElement>('.ctx-item:not(:disabled)')) : [];
+  }
+
+  function focusMenuItem(index: number) {
+    const items = menuItems();
+    if (!items.length) {
+      root?.focus({ preventScroll: true });
+      return;
+    }
+    const next = (index + items.length) % items.length;
+    items[next].focus({ preventScroll: true });
+  }
 
   /**
    * 菜单在挂载期间独占「点击任意位置关闭」的职责：组件只在 ctxState 非空时存在，
@@ -210,19 +266,54 @@
    * 只挡事件传播，不 `preventDefault`：焦点那类默认动作照旧。
    */
   onMount(() => {
+    previousFocus = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+      ? document.activeElement
+      : null;
+    // 菜单打开即可用方向键操作：焦点落到第一项；没有可用项时落到菜单自身。
+    requestAnimationFrame(() => focusMenuItem(0));
+
     function onPointerDown(e: PointerEvent) {
       if (root?.contains(e.target as Node)) return;
+      restoreFocusOnClose = false;
       onClose();
       e.stopPropagation();
     }
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        restoreFocusOnClose = true;
+        onClose();
+        return;
+      }
+      const active = document.activeElement;
+      if (!root || !(active instanceof HTMLElement) || !root.contains(active)) return;
+      const items = menuItems();
+      if (!items.length) return;
+      const current = items.indexOf(active as HTMLButtonElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        focusMenuItem(current < 0 ? 0 : current + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        focusMenuItem(current < 0 ? items.length - 1 : current - 1);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        focusMenuItem(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        focusMenuItem(items.length - 1);
+      }
     }
+    // 捕获阶段处理 Esc：App 还有一层全局 Esc（会话浮层/菜单），菜单应先关自己并还焦点。
     document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+      if (restoreFocusOnClose && previousFocus?.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
     };
   });
 
@@ -270,7 +361,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-<div class="ctx" class:show={!pending} class:is-compact={compact} bind:this={root} data-od-id="ctx-menu" use:ctxPlacement={{ x, y, bounds: pinned ? null : bounds }} role="menu" tabindex="-1" onclick={onClose}>
+<div class="ctx" class:show={!pending} class:is-compact={compact} bind:this={root} data-od-id="ctx-menu" use:ctxPlacement={{ x, y, bounds: pinned ? null : bounds }} role="menu" tabindex="-1" onclick={() => { restoreFocusOnClose = false; onClose(); }}>
   {#if kind === 'chat'}
     {#if chatSticker && onChatSticker}
       <button class="ctx-item" onclick={() => handleItem(onChatSticker)}>
@@ -300,8 +391,15 @@
     {/if}
     <button class="ctx-item" onclick={() => handleItem(() => onChatCopy('all'))}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11v13H4z"/><path d="M8 4h12v12"/></svg>
-      {t('复制整条消息')}
+      {chatImage ? t('复制图片') : t('复制整条消息')}
     </button>
+    {#if onChatResend}
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" onclick={() => handleItem(onChatResend)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>
+        {t('重发')}
+      </button>
+    {/if}
   {:else if kind === 'convo'}
     <!-- 一对一那条会话也摆着**设备那两项**（修改备注 / 配对·重新配对），与设备右键菜单
          同一份处理函数（`onRemark` / `onPair` 读的是 `ctxState.deviceId`，见 `App.openConvoCtx`）：
@@ -325,7 +423,7 @@
     {/if}
     {#if !convoThread && convoBrowse}
       <button class="ctx-item" onclick={() => handleItem(onConvoFiles)}>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2 2 0 0 1 5 5.5h4l2 2.4h6a2 2 0 0 1 2 2v8.6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
         {t('查看该设备文件')}
       </button>
     {/if}
@@ -357,6 +455,36 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
       {convoThread ? (convoBc ? t('删除群发（消息留在各设备会话）') : t('退出群聊（本地删除并广播离开）')) : t('清空聊天记录')}
     </button>
+  {:else if kind === 'inbox'}
+    {#if onInboxOpen}
+      <button class="ctx-item" onclick={() => handleItem(onInboxOpen)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>
+        {t('打开')}
+      </button>
+    {/if}
+    {#if onInboxOpenFolder}
+      <button class="ctx-item" onclick={() => handleItem(onInboxOpenFolder)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2 2 0 0 1 5 5.5h4l2 2.4h6a2 2 0 0 1 2 2v8.6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+        {t('打开所在文件夹')}
+      </button>
+    {/if}
+    {#if onInboxCopy}
+      <button class="ctx-item" onclick={() => handleItem(onInboxCopy)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11v13H4z"/><path d="M8 4h12v12"/></svg>
+        {t('复制路径')}
+      </button>
+    {/if}
+    {#if onInboxDelete}
+      <div class="ctx-sep"></div>
+      <button
+        class="ctx-item delete"
+        title={isDir ? t('从本机磁盘上删除这个文件夹及其全部内容，无法恢复') : t('从本机磁盘上删除这个文件，无法恢复')}
+        onclick={() => handleItem(onInboxDelete)}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
+        {isDir ? t('删除文件夹…') : t('删除文件…')}
+      </button>
+    {/if}
   {:else if kind === 'peer'}
     <!-- 第一项永远是「打开」（树根文件与目录都适用）；随后是"拿到本地"的操作。 -->
     {#if onPeerOpen}
@@ -369,7 +497,7 @@
          就是进它自己，不再重复一项。 -->
     {#if onPeerOpenFolder && !isDir}
       <button class="ctx-item" onclick={() => handleItem(onPeerOpenFolder)}>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2 2 0 0 1 5 5.5h4l2 2.4h6a2 2 0 0 1 2 2v8.6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
         {compact ? t('打开文件夹') : t('打开所在文件夹')}
       </button>
     {/if}
@@ -428,7 +556,7 @@
     {/if}
     {#if !isDir}
       <button class="ctx-item" onclick={() => handleItem(onOpen)}>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2 2 0 0 1 5 5.5h4l2 2.4h6a2 2 0 0 1 2 2v8.6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
         {compact ? t('打开文件夹') : t('打开所在文件夹')}
       </button>
     {/if}
@@ -446,6 +574,40 @@
       <button class="ctx-item" title={t('复制到其他设备的下载链接；用浏览器打开即开始下载')} onclick={() => onCopyUrl?.()}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z"/></svg>
         {compact ? t('复制链接') : t('复制下载链接')}
+      </button>
+    {/if}
+    {#if onToggleBroadcast && !path}
+      <button
+        class="ctx-item"
+        disabled={shareBroadcastDisabled}
+        title={shareBroadcastDisabled ? t('路径不可用') : undefined}
+        onclick={() => handleItem(onToggleBroadcast)}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9 9 0 0 0 0 13M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+        {shareBroadcast ? t('停止广播') : t('开启广播')}
+        {#if shareBroadcast}<span class="ctx-current">{t('已开启')}</span>{/if}
+      </button>
+    {/if}
+    {#if onToggleIncludeHidden}
+      <button
+        class="ctx-item"
+        title={t('开启后，隐藏项（.env、.git 等）会出现在远程浏览、下载链接、WebDAV 和上传中；关闭时共享项根不受影响。')}
+        onclick={() => handleItem(onToggleIncludeHidden)}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg>
+        {t('包含隐藏文件')}
+        {#if includeHidden}<span class="ctx-current">{t('已开启')}</span>{/if}
+      </button>
+    {/if}
+    {#if onToggleAllowWriteBack && !path}
+      <button
+        class="ctx-item"
+        title={t('关闭后，已连接设备仍可浏览和下载，但不能上传、删除或通过 WebDAV / Beyond Compare 写回这个共享项。')}
+        onclick={() => handleItem(onToggleAllowWriteBack)}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        {t('允许对端写回')}
+        <span class="ctx-current">{shareAllowWriteBack ? t('已开启') : t('只读')}</span>
       </button>
     {/if}
     {#if onShareHistory && !compact}
@@ -522,14 +684,15 @@
         {t('发消息')}
       </button>
     {/if}
-    {#if deviceState !== 'unbound'}
+    {#if deviceState !== 'unbound' || onForget || onBlock}
       <div class="ctx-sep"></div>
+    {/if}
+    {#if deviceState !== 'unbound'}
       <button class="ctx-item danger" onclick={() => handleItem(onUnpair)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
         {t('解除配对')}
       </button>
     {:else if onForget}
-      <div class="ctx-sep"></div>
       <button
         class="ctx-item danger"
         title={t('只清本机记录：设备行、地址、备注与观察指纹；对端不受影响。它下次广播时还会重新出现。')}
@@ -537,6 +700,16 @@
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
         {t('忘记设备')}
+      </button>
+    {/if}
+    {#if onBlock}
+      <button
+        class="ctx-item danger"
+        title={t('解除配对并撤销本机凭据；之后拒绝它的发现、连接、消息与文件请求。可在「设置 → 已拉黑设备」里解除。')}
+        onclick={() => handleItem(onBlock)}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M5.5 5.5l13 13"/></svg>
+        {t('拉黑设备')}
       </button>
     {/if}
   {/if}

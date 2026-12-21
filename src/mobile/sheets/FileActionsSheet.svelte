@@ -3,37 +3,13 @@
   import Icon from "$lib/components/Icon.svelte";
   import * as store from "../store.svelte";
   import * as api from "$lib/api";
-  import type { InboxEntry } from "$lib/types";
+  import { receivedFileMeta, type InboxEntry } from "$lib/types";
   import { t } from "$lib/i18n.svelte";
 
   let { entry, onClose }: { entry: InboxEntry; onClose: () => void } = $props();
 
-  // 下面这两个格式化与收件列表同一口径。契约只把 `entry` 递给这张表，两个文件之间又不许
-  // 新开共享模块，所以就地各写一份极小实现（不是第二套约定）。
-  function fmtBytes(n: number): string {
-    if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
-    if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-    if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
-    return `${n} B`;
-  }
-
-  function shortTime(at: number): string {
-    const d = new Date(at);
-    const now = new Date();
-    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    if (d.toDateString() === now.toDateString()) return t("今天 {time}", { time: hm });
-    const yesterday = new Date(now);
-    yesterday.setDate(now.getDate() - 1);
-    if (d.toDateString() === yesterday.toDateString()) return t("昨天 {time}", { time: hm });
-    return t("{month}月{day}日", { month: d.getMonth() + 1, day: d.getDate() });
-  }
-
-  /** 表头那行：`发送方 · 大小 · 时间`（`from` 为空 = 本机自己下载的，省掉那一段）。 */
-  const meta = $derived(
-    [entry.from, entry.isDir ? t("文件夹") : fmtBytes(entry.size), shortTime(entry.modified)]
-      .filter((s) => s !== "")
-      .join(" · "),
-  );
+  /** 表头那行：`来自 发送方 · 大小 · 时间`（`from` 为空 = 本机自己下载的，省掉那一段）。 */
+  const meta = $derived(receivedFileMeta(entry.from, entry.isDir, entry.size, entry.modified));
 
   /**
    * 这份是不是 APK。是的话第一项从「打开」改成「安装」——安卓上 `.apk` 交给系统安装器才是
@@ -97,12 +73,14 @@
   }
 
   async function remove(): Promise<void> {
-    // 后端是直接删盘上这一份（没有回收站），删错了找不回来；原型敢直接删是因为列表全是 mock。
+    // 后端是直接删盘上这一份文件/文件夹（没有回收站），删错了找不回来；原型敢直接删是因为列表全是 mock。
     // 确认框走应用自己的 Sheet（`store.confirmAction`），不再用 WebView 的系统 `confirm`。
-    const { name, path } = entry;
+    const { name, path, isDir } = entry;
     const ok = await store.confirmAction({
-      title: t("删除本地副本"),
-      desc: t("「{name}」将从收件目录中移除。此操作不可撤销。", { name }),
+      title: isDir ? t("删除文件夹") : t("删除本地副本"),
+      desc: isDir
+        ? t("「{name}」文件夹及其全部内容将从收件目录中直接删除。不会进入回收站，且无法恢复。", { name })
+        : t("「{name}」将从收件目录中直接删除。不会进入回收站，且无法恢复。", { name }),
       confirmLabel: t("删除"),
       danger: true,
     });
@@ -110,7 +88,7 @@
     onClose();
     try {
       await store.deleteInboxEntry(path);
-      store.toast(t("已删除本地副本"), "trash");
+      store.toast(isDir ? t("已删除文件夹") : t("已删除本地副本"), "trash");
     } catch (e) {
       store.toast(t("删除失败：{error}", { error: e instanceof Error ? e.message : String(e) }));
     }

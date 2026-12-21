@@ -58,3 +58,15 @@ export async function toggleBroadcast(id: string, enabled: boolean) {
   await api.toggleBroadcast(id, enabled);
   await loadShares();
 }
+
+/** 切换共享项的「包含隐藏文件」；默认关，开启后会出现在远程树/链接/DAV 中。 */
+export async function toggleIncludeHidden(id: string, enabled: boolean) {
+  await api.toggleIncludeHidden(id, enabled);
+  await loadShares();
+}
+
+/** 切换共享项的「允许对端写回」；关闭后对端只能浏览/下载。 */
+export async function toggleAllowWriteBack(id: string, enabled: boolean) {
+  await api.toggleAllowWriteBack(id, enabled);
+  await loadShares();
+}

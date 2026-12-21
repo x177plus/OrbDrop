@@ -4,8 +4,9 @@
   "会话详情": "Conversation details",
   "手动添加设备": "Add a device manually",
   "已刷新设备与共享项": "Devices and shares refreshed",
-  "{online} 台在线 · {total} 台设备": "{online} online · {total} devices",
   "{pending} 个待接收 · {inbox} 个已接收": "{pending} waiting · {inbox} received",
+  "{pending} 个待接收 · {active} 个进行中 · {inbox} 个已接收": "{pending} waiting · {active} in progress · {inbox} received",
+  "{online} 台在线 · {total} 台设备": "{online} online · {total} devices",
   "本机 · {addr}:{port}": "This device · {addr}:{port}",
   "长连接 · 在线": "Connected · online",
   "{reachable}/{total} 台在线": "{reachable}/{total} online",
@@ -41,6 +42,7 @@
     "one": "Pushing to {n} device",
     "other": "Pushing to {n} devices"
   },
+  "已加入等待发送": "Added to the waiting queue",
   "列出共享项": "List shares",
   "已下载": "Downloaded",
   "已暂停下载": "Download paused",
@@ -76,5 +78,11 @@
   "应": "A",
   "发一条消息，或用「＋」发送图片/文件，开始和这台 LocalSend 设备对话。": "Send a message, or use “+” for images/files, to start talking to this LocalSend device.",
   "发送图片": "Send image",
-  "发一条消息或粘贴图片；普通文件用「＋」发送。": "Send a message or paste an image; use “+” for ordinary files."
+  "发一条消息或粘贴图片；普通文件用「＋」发送。": "Send a message or paste an image; use “+” for ordinary files.",
+  "正在准备分享内容…": "Preparing shared items…",
+  "准备分享内容": "Prepare shared items",
+  "上传失败": "Upload failed",
+  "上传完成": "Upload complete",
+  "正在准备文件…": "Preparing files…",
+  "正在上传…": "Uploading…"
 }

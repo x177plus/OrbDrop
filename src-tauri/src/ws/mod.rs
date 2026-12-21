@@ -85,7 +85,7 @@ pub enum LinkState {
 #[serde(rename_all = "camelCase")]
 pub enum StopReason {
     /// 对端点过「断开」：它的 403 是明确拒绝，再拨也不会变 —— 等它点「连接」拨过来，
-    /// 或我们这边点「连接」（`manual=1` 会替它结束暂停）。
+    /// 或对端经 `/link/request` 发起连接、本机接受后由 [`crate::link::accept`] 撤销暂停。
     PeerDisconnected,
     /// 对端不认我们的 token（它清过数据 / 已经解除配对）：只能重新配对。
     TokenRejected,
@@ -400,8 +400,8 @@ pub fn send_to_peer(state: &AppState, peer_id: &str, event: WsEvent) {
 /// 用户点「连接」：发一次拨号，把到对端的长连接建起来（F-16）。
 ///
 /// 长连接只由**用户点「连接」**或**启动时的恢复**发起：配对只确立"已配对"关系，不碰
-/// 链路；mDNS 发现与 5s 探活都不自行拨号。两端都能点，对端点过「断开」、或本机是被
-/// 拨号的那一侧时同样算数。拨号带 `manual=1`，对端据此放行它自己的「断开」暂停。
+/// 链路；mDNS 发现与 5s 探活都不自行拨号。两端都能点；`manual=1` 只保留给老版本对端
+/// （新版本在用户点「连接」时会先走 `/link/request` 同意制，接受方撤销自己的暂停后才拨号）。
 pub fn ensure_link_now(state: &Arc<AppState>, peer_id: &str) {
     dial_now(state, peer_id, true, false);
 }
@@ -452,6 +452,9 @@ pub fn restore_link(state: &Arc<AppState>, peer_id: &str) {
 /// 待命状态（`LinkState::Waiting`）最短也要等一次 `IDLE_POLL` 才醒；由这个事实直接
 /// 触发，接回是秒级的。只对"记着这次长连接"的设备动手，也不会打扰已经在跑的循环。
 pub fn redial_if_remembered(state: &Arc<AppState>, peer_id: &str) {
+    if state.is_blocked(peer_id) {
+        return;
+    }
     if state.ws.is_paused(peer_id)
         || state.ws.has_connection(peer_id)
         || state.ws.has_dial_task(peer_id)
@@ -476,6 +479,9 @@ pub fn redial_if_remembered(state: &Arc<AppState>, peer_id: &str) {
 
 /// 一次拨号。`manual` / `auto` 见上面几个公开入口。
 fn dial_now(state: &Arc<AppState>, peer_id: &str, manual: bool, auto: bool) {
+    if state.is_blocked(peer_id) {
+        return;
+    }
     // 行存在、且关系成立（行上的标记或凭据库任一）。只信行标记会让"标记被写丢"
     // 的设备在用户点「连接」时毫无反应。
     if state.get_peer(peer_id).is_none() || !state.is_paired(peer_id) {
@@ -553,13 +559,18 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
         // 连续失败次数（连上即清零）：自动拨号据此从"退避重试"转入"待命"。
         let mut fails = 0u32;
         let mut idle_logged = false;
-        // manual=1 只搭第一次尝试：它是「用户此刻让我连」的一次性声明，不是这个
-        // 循环的长期属性 —— 否则会话建起来又掉之后，本机会一直替对端解除它的「断开」。
+        // manual=1 只搭第一次尝试：它是给老版本对端的兼容信号（新版本靠 `/link/request`
+        // 的确认撤销暂停），不能让自动重试一直带着它。
         let mut manual_pending = manual;
 
         loop {
             // 已经有一条链接就不要重复拨号（对端点「连接」拨上来、或双方同时拨）。
             // 两条链接各自持有 socket，重复拨号会让它们互相踩，界面就会"连-断"狂闪。
+            if state.is_blocked(&peer_id) {
+                info!(%peer_id, "peer blocked, outbound link stopped");
+                state.ws.clear_link_state(&peer_id);
+                return;
+            }
             if state.ws.has_connection(&peer_id) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
@@ -633,7 +644,7 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
                 }
             };
 
-            // manual=1 只在第一次尝试时带上：这是一次"用户让连"的请求，不是持续声明。
+            // manual=1 只在第一次尝试时带上：给老版本对端的一次性兼容信号，不是持续声明。
             let url = crate::net::peer_ws_url(
                 peer.dial().0,
                 peer.dial().1,
@@ -689,6 +700,7 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
                     crate::chat::flush_read_receipt(&state, &peer_id);
                     // 也是"对端现在收得到"这个证据：排队等它的消息该发出去了。
                     crate::chat::flush_queued(&state, &peer_id);
+                    crate::transfer::flush_queued_pushes(&state, &peer_id);
 
                     let mut ping_interval = interval(Duration::from_secs(30));
                     let mut missed = 0u32;

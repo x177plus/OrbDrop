@@ -72,6 +72,15 @@ export function peerDownloadActive(dl: PeerDownload | undefined): boolean {
   return !!dl && (dl.status === 'running' || dl.status === 'paused') && dl.total > 0;
 }
 
+/** 还在传（进行中或已暂停）的对端下载；文件角标与收件「进行中」共用这一份。 */
+export function activePeerDownloads(): PeerDownload[] {
+  return Object.values(downloads).filter((d) => d.status === 'running' || d.status === 'paused');
+}
+
+export function activePeerDownloadCount(): number {
+  return activePeerDownloads().length;
+}
+
 function put(dl: PeerDownload): void {
   downloads = { ...downloads, [dl.key]: dl };
 }

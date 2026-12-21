@@ -46,6 +46,10 @@
 
     <string name="clipboard_unavailable">"This device has no system clipboard service"</string>
 
+    <!-- System share target (MainActivity SEND / SEND_MULTIPLE intent filters). -->
+    <string name="share_target_label">"Send to OrbDrop"</string>
+    <string name="share_no_files">"Nothing to send: share an image or a file"</string>
+
     <!-- Sharing this device's own files as OrbDrop share items (ShareStoragePlugin). -->
     <string name="share_storage_unsupported">"Direct sharing needs Android 11 or newer"</string>
     <string name="share_storage_not_granted">"“All files access” is not granted"</string>

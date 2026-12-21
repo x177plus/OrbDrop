@@ -42,18 +42,22 @@ pub async fn history_handler(
     if !crate::ids::is_segment(&params.share) {
         return Err((StatusCode::BAD_REQUEST, "共享项标识不合法".into()));
     }
-    let visible = {
+    let share = {
         let config = state.config.lock();
         config
             .shares
             .iter()
-            .any(|share| share.id == params.share && caller.sees_share(&state, share))
+            .find(|share| share.id == params.share && caller.sees_share(&state, share))
+            .cloned()
     };
-    if !visible {
+    let Some(share) = share else {
         return Err((StatusCode::NOT_FOUND, "Share not found".into()));
-    }
+    };
     if !crate::server::safe_relative_share_path(&params.path) {
         return Err((StatusCode::FORBIDDEN, "Path access denied".into()));
+    }
+    if !crate::server::share_rel_path_visible(&params.path, share.include_hidden) {
+        return Err((StatusCode::NOT_FOUND, "Path not found".into()));
     }
     let is_dir = params
         .dir
@@ -77,6 +81,10 @@ pub async fn history_handler(
     Ok(Json(HistoryResponse {
         entries: entries
             .iter()
+            .filter(|entry| {
+                share.include_hidden
+                    || !crate::server::share_path_has_hidden_component(&entry.path)
+            })
             .map(|entry| HistoryView::from_entry(entry, &caller_id))
             .collect(),
     }))

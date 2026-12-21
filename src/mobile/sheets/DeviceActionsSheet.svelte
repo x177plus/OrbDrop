@@ -9,6 +9,8 @@
   let { peerId, onClose }: { peerId: string; onClose: () => void } = $props();
 
   const d = $derived(devices.deviceById(peerId));
+  const chip = $derived(d ? devices.deviceInteractionChip(d) : null);
+  const desc = $derived(d ? `${d.ip}:${d.port}${chip ? ` · ${chip.label}` : ""}` : "");
 
   // 设备在表开着的时候被删掉（对端注销、别处解除了配对）这张表就没有主语了：收起，
   // 而不是留一张指着空气的操作表（原型是 `if (!d) return;` —— 它连表都不开）。
@@ -30,6 +32,25 @@
   }
 
   /** LocalSend 行只是本机发现结果：移除后它在网上会重新出现，所以文案不说"忘记/解除配对"。 */
+  /** 拉黑设备（F-71）：桌面端设备右键菜单同一动作。 */
+  async function blockDevice(): Promise<void> {
+    if (!d) return;
+    const name = devices.deviceShortName(d);
+    if (!(await store.confirmAction({
+      title: t("拉黑设备"),
+      desc: t("拉黑「{name}」？会解除配对、撤销本机凭据并断开连接；之后拒绝它的发现、配对、连接、消息与文件请求。可在「设置 → 已拉黑设备」里解除。", { name }),
+      confirmLabel: t("拉黑"),
+      danger: true,
+    }))) return;
+    try {
+      await devices.blockDevice(d.id);
+      store.toast(t("已拉黑「{name}」", { name }), "check");
+      onClose();
+    } catch (e) {
+      store.failed(t("拉黑失败"), e);
+    }
+  }
+
   async function removeLocalSend(): Promise<void> {
     if (!d) return;
     const name = devices.deviceShortName(d);
@@ -52,7 +73,7 @@
 <!-- 这一张表就是移动端的**设备右键菜单**（桌面端那份见 `ContextMenu.svelte` 的 `kind === 'device'`）：
      同一套动作、同一套档位规则，改一处就要对着另一处核一遍 —— 两边分叉过的事已经发生过一次
      （这里曾经给未配对 / 离线的行也摆着「建立长连接」，点了只会被拒；桌面端那两档压根不给）。 -->
-<Sheet title={d ? devices.deviceShortName(d) : ""} desc={d ? `${d.ip}:${d.port}` : ""} label={t("设备操作")} onClose={onClose}>
+<Sheet title={d ? devices.deviceShortName(d) : ""} {desc} label={t("设备操作")} onClose={onClose}>
   {#if d}
     <!-- 备注（F-101）与桌面端右键菜单那一项（`ContextMenu.svelte`「修改备注」）同规：
          **与在线状态无关**（纯本机数据，离线/未绑定的行照样能改），当前备注就摆在标题里。 -->
@@ -142,5 +163,12 @@
         </span>
       </button>
     {/if}
+    <button class="opt danger" type="button" onclick={() => void blockDevice()}>
+      <span class="oi"><Icon name="trash" /></span>
+      <span class="om">
+        <span class="on">{t("拉黑设备")}</span>
+        <span class="od">{t("解除配对并撤销本机凭据；之后拒绝它的发现、连接、消息与文件请求。可在「设置 → 已拉黑设备」里解除。")}</span>
+      </span>
+    </button>
   {/if}
 </Sheet>

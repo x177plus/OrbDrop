@@ -48,23 +48,72 @@ pub fn base_url(own_port: u16, peer_id: &str) -> String {
 }
 
 /// 这条请求该转发到对端的哪个地址（对端 DAV 面的路径命名空间是 `/dav/<shareId>/<相对路径>`）。
+///
+/// `{*rest}` 到这里已经被 Axum 做过一次百分号解码；直接拼字符串会把文件名里的 `?`/`#`/`%`
+/// 当成 URL 语法（或解析失败）。这里用 `url::Url` 逐段重新编码，保证解码出来的名字原样落
+/// 在对端路径段里。
 fn upstream_url(peer_base: &str, rel: &str) -> String {
-    format!("{peer_base}/dav/{}", rel.trim_start_matches('/'))
+    let Ok(mut url) = url::Url::parse(peer_base) else {
+        return format!("{peer_base}/dav/{}", rel.trim_start_matches('/'));
+    };
+    if let Ok(mut segments) = url.path_segments_mut() {
+        segments.clear().push("dav");
+        let trimmed = rel.trim_start_matches('/');
+        if trimmed.is_empty() {
+            segments.push("");
+        } else {
+            for segment in trimmed.split('/') {
+                segments.push(segment);
+            }
+        }
+    }
+    url.to_string()
+}
+
+/// 代理路径只能留在对端的 `/dav/` 命名空间里。
+///
+/// 旧写法把 `{*rest}` 原样拼到 `/dav/` 后面：`/proxy/<peer>/../unpair` 之类的请求
+/// 会经 URL 解析规整成对端的 `/unpair`，让持 token 的回环调用方把代理当成打到别的
+/// 端点的中继。`..`（含百分号编码形态与反斜杠形态）一律拒绝。
+fn proxy_rel_is_safe(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    let expanded = lower
+        .replace("%2e", ".")
+        .replace("%2f", "/")
+        .replace("%5c", "\\");
+    !expanded
+        .split(['/', '\\'])
+        .any(|part| part == ".." || part.contains('\0'))
 }
 
 /// BC 的 `COPY`/`MOVE` 目标也在本机代理上，必须改写成对端的地址 —— 否则对端收到一个
 /// 指向本机回环的 `Destination`，只会当成越界路径拒掉（或更糟，指到别的东西上）。
 fn rewrite_destination(value: &str, own_prefix: &str, upstream_dav: &str) -> Option<String> {
-    let at = value.find(own_prefix)?;
-    Some(format!("{upstream_dav}{}", &value[at + own_prefix.len()..]))
+    // 按 URL 路径段边界匹配：`/proxy/peer-a` 绝不能命中 `/proxy/peer-ab/...`，也不能命中
+    // query/fragment 里碰巧出现的同名字符串。
+    let parsed = url::Url::parse(value).ok()?;
+    let path = parsed.path();
+    let suffix: String = if path == own_prefix {
+        String::new()
+    } else {
+        let prefix = format!("{own_prefix}/");
+        let rest = path.strip_prefix(&prefix)?;
+        format!("/{rest}")
+    };
+    if !proxy_rel_is_safe(&suffix) {
+        return None;
+    }
+    Some(format!("{upstream_dav}{suffix}"))
 }
 
 /// 传给对端的头：去掉逐跳头（协议要求）、以及由本次转发重新决定的那些。
+///
+/// `Content-Length` 保留：BC 上传带了长度时，对端能在读正文前先按 413/限额拒绝，不必等
+/// 读完 64 MiB；只要正文流本身字节数没变（这里原样转发），长度就是可信的。
 fn forward_headers(source: &HeaderMap) -> HeaderMap {
-    const DROP: [HeaderName; 8] = [
+    const DROP: [HeaderName; 7] = [
         header::HOST,
         header::CONNECTION,
-        header::CONTENT_LENGTH,
         header::TRANSFER_ENCODING,
         header::UPGRADE,
         header::TE,
@@ -78,11 +127,11 @@ fn forward_headers(source: &HeaderMap) -> HeaderMap {
     out
 }
 
-/// 回到 BC 的头：同样去掉逐跳头与 `Content-Length`（正文是流式的，长度由 axum 现算）。
+/// 回到 BC 的头：去掉逐跳头，保留 `Content-Length`（HEAD 的真实大小、普通 GET 的流长度
+/// 都靠它；XML 正文要改写时调用方会重新计算或去掉）。
 fn response_headers(source: &HeaderMap) -> HeaderMap {
-    const DROP: [HeaderName; 5] = [
+    const DROP: [HeaderName; 4] = [
         header::CONNECTION,
-        header::CONTENT_LENGTH,
         header::TRANSFER_ENCODING,
         header::UPGRADE,
         header::TRAILER,
@@ -169,6 +218,10 @@ async fn forward(
         warn!(%addr, "非回环地址访问本机 WebDAV 代理，已拒绝");
         return (StatusCode::FORBIDDEN, "Loopback only").into_response();
     }
+    if !proxy_rel_is_safe(&rest) {
+        warn!(%addr, peer_id = %peer_id, "WebDAV 代理路径含越界段，已拒绝");
+        return (StatusCode::BAD_REQUEST, "非法路径").into_response();
+    }
 
     let Some(peer) = state.get_peer(&peer_id) else {
         return (StatusCode::NOT_FOUND, "设备不在列表中").into_response();
@@ -241,7 +294,7 @@ async fn forward(
     };
 
     let status = upstream.status();
-    let headers = response_headers(upstream.headers());
+    let mut headers = response_headers(upstream.headers());
     let content_type = upstream
         .headers()
         .get(header::CONTENT_TYPE)
@@ -253,19 +306,25 @@ async fn forward(
     // 原样交给 BC 就会被它按"响应所在的主机"解析成 `127.0.0.1:<本机端口>/dav/…` ——
     // 那是本机共享项那一面，上面根本没有对端的共享项。表现正是"对端一个条目都看不到、
     // 往里点也进不去"。所以正文要跟 `Destination` 一样改写回本机代理的前缀。
-    if content_type.contains("xml") {
+    // HEAD 没有正文，保留对端给出的 Content-Length，不要按空 body 改写。
+    if method != axum::http::Method::HEAD && content_type.contains("xml") {
         match read_xml_body(upstream, MAX_REWRITABLE_BODY).await {
             Ok(XmlBody::Rewrite(bytes)) => {
                 let text = String::from_utf8_lossy(&bytes);
                 let rewritten = rewrite_hrefs(&text, &peer_id);
+                headers.remove(header::CONTENT_LENGTH);
+                if let Ok(value) = rewritten.len().to_string().parse() {
+                    headers.insert(header::CONTENT_LENGTH, value);
+                }
                 let mut response = Response::new(Body::from(rewritten));
                 *response.status_mut() = status;
                 *response.headers_mut() = headers;
                 return response;
             }
-            // 这个尺寸的列表 BC 本来也打不开：不改前缀，但**绝不**把整个响应缓冲进内存。
+            // 超过缓冲上限的大列表也流式改写 href，不再原样透传把 BC 指回本机 /dav/。
             Ok(XmlBody::Stream(body)) => {
-                warn!(peer_id = %peer_id, "WebDAV 响应过大，href 未改写");
+                let body = rewrite_href_stream(body, &peer_id);
+                headers.remove(header::CONTENT_LENGTH);
                 let mut response = Response::new(body);
                 *response.status_mut() = status;
                 *response.headers_mut() = headers;
@@ -339,6 +398,89 @@ async fn read_xml_body(
     )))
 }
 
+/// 把流式 XML 正文里的 `href>/dav/` 换成本机代理前缀；跨 chunk 边界也能拼上。
+fn rewrite_href_stream(body: Body, peer_id: &str) -> Body {
+    struct State<S> {
+        stream: S,
+        pending: Vec<u8>,
+        replacement: Vec<u8>,
+        eof: bool,
+    }
+    let state = State {
+        stream: body.into_data_stream(),
+        pending: Vec::new(),
+        replacement: format!("{PREFIX}/{peer_id}/").into_bytes(),
+        eof: false,
+    };
+    let stream = futures_util::stream::unfold(state, |mut st| async move {
+        loop {
+            if st.eof {
+                let out = pull_rewritten(&mut st.pending, &st.replacement);
+                if !out.is_empty() {
+                    return Some((
+                        Ok::<_, std::io::Error>(axum::body::Bytes::from(out)),
+                        st,
+                    ));
+                }
+                if st.pending.is_empty() {
+                    return None;
+                }
+                let rest = std::mem::take(&mut st.pending);
+                return Some((Ok(axum::body::Bytes::from(rest)), st));
+            }
+            let out = pull_rewritten(&mut st.pending, &st.replacement);
+            if !out.is_empty() {
+                return Some((Ok(axum::body::Bytes::from(out)), st));
+            }
+            match st.stream.next().await {
+                Some(Ok(chunk)) => st.pending.extend_from_slice(&chunk),
+                Some(Err(e)) => return Some((Err(std::io::Error::other(e)), st)),
+                None => st.eof = true,
+            }
+        }
+    });
+    Body::from_stream(stream)
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// 从缓冲区挤出一批可输出的字节：能确定的普通文本、以及完整的 `href>/dav/` 改写；
+/// 尾部可能是 `href>` 或 `href>` 后 5 字节的前缀时留在 `buf` 里等下一个 chunk。
+fn pull_rewritten(buf: &mut Vec<u8>, replacement: &[u8]) -> Vec<u8> {
+    const MARKER: &[u8] = b"href>";
+    const DAV: &[u8] = b"/dav/";
+    let mut out = Vec::new();
+    loop {
+        let Some(pos) = find_subslice(buf, MARKER) else {
+            if buf.len() > MARKER.len() - 1 {
+                let take = buf.len() - (MARKER.len() - 1);
+                out.extend(buf.drain(..take));
+            }
+            break;
+        };
+        if pos > 0 {
+            out.extend(buf.drain(..pos));
+            continue;
+        }
+        if buf.len() < MARKER.len() + DAV.len() {
+            break;
+        }
+        if &buf[MARKER.len()..MARKER.len() + DAV.len()] == DAV {
+            out.extend_from_slice(MARKER);
+            out.extend_from_slice(replacement);
+            buf.drain(..MARKER.len() + DAV.len());
+        } else {
+            out.extend(buf.drain(..MARKER.len()));
+        }
+    }
+    out
+}
+
 /// 把正文里所有 `…:href>/dav/…` 的前缀换成本机代理的前缀。
 ///
 /// 只看 `href>` 后面紧跟的那一段：`/dav/` 这三个字符完全可能出现在**路径中间**
@@ -383,6 +525,23 @@ mod tests {
     }
 
     #[test]
+    fn proxy_rel_rejects_paths_that_escape_dav_namespace() {
+        assert!(proxy_rel_is_safe(""));
+        assert!(proxy_rel_is_safe("share-1/sub/a b.txt"));
+        assert!(proxy_rel_is_safe("share-1/a%20b.txt"));
+        for bad in [
+            "../unpair",
+            "share-1/../../unpair",
+            "..%2funpair",
+            "%2e%2e/unpair",
+            "share-1/%2E%2E/unpair",
+            "share-1\\..\\unpair",
+        ] {
+            assert!(!proxy_rel_is_safe(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn upstream_url_maps_onto_the_peer_dav_namespace() {
         let base = "https://10.0.0.5:3890";
         assert_eq!(
@@ -392,6 +551,80 @@ mod tests {
         // 根（BC 会请求它）落在 `/dav/` 上，不能多一个斜杠
         assert_eq!(upstream_url(base, ""), "https://10.0.0.5:3890/dav/");
         assert_eq!(upstream_url(base, "/x"), "https://10.0.0.5:3890/dav/x");
+        // `{*rest}` 已被 Axum 解码：文件名里的 URL 语法字符必须重新编码成路径段。
+        let encoded = upstream_url(base, "share/报告 2026?x#y%z.txt");
+        assert!(
+            encoded.contains("share/")
+                && encoded.ends_with(".txt")
+                && !encoded.contains('?')
+                && !encoded.contains('#'),
+            "{encoded}"
+        );
+        assert!(encoded.contains("%E6%8A%A5%E5%91%8A%202026"), "{encoded}");
+        assert!(encoded.contains("%3F") && encoded.contains("%23") && encoded.contains("%25"), "{encoded}");
+    }
+
+    #[test]
+    fn headers_keep_content_length_across_the_proxy() {
+        let mut source = HeaderMap::new();
+        source.insert(header::CONTENT_LENGTH, HeaderValue::from_static("1234"));
+        source.insert(header::CONNECTION, HeaderValue::from_static("close"));
+        source.insert("if", HeaderValue::from_static("(<opaquelocktoken:t>)"));
+        source.insert("lock-token", HeaderValue::from_static("<opaquelocktoken:t>"));
+        source.insert("timeout", HeaderValue::from_static("Second-120"));
+        source.insert("depth", HeaderValue::from_static("infinity"));
+        let forwarded = forward_headers(&source);
+        assert_eq!(forwarded.get(header::CONTENT_LENGTH).unwrap(), "1234");
+        assert!(forwarded.get(header::CONNECTION).is_none());
+        for name in ["if", "lock-token", "timeout", "depth"] {
+            assert_eq!(
+                forwarded.get(name).unwrap(),
+                source.get(name).unwrap(),
+                "WebDAV class 2 头 {name} 必须原样穿过代理"
+            );
+        }
+        let response = response_headers(&source);
+        assert_eq!(response.get(header::CONTENT_LENGTH).unwrap(), "1234");
+        assert!(response.get(header::CONNECTION).is_none());
+        for name in ["lock-token", "timeout", "depth"] {
+            assert_eq!(
+                response.get(name).unwrap(),
+                source.get(name).unwrap(),
+                "WebDAV class 2 响应头 {name} 必须原样回到 BC"
+            );
+        }
+    }
+
+    #[test]
+    fn destination_boundary_does_not_match_peer_prefix() {
+        assert_eq!(
+            rewrite_destination(
+                "http://127.0.0.1:3890/proxy/peer-ab/share-1/b.txt",
+                "/proxy/peer-a",
+                "https://10.0.0.5:3890/dav"
+            ),
+            None,
+            "peer-a 不能误匹配 peer-ab"
+        );
+    }
+
+    #[tokio::test]
+    async fn streamed_href_rewrite_handles_chunk_boundaries() {
+        let payload = "<D:multistatus><D:response><D:href>/dav/s1/sub/</D:href>\
+                       </D:response><D:response><D:href>/other/x</D:href></D:response>\
+                       <D:response><D:href>/dav/s1/a.txt</D:href></D:response></D:multistatus>";
+        let chunks: Vec<Result<axum::body::Bytes, std::io::Error>> = payload
+            .as_bytes()
+            .chunks(1)
+            .map(|c| Ok(axum::body::Bytes::copy_from_slice(c)))
+            .collect();
+        let body = Body::from_stream(futures_util::stream::iter(chunks));
+        let rewritten = rewrite_href_stream(body, "peer-a");
+        let bytes = axum::body::to_bytes(rewritten, usize::MAX).await.unwrap();
+        assert_eq!(
+            String::from_utf8(bytes.to_vec()).unwrap(),
+            rewrite_hrefs(payload, "peer-a")
+        );
     }
 
     /// BC 的 `COPY`/`MOVE` 目标也在本机代理上：不改写的话，对端会收到一个指向
@@ -411,6 +644,15 @@ mod tests {
         assert_eq!(
             rewrite_destination("http://elsewhere/dav/x", "/proxy/peer-a", "https://x/dav"),
             None
+        );
+        assert_eq!(
+            rewrite_destination(
+                "http://127.0.0.1:3890/proxy/peer-a/../unpair",
+                "/proxy/peer-a",
+                "https://10.0.0.5:3890/dav"
+            ),
+            None,
+            "Destination 也不能借 .. 逃出对端的 /dav/ 命名空间"
         );
     }
 
@@ -705,6 +947,67 @@ mod tests {
                 .is_none(),
             "这条路上不该再出现 CORS 的 preflight 抢答"
         );
+
+        // 7. LOCK / UNLOCK 也要穿透代理：请求体、If/Timeout/Lock-Token 头、响应的
+        //    Lock-Token 头与 lockdiscovery XML（lockroot href 改写回代理前缀）。
+        let lockinfo = r#"<?xml version="1.0" encoding="utf-8" ?>
+<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>"#;
+        let lock_url = format!("{base}{share_id}/hello.txt");
+        let locked = creds(client.request(
+            Method::from_bytes(b"LOCK").unwrap(),
+            &lock_url,
+        ))
+        .header("Depth", "0")
+        .header("Timeout", "Second-120")
+        .body(lockinfo)
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(
+            locked.status(),
+            StatusCode::OK,
+            "对端的 LOCK 必须经代理成功"
+        );
+        let lock_token = locked
+            .headers()
+            .get("lock-token")
+            .expect("代理必须保留 Lock-Token 响应头")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(lock_token.starts_with("<opaquelocktoken:"));
+        let lock_body = locked.text().await.unwrap();
+        let expected_lockroot = format!(
+            "<D:lockroot><D:href>{PREFIX}/{caller_id}/{share_id}/hello.txt</D:href></D:lockroot>"
+        );
+        assert!(
+            lock_body.contains(&expected_lockroot),
+            "lockroot href 也要改写到本机代理前缀: {lock_body}"
+        );
+        assert!(!lock_body.contains("<D:href>/dav/"), "{lock_body}");
+
+        let blocked_put = creds(client.put(&lock_url))
+            .body("blocked")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked_put.status(), StatusCode::LOCKED);
+        let allowed_put = creds(client.put(&lock_url))
+            .header("If", format!("({lock_token})"))
+            .body("hello from the peer")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed_put.status(), StatusCode::NO_CONTENT);
+        let unlocked = creds(client.request(
+            Method::from_bytes(b"UNLOCK").unwrap(),
+            &lock_url,
+        ))
+        .header("Lock-Token", &lock_token)
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(unlocked.status(), StatusCode::NO_CONTENT);
 
         crate::server::stop_server(&peer_state).await;
         crate::server::stop_server(&own_state).await;

@@ -33,9 +33,13 @@ pub struct TreeResponse {
 pub async fn list_entries(
     share_root: &Path,
     rel_path: &str,
+    include_hidden: bool,
 ) -> Result<Vec<TreeEntry>, (StatusCode, String)> {
     if !crate::server::safe_relative_share_path(rel_path) {
         return Err((StatusCode::FORBIDDEN, "Path access denied".into()));
+    }
+    if !include_hidden && crate::server::share_path_has_hidden_component(rel_path) {
+        return Err((StatusCode::NOT_FOUND, "Path not found".into()));
     }
 
     let target = if rel_path.is_empty() {
@@ -45,12 +49,12 @@ pub async fn list_entries(
     };
 
     // Path traversal guard: canonicalize and ensure it starts with share_root
-    let canonical_target = target.canonicalize().map_err(|e| {
+    let canonical_target = tokio::fs::canonicalize(&target).await.map_err(|e| {
         error!("Failed to canonicalize {target:?}: {e}");
         (StatusCode::FORBIDDEN, "Path access denied".into())
     })?;
 
-    let canonical_root = share_root.canonicalize().map_err(|e| {
+    let canonical_root = tokio::fs::canonicalize(share_root).await.map_err(|e| {
         error!("Failed to canonicalize root {share_root:?}: {e}");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -62,7 +66,11 @@ pub async fn list_entries(
         return Err((StatusCode::FORBIDDEN, "Path traversal denied".into()));
     }
 
-    if !canonical_target.is_dir() {
+    let is_dir = tokio::fs::metadata(&canonical_target)
+        .await
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    if !is_dir {
         return Err((StatusCode::BAD_REQUEST, "Path is not a directory".into()));
     }
 
@@ -81,8 +89,11 @@ pub async fn list_entries(
             let is_dir = metadata.is_dir();
             let name = entry.file_name().to_string_lossy().to_string();
 
-            // Skip hidden files on Unix (not needed on Windows, harmless)
-            if name.starts_with('.') {
+            // 内部临时文件永远不列；隐藏项（点开头）默认与 UI 一样不出现，共享方显式开了
+            // 「包含隐藏文件」才列入。
+            if crate::server::is_internal_temp_component(&name)
+                || (!include_hidden && crate::server::is_hidden_component(&name))
+            {
                 continue;
             }
 
@@ -96,6 +107,15 @@ pub async fn list_entries(
                 })
                 .unwrap_or_default();
 
+            if entries.len() >= crate::server::MAX_DIR_LIST_ENTRIES {
+                return Err((
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    format!(
+                        "目录条目超过上限 {} 项，请进入子目录浏览",
+                        crate::server::MAX_DIR_LIST_ENTRIES
+                    ),
+                ));
+            }
             entries.push(TreeEntry {
                 name,
                 is_dir,
@@ -146,7 +166,14 @@ pub async fn tree_handler(
                 )
             })?
     };
+    // 语法非法（`..`、绝对路径等）是明确的 403；隐藏/内部临时路径才按“不存在”回 404。
+    if !crate::server::safe_relative_share_path(rel_path) {
+        return Err((StatusCode::FORBIDDEN, "Path access denied".into()));
+    }
+    if !crate::server::share_rel_path_visible(rel_path, share.include_hidden) {
+        return Err((StatusCode::NOT_FOUND, "Path not found".into()));
+    }
 
-    let entries = list_entries(&share.path, rel_path).await?;
+    let entries = list_entries(&share.path, rel_path, share.include_hidden).await?;
     Ok(Json(TreeResponse { entries }))
 }

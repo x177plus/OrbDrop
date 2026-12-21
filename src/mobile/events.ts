@@ -46,8 +46,9 @@
  */
 import { listen } from "@tauri-apps/api/event";
 import * as chat from "$lib/stores/chat.svelte";
+import * as sharesStore from "$lib/stores/shares.svelte";
 import { peerShortName } from "$lib/stores/devices.svelte";
-import { undeliverableText, type PushBatch, type PushInvite, type Undeliverable } from "$lib/types";
+import { shareAvailabilityToast, undeliverableText, type PushBatch, type PushInvite, type Undeliverable } from "$lib/types";
 import { t } from "$lib/i18n.svelte";
 import * as store from "./store.svelte";
 
@@ -82,6 +83,7 @@ export const ready: Promise<void> = (async () => {
   // 文件消息（见 `store.activeTransfers`）。
   await listen<PushBatch>("push://batch", (ev) => {
     chat.noteBatch(ev.payload);
+    store.noteBrowseUploadBatch(ev.payload);
   });
 
   // 一条推送的终局：已接收 / 已拒绝或取消 / 失败。**三档要如实对应**（P1-13②）：
@@ -263,5 +265,17 @@ export const ready: Promise<void> = (async () => {
   // 对面听的东西 —— 停在旧地址上就是"照它输、连不上"。后端只在**变化时**发这条。
   await listen("local://addresses", () => {
     void store.loadLocalAddr();
+  });
+
+  // 本机共享根的可用性翻面：共享项仍留在本机列表（显示「路径不可用」），
+  // 不可用时只是不再对外共享；和桌面端同一条事件，移动端重拉并明确提示。
+  await listen<{ shareId: string; name: string; available: boolean }>("shares://availability", async (ev) => {
+    await sharesStore.loadShares();
+    const share = sharesStore.getShares().find((s) => s.id === ev.payload.shareId);
+    if (!share) return;
+    store.toast(
+      shareAvailabilityToast(ev.payload.name, ev.payload.available, share.broadcastEnabled),
+      ev.payload.available ? undefined : "trash",
+    );
   });
 })();

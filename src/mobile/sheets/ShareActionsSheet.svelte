@@ -1,11 +1,13 @@
 <script lang="ts">
   import Sheet from "../components/Sheet.svelte";
   import Icon from "$lib/components/Icon.svelte";
+  import EmptyState from "$lib/components/EmptyState.svelte";
   import * as api from "$lib/api";
   import * as store from "../store.svelte";
   import * as shares from "$lib/stores/shares.svelte";
   import { openLocalShareEntry } from "../shareTree";
   import { t } from "$lib/i18n.svelte";
+  import { shareWriteAllowed } from "$lib/types";
 
   /**
    * 本机共享项的操作表：复制下载链接 / 重命名 / 移除。
@@ -53,6 +55,31 @@
     store.openSheet({ kind: "renameShare", shareId: share.id });
   }
 
+  /** 切换「包含隐藏文件」：默认关；开启后隐藏项才进入远程树/下载链接/WebDAV。 */
+  async function toggleHidden(): Promise<void> {
+    const s = share;
+    if (!s) return;
+    try {
+      await shares.toggleIncludeHidden(s.id, !s.includeHidden);
+      store.toast(!s.includeHidden ? t("已开启「包含隐藏文件」") : t("已关闭「包含隐藏文件」"), "file");
+    } catch (e) {
+      store.failed(t("切换「包含隐藏文件」"), e);
+    }
+  }
+
+  /** 切换「允许对端写回」：关闭后对端只能浏览/下载，上传、删除与 WebDAV 写回全部拒绝。 */
+  async function toggleWriteBack(): Promise<void> {
+    const s = share;
+    if (!s) return;
+    const next = !shareWriteAllowed(s);
+    try {
+      await shares.toggleAllowWriteBack(s.id, next);
+      store.toast(next ? t("已允许对端写回") : t("已关闭对端写回（只读）"), next ? "share" : "lock");
+    } catch (e) {
+      store.failed(t("切换「允许对端写回」"), e);
+    }
+  }
+
   async function remove(): Promise<void> {
     const s = share;
     if (!s) return;
@@ -80,7 +107,7 @@
   onClose={onClose}
 >
   {#if !share}
-    <div class="empty"><Icon name="folder" /><p>{t("共享项已不存在")}</p></div>
+    <EmptyState icon="folder" title={t("共享项已不存在")} />
   {:else}
     {#if !share.isDir}
       <button class="opt" type="button" onclick={() => void open()}>
@@ -97,6 +124,22 @@
       <span class="om">
         <span class="on">{t("复制下载链接")}</span>
         <span class="od">{t("同一局域网里的设备用浏览器打开即可下载，不需要配对。")}</span>
+      </span>
+    </button>
+
+    <button class="opt" type="button" onclick={() => void toggleHidden()}>
+      <span class="oi"><Icon name="file" /></span>
+      <span class="om">
+        <span class="on">{t("包含隐藏文件")}{#if share.includeHidden} · {t("已开启")}{/if}</span>
+        <span class="od">{t("开启后，点开头的隐藏文件/目录也会出现在远程浏览、下载链接、WebDAV 和上传中。")}</span>
+      </span>
+    </button>
+
+    <button class="opt" type="button" onclick={() => void toggleWriteBack()}>
+      <span class="oi"><Icon name="lock" /></span>
+      <span class="om">
+        <span class="on">{t("允许对端写回")}{#if !shareWriteAllowed(share)} · {t("只读")}{/if}</span>
+        <span class="od">{t("关闭后，已连接设备仍可浏览和下载，但不能上传、删除或通过 WebDAV / Beyond Compare 写回这个共享项。")}</span>
       </span>
     </button>
 

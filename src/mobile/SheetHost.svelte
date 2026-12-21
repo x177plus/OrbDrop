@@ -9,14 +9,18 @@
   import FileActionsSheet from "./sheets/FileActionsSheet.svelte";
   import ChatActionsSheet from "./sheets/ChatActionsSheet.svelte";
   import AppPickerSheet from "./sheets/AppPickerSheet.svelte";
+  import BrowsePeerSheet from "./sheets/BrowsePeerSheet.svelte";
   import ConvoSheet from "./sheets/ConvoSheet.svelte";
   import EditRecipientsSheet from "./sheets/EditRecipientsSheet.svelte";
   import KeepAliveSheet from "./sheets/KeepAliveSheet.svelte";
+  import BlockedDevicesSheet from "./sheets/BlockedDevicesSheet.svelte";
   import UpdateSheet from "./sheets/UpdateSheet.svelte";
   import SharePathSheet from "./sheets/SharePathSheet.svelte";
   import ShareActionsSheet from "./sheets/ShareActionsSheet.svelte";
   import ShareEntryActionsSheet from "./sheets/ShareEntryActionsSheet.svelte";
+  import BrowseEntryActionsSheet from "./sheets/BrowseEntryActionsSheet.svelte";
   import RenameShareSheet from "./sheets/RenameShareSheet.svelte";
+  import ShareTargetSheet from "./sheets/ShareTargetSheet.svelte";
   import ConfirmSheet from "./sheets/ConfirmSheet.svelte";
 
   // 底板宿主：把 store 里那个槽位翻成具体的 sheet。
@@ -42,19 +46,23 @@
   <ChatActionsSheet convoKey={sheet.key} {onClose} />
 {:else if sheet.kind === "appPicker"}
   <AppPickerSheet {onClose} />
+{:else if sheet.kind === "browsePeer"}
+  <BrowsePeerSheet {onClose} />
 {:else if sheet.kind === "convo"}
-  <ConvoSheet {onClose} />
+  <ConvoSheet {onClose} seed={sheet.seed} />
 {:else if sheet.kind === "editRecipients"}
   <EditRecipientsSheet convoKey={sheet.key} {onClose} />
 {:else if sheet.kind === "keepAlive"}
   <KeepAliveSheet {onClose} />
+{:else if sheet.kind === "blockedDevices"}
+  <BlockedDevicesSheet {onClose} />
 {:else if sheet.kind === "update"}
   <UpdateSheet {onClose} />
 {:else if sheet.kind === "sharePath"}
   <SharePathSheet {onClose} />
 {:else if sheet.kind === "shareActions"}
   <ShareActionsSheet shareId={sheet.shareId} {onClose} />
-{:else if sheet.kind === "shareEntryActions"}
+ {:else if sheet.kind === "shareEntryActions"}
   <ShareEntryActionsSheet
     shareId={sheet.shareId}
     path={sheet.path}
@@ -63,8 +71,21 @@
     size={sheet.size}
     {onClose}
   />
-{:else if sheet.kind === "renameShare"}
+{:else if sheet.kind === "browseEntryActions"}
+  <BrowseEntryActionsSheet
+    peerId={sheet.peerId}
+    shareId={sheet.shareId}
+    path={sheet.path}
+    name={sheet.name}
+    isDir={sheet.isDir}
+    size={sheet.size}
+    writeAllowed={sheet.writeAllowed}
+    {onClose}
+  />
+ {:else if sheet.kind === "renameShare"}
   <RenameShareSheet shareId={sheet.shareId} {onClose} />
+{:else if sheet.kind === "shareTarget"}
+  <ShareTargetSheet files={sheet.files} {onClose} />
 {:else if sheet.kind === "confirm"}
   <ConfirmSheet prompt={sheet.prompt} {onClose} />
 {/if}

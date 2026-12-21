@@ -1,9 +1,11 @@
 <script lang="ts">
   import * as chat from "$lib/stores/chat.svelte";
   import type { ChatItem, Receipt } from "$lib/stores/chat.svelte";
-  import type { ChatQuote } from "$lib/types";
+  import type { ChatFileMsg, ChatQuote } from "$lib/types";
   import * as devices from "$lib/stores/devices.svelte";
   import Icon from "$lib/components/Icon.svelte";
+  import EmptyState from "$lib/components/EmptyState.svelte";
+  import FileIcon from "$lib/components/FileIcon.svelte";
   import * as store from "./store.svelte";
   import * as api from "$lib/api";
   import {
@@ -41,7 +43,6 @@
   const thread = $derived(chat.activeThread());
   const mode = $derived(thread?.mode ?? "direct");
   const participants = $derived(thread?.participants ?? []);
-  const title = $derived(thread?.title ?? "");
   /** 这条 direct 会话的对端（LocalSend 只可能是 direct）。 */
   const activePeer = $derived(mode === "direct" ? devices.deviceById(participants[0]) : undefined);
   /**
@@ -54,19 +55,20 @@
       (activePeer?.transport === "localsend" || participants[0]?.startsWith("ls-")),
   );
   const items = $derived(chat.itemsOf(convoKey));
+  const unreadMark = $derived(chat.unreadMarkOf());
   /**
    * 最后一条的 id。吸底只认它：`items` 每次快照都是新数组，读 `.length` 看着像“只在条数变了
    * 才跑”，实际依赖的是数组身份 —— 文件进度、图片路径这些同长度更新也会把滚动拽回底部。
    */
   const tail = $derived(items.length ? items[items.length - 1].id : "");
-  /**
-   * 别的会话上还等着几条（当前这条不算，见 `chat.unreadElsewhere`）：正停在这条会话里、
-   * 别处来了消息时，返回箭头右边那颗角标记的就是它 —— 不开着这条会话时那个数是看不见的
-   * （底栏角标与「会话」页签都在这条会话底下盖着）。
-   */
-  const elsewhere = $derived(chat.unreadElsewhere());
 
   let logEl = $state<HTMLDivElement | null>(null);
+  let scrolledUnread: { id: string; count: number } | null = null;
+  /** 上翻历史期间收到的入站消息数量（“回到最新消息”按钮上的数字）。 */
+  let unseen = $state(0);
+  let trackedThread = "";
+  let trackedTail = "";
+  let pinnedThread = "";
   let inputEl = $state<HTMLDivElement | null>(null);
   /** 输入行右侧那颗「＋」展开的发送方式菜单。 */
   let attachOpen = $state(false);
@@ -107,42 +109,15 @@
   /** 输入区上方那条引用预览（按会话存，切会话跟着换）。 */
   const draftQuote = $derived(chat.quoteDraftOf(convoKey));
 
-  const dot = $derived(devices.threadDotState(participants));
-  /** 这条会话里的设备是否都验证过：决定标题那颗点实心/空心。 */
-  const trusted = $derived(devices.threadTrusted(participants));
   // 这一份查**两份表**（`deviceById`）：设备页列不出来的那几台（离线 + 未绑定 + 没被 mDNS
-  // 看见，可会话还在）也得算进来 —— 只查可见那份时这里会变成空表，于是"0 台在线 / 离线 · 消息
-  // 不会送达"顶在一台其实刚发过消息的设备上（同一行那颗点已经按后端真实状态画了，两句自相矛盾）。
+  // 看见，可会话还在）也得算进来。
   const peers = $derived(devices.devicesById(participants));
-  /** 有长连接的那几台（"长连接"是这一档唯一的判据）。 */
-  const linked = $derived(peers.filter((d) => d.connected).length);
   /**
-   * 此刻真的能推的那几台：与 `sendFilesToConvo` 的 `d.online` 同一条判据。
+   * 此刻能推的那几台：与 `sendFilesToConvo` 同一条判据（OrbDrop 离线可排队，LocalSend 需在线）。
    * 「＋」菜单里的文件 / 文件夹 / 应用靠它置灰；图片永远可用 —— 它只是进草稿，不发网络。
    */
-  const liveCount = $derived(peers.filter((d) => d.online).length);
-  /**
-   * **送得到吗**：与设备页那颗点同一档 —— 在线（探活过的）与经中转都算送得到，
-   * 只有"离线・无路"才算送不到（那时消息会排队，见 F-95）。
-   *
-   * 这里以前只认 `connected`（长连接），于是"经中转够得着、消息真的送得到"的一对一会话
-   * 顶着「离线 · 消息不会送达」—— 与同一行那颗绿点自相矛盾，也正是真机上"明明能发消息，
-   * 却写着离线"的那一句。
-   */
-  const reachable = $derived(peers.filter((d) => devices.deviceDotState(d) !== "offline").length);
-  /** 原型 `subText`：一对一按链路/可达性写，多台会话写"几台送得到"。 */
-  const sub = $derived(
-    localSendThread
-      ? activePeer?.online
-        ? t("LocalSend · 在线")
-        : t("LocalSend · 离线")
-      : mode === "direct"
-      ? linked > 0
-        ? t("长连接 · 在线")
-        : reachable > 0
-          ? t("在线")
-          : t("离线")
-      : t("{reachable}/{total} 台在线", { reachable, total: participants.length }),
+  const liveCount = $derived(
+    peers.filter((d) => d.online || d.transport !== "localsend").length,
   );
 
   /** 发言人的设备 id：群消息带 `from`，本机内存里的文件消息带 `peerId`（群里的文件只会是本机发的）。 */
@@ -164,21 +139,27 @@
   }
 
   /**
-   * 一条消息底下那行小字（原型 `msgHTML` 里的 `meta`；`chat.stamp` = 日期 + 时刻）。
+   * 一条消息底下那行小字（原型 `msgHTML` 里的 `meta`；`chat.clock` = 只写 `HH:MM`，
+   * 日期由消息流上方的分隔条统一承担）。
    *
-   * 与桌面端 `ConvoPanel.metaOf` 同一套：**别人发的只写时刻** —— 一对一标题就是那台设备
+   * 与桌面端 `ConvoPanel.metaParts` 同一套：**别人发的只写时刻** —— 一对一标题就是那台设备
    * （备注优先），群聊的发言人在上面那行 `.who` 里；这里再写一遍名字纯属重复。
    */
-  function metaOf(item: ChatItem): string {
-    const time = chat.stamp(item.at);
-    if (!item.fromMe) return time;
+  function metaParts(item: ChatItem): { when: string; status: string } {
+    const when = chat.clock(item.at);
+    if (!item.fromMe) return { when, status: "" };
     // 群发那条视图里只有"我发出去的"：没有"某台的送达状态"可言，逐台都在下面那张回执卡里。
-    if (mode === "broadcast") return time;
+    if (mode === "broadcast") return { when, status: "" };
     // 群聊是共享的一条消息流，没有"各台各一份副本"那套账 —— 逐台走群自己那行小字。
     const status = mode === "group"
       ? chat.groupReceiptText(item, chat.groupDeclinedIds(thread?.id ?? ""))
       : chat.deliveryText(participants[0], item);
-    return [time, status].filter(Boolean).join(" · ");
+    return { when, status: status || "" };
+  }
+
+  /** 相邻两条是否换了日期：是的话在上方插一条日期分隔。 */
+  function dayChanged(list: ChatItem[], i: number): boolean {
+    return i === 0 || chat.dayKey(list[i].at) !== chat.dayKey(list[i - 1].at);
   }
 
   /** 文件气泡里那句状态（原型 `fileStatus`）。 */
@@ -382,29 +363,68 @@
    * 只有当时确实在底部才该跟着再贴一次；用户已经翻上去看历史时不许把他拽走。
    */
   let pinned = $state(true);
+  /** 上一次滚动时的 `scrollTop`（非响应式）：用来区分用户上滚与图片加载引起的滚动锚定。 */
+  let lastScrollTop = 0;
 
   /** 滚到最底下。**没吸住之前不许动 `pinned`**：吸底本身触发的那次 `scroll` 会把它算回 true。 */
   function pinBottom(): void {
     const el = logEl;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
+    lastScrollTop = el.scrollTop;
     pinned = true;
   }
 
-  /** 用户滚过：只有仍在底部附近才算“还贴着底”。 */
+  /** 打开带未读的会话时，把未读分隔线滚到可视区上方（不直接跳到底）。 */
+  function scrollToUnread(): boolean {
+    const el = logEl;
+    if (!el) return false;
+    const node = el.querySelector<HTMLElement>(".chat-unread");
+    if (!node) return false;
+    const top = node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+    const max = el.scrollHeight - el.clientHeight;
+    el.scrollTop = Math.min(max, Math.max(0, top - 12));
+    lastScrollTop = el.scrollTop;
+    pinned = max - el.scrollTop <= 2;
+    return true;
+  }
+
+  /**
+   * 记录滚动位置并维护 `pinned`。
+   *
+   * 图片缩略图是异步挂上来的：高度变高时浏览器的滚动锚定会把 `scrollTop` 往上推（或不动），
+   * 那一刻离底变远**不代表用户翻上去了**。以前直接按距离判 `pinned`，锚定触发的那次
+   * `scroll` 会把 `pinned` 误判成 false，后面几张图加载完就不再吸底，打开图片多的会话
+   * 会停在半当中。只有 `scrollTop` 真的变小才说明是用户向上滚；否则保持吸底并在下一帧
+   * 重新贴底。
+   */
   function onLogScroll(): void {
     // 小气泡是贴着某一条气泡摆的：记录一滚，它指的位置就不对了 —— 直接收起
-    // （也顺带避开"用户根本没在看它"的那一次：任何滚动都不该留下一个错位的浮层）。
+    //（也顺带避开“用户根本没在看它”的那一次：任何滚动都不该留下一个错位的浮层）。
     closeMessageActions();
     const el = logEl;
     if (!el) return;
-    pinned = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+    const top = el.scrollTop;
+    const prev = lastScrollTop;
+    lastScrollTop = top;
+    const atBottom = el.scrollHeight - el.clientHeight - top <= 2;
+    if (atBottom) {
+      pinned = true;
+      unseen = 0;
+    } else if (top < prev - 0.5) {
+      pinned = false;
+    } else if (pinned) {
+      requestAnimationFrame(() => {
+        if (pinned) pinBottom();
+      });
+    }
   }
 
   /** 回到最新：平滑滚到底；到位后由 `onLogScroll` 把按钮渐隐掉。 */
   function jumpToLatest(): void {
     const el = logEl;
     if (!el) return;
+    unseen = 0;
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }
 
@@ -438,6 +458,7 @@
       return;
     }
     // 只滚会话记录这一层：`scrollIntoView()` 会连外层一起滚（见 `$lib/scroll.ts`）。
+    pinned = false;
     if (logEl) centerInScroller(logEl, target);
     jumpId = id;
     clearTimeout(jumpTimer);
@@ -484,6 +505,8 @@
     quote: ChatQuote | null;
     /** 图片消息的落盘图：非空 = 小气泡里摆「收藏为表情」。 */
     sticker: { path: string; name: string } | null;
+    /** 可重发的本机文件消息：非空 = 小气泡里摆「重发」。 */
+    resend: ChatFileMsg | null;
     layout: { left?: number; right?: number; top?: number; bottom?: number };
     above: boolean;
     side: "l" | "r";
@@ -585,6 +608,7 @@
       item.path && (item.kind === "file" ? isImageName(item.name) : item.image)
         ? { path: item.path, name: item.name ?? "" }
         : null;
+    const resend = item.kind === "file" && chat.canResendFile(item) ? item : null;
     // 消息可能在按住这 500ms 里被重画掉（列表按 id 复用，理论上还在）：量一个已卸载的节点
     // 只会得到全零矩形，小气泡就跑到左上角去了。
     if (!copyText || !el.isConnected) return;
@@ -607,6 +631,7 @@
       copyText,
       quote,
       sticker,
+      resend,
       side,
       above,
       layout: {
@@ -621,6 +646,13 @@
           : { top: Math.max(logTop + 4, Math.min(r.bottom + gap, logBottom - 8 - need)) }),
       },
     };
+  }
+
+  /** 小气泡里的「重发」：按当前会话的目标重新推同一份源文件。 */
+  function resendMessage(): void {
+    const item = msgActions?.resend;
+    closeMessageActions();
+    if (item) void store.resendFileMessage(item);
   }
 
   /** 小气泡里的「收藏为表情」：把这条图片消息的落盘图压一份进本机表情库。 */
@@ -809,7 +841,52 @@
   $effect(() => {
     void convoKey;
     void tail;
-    if (logEl) pinBottom();
+    const mark = unreadMark;
+    const el = logEl;
+    if (!el) return;
+    const fresh = pinnedThread !== convoKey;
+    if (fresh) pinnedThread = convoKey;
+    if (mark && mark !== scrolledUnread) {
+      if (scrollToUnread()) {
+        scrolledUnread = mark;
+        return;
+      }
+    }
+    if (!mark) scrolledUnread = null;
+    if (fresh || pinned) pinBottom();
+  });
+
+  // 用户翻上去看历史时，统计期间新到的入站消息；滚回底部清零。
+  // 只依赖 tail / convoKey，不因送达状态、图片路径这类同尾更新重算。
+  $effect(() => {
+    const nextTail = tail;
+    const key = convoKey;
+    if (!key || !nextTail) {
+      trackedThread = "";
+      trackedTail = "";
+      return;
+    }
+    if (trackedThread !== key) {
+      trackedThread = key;
+      trackedTail = nextTail;
+      unseen = 0;
+      return;
+    }
+    if (nextTail === trackedTail) return;
+    const prev = trackedTail;
+    const list = untrack(() => items);
+    const isPinned = untrack(() => pinned);
+    if (!isPinned && prev) {
+      const start = list.findIndex((i) => i.id === prev);
+      if (start >= 0) {
+        let added = 0;
+        for (let i = start + 1; i < list.length; i += 1) {
+          if (!list[i].fromMe) added += 1;
+        }
+        if (added > 0) unseen = untrack(() => unseen) + added;
+      }
+    }
+    trackedTail = nextTail;
   });
 
   /**
@@ -941,13 +1018,11 @@
      （有落盘路径才点得开），右侧那颗暂停/停止圆环由调用处另摆 —— 它不能嵌在打开按钮里。
      状态那一行在点得开时补一句"点一下打开" —— 手机上这是唯一的提示，没有悬停可看。 -->
 {#snippet fileBub(item: ChatItem & { kind: "file" })}
-  <span class="fio"><Icon name={item.isDir ? "folder" : "file"} /></span>
+  <span class="fio"><FileIcon name={item.name} isDir={item.isDir} size="calc(18 * var(--u))" /></span>
   <span class="fmain">
     <span class="fname">{item.name}</span>
-    <span class="fsize num">{item.size || t("文件")}</span>
-    {#if item.sending}
-      <span class="fstat">{t("传输中 {pct}%", { pct: Math.round(item.pct) })}</span>
-    {:else if fileStatus(item)}
+    <span class="fsize" class:num={!!item.size}>{item.size || t("文件")}</span>
+    {#if fileStatus(item)}
       <span class="fstat">
         <!-- 目录点不开：安卓上没有能浏览应用私有目录的应用（`FileOpenPlugin` 那一档），
              所以别写"点一下打开"—— 那颗气泡对文件夹不是按钮。 -->
@@ -957,52 +1032,17 @@
   </span>
 {/snippet}
 
-<header class="chatbar">
-  <button class="icon-btn" type="button" aria-label={t("返回会话列表")} onclick={() => store.navigateBackToList()}>
-    <Icon name="back" />
-  </button>
-  <!-- 返回箭头**右边**：别的会话还等着几条。不摆在返回键本身上 —— 那位置让给角标就得靠悬停
-       才能变回返回键，而这里没有悬停（手指没有 hover），唯一的"退回去"会变得不确定；也不并进
-       返回键画成一颗挂着数的按钮：那会让"返回"这个动作看起来像"去看那几条消息"。
-       点它 = 回会话列表（那几条就在列表里），与返回键同一个落点。
-
-       外面那层 `.cb-navslot` **一直在**（哪怕没有数）：数从无到有的时候不许把设备名顶走 ——
-       会话标题是这一屏上唯一告诉用户"这是谁的会话"的东西，每次来条消息就横移一截，比多留一格
-       空位难看得多。槽的宽度按**最大值**（`99+` 那颗胶囊）钉死，所以 1 位数、3 位数都不动。 -->
-  <span class="cb-navslot">
-    {#if elsewhere}
-      <button
-        class="cb-elsewhere"
-        type="button"
-        aria-label={t("还有 {n} 条来自其他会话的消息，回会话列表", { n: elsewhere })}
-        onclick={() => store.navigateBackToList()}
-      >{elsewhere > 99 ? "99+" : elsewhere}</button>
-    {/if}
+<!-- 图片消息读不出来时退回文件气泡那一套（图片图标 / 名字 / 状态行），不再只留一行光名字。
+     有路径时整行可点，交给系统程序打开。 -->
+{#snippet imageFailBody(item: ChatItem, openable: boolean)}
+  <span class="fio"><Icon name="image" /></span>
+  <span class="fmain">
+    <span class="fname">{item.name ?? t("图片")}</span>
+    <span class="fstat">{openable
+      ? t("{status} · 点一下打开", { status: t("这张图读不出来") })
+      : t("这张图读不出来")}</span>
   </span>
-  <div class="cb-main">
-    <span class="cb-line">
-      <span class="cb-title">{title}</span>
-      {#if localSendThread}
-        <!-- 协议徽标跟着名字走（与桌面端 `.conv-headline` 同一个排法）；`.cb-main` 是 grid，
-             不套这一层的话它会单独占一行、把标题与状态行挤开。 -->
-        <span class="state-chip localsend" title="LocalSend">LS</span>
-      {/if}
-    </span>
-    <span class="cb-sub"><i class="cv-dot {dot} {trusted ? 'solid' : 'hollow'}"></i>{sub}</span>
-  </div>
-  <!-- 左边那格槽的**镜像**：会话名是在「左右两格之间的剩余空间」里居中的，左边多出 34u 的话
-       名的中心就会比屏幕中心偏右 21u（393 宽下实测）。右边补上同样宽的空格，名的中心才落在
-       正中间。空的、也不给读屏看（`aria-hidden`）—— 它只是一格宽度。 -->
-  <span class="cb-navslot" aria-hidden="true"></span>
-  <button
-    class="icon-btn"
-    type="button"
-    aria-label={t("会话操作")}
-    onclick={() => store.openSheet({ kind: "chatActions", key: convoKey })}
-  >
-    <Icon name="more" cls="ic-fill" />
-  </button>
-</header>
+{/snippet}
 
 <div
   class="chatlog"
@@ -1019,27 +1059,46 @@
   oncontextmenu={(e) => e.preventDefault()}
 >
   {#if !items.length}
-    <div class="empty">
-      <Icon name="chat" />
-      <p>{t("还没有消息")}</p>
-      <p class="es">
-        {localSendThread
+    {#if mode === "broadcast"}
+      <EmptyState
+        icon="bc"
+        framed={false}
+        compact
+        title={t("还没有群发消息")}
+        sub={t("每条内容会分别单独送达 {n} 台设备。", { n: participants.length })}
+      />
+    {:else if mode === "group"}
+      <EmptyState icon="group" framed={false} compact title={t("还没有消息")} sub={t("名册上的成员都会看到这里的内容。")} />
+    {:else}
+      <EmptyState
+        icon="chat"
+        framed={false}
+        compact
+        title={t("还没有消息")}
+        sub={localSendThread
           ? t("发一条消息或粘贴图片；普通文件用「＋」发送。")
           : t("发一条消息或传一个文件，开始和设备对话。")}
-      </p>
-    </div>
+      />
+    {/if}
   {/if}
-  {#each items as item (item.id)}
+  {#each items as item, i (item.id)}
+    {#if dayChanged(items, i)}
+      <div class="chat-day"><span>{chat.dayLabel(item.at)}</span></div>
+    {/if}
+    {#if unreadMark && item.id === unreadMark.id}
+      <div class="chat-unread"><span>{t("以下是 {n} 条新消息", { n: unreadMark.count })}</span></div>
+    {/if}
     {@const receipt = mode === "broadcast" && item.fromMe ? chat.receiptOf(item) : null}
     {@const quote = item.quote}
     {@const quoteAuthor = quote ? chat.quoteAuthorOf(quote, item) : ""}
     {@const quoteName = chat.shortQuoteName(quoteAuthor)}
+    {@const meta = metaParts(item)}
     {#if item.kind === "file" && item.inviteState === "pending"}
       <!-- 收进来的推送邀请：接收 / 拒绝要落到后端（`answerInvite`），这张卡才会跟着事件变成
            "接收中 / 已接收"（这条消息的状态是推送事件写的，不是这里自己记的）。 -->
       <div class="invite" data-id={item.id}>
         <div class="inv-head">
-          <Icon name={item.isDir ? "folder" : "file"} />
+          <FileIcon name={item.name} isDir={item.isDir} size="calc(26 * var(--u))" />
           <span class="cv-main">
             <span class="fname">{item.name}</span>
             <span class="fmeta">{item.size || t("文件")}</span>
@@ -1094,7 +1153,7 @@
                 <!-- 引用的是图片消息：框里直接摊开那张图，尺寸与消息里那张图同一档
                      （`ImagePreview` 默认最大 168px；读不出来/被裁剪时退回文字快照）。
                      点图仍是「跳到原消息」—— 整块本来就是一个按钮，不另起嵌套按钮。 -->
-                <ImagePreview path={quoteImg} label={quote.text}>
+                <ImagePreview path={quoteImg} label={quote.text} onlayout={onImageLayout}>
                   <span class="cq-text">{quote.text}</span>
                 </ImagePreview>
               {:else}
@@ -1192,7 +1251,8 @@
           {:else}
             {#if item.image}
               <!-- **图片消息**：图片是消息内容，不是文件 —— 对端直接就能看（没有"接收 / 同意"
-                   那一步），气泡里就是那张图，点开看大图。内容不在盘上就退回一行名字。 -->
+                   那一步），气泡里就是那张图，点开看大图。读不出来就退回文件气泡
+                   （图片图标 + 名字 + 原因）；盘上还有文件时整行可点，用系统程序打开。 -->
               {#if item.path}
                 <ImagePreview
                   path={item.path}
@@ -1201,17 +1261,19 @@
                   onopen={() => (viewing = item)}
                   onlayout={onImageLayout}
                 >
-                  <span class="fbub"><span class="fname">{item.name ?? t("图片")}</span></span>
+                  <button class="fbub is-open" type="button" onclick={() => void openFile(item)}>
+                    {@render imageFailBody(item, true)}
+                  </button>
                 </ImagePreview>
               {:else}
-                <span class="ctext">{t("{name}（读不出来）", { name: item.name ?? t("图片") })}</span>
+                <span class="fbub">{@render imageFailBody(item, false)}</span>
               {/if}
             {:else}
               <span class="ctext">{item.text}</span>
             {/if}
           {/if}
         </div>
-        <span class="meta num">{metaOf(item)}</span>
+        <span class="meta"><span class="num">{meta.when}</span>{#if meta.status}<span> · {meta.status}</span>{/if}</span>
       </div>
     {/if}
     {#if receipt}
@@ -1261,12 +1323,15 @@
   <button
     class="chat-to-latest"
     class:show={!pinned && items.length > 0}
+    class:has-new={unseen > 0}
     type="button"
-    aria-label={t("回到最新消息")}
+    aria-label={unseen > 0 ? t("{n} 条新消息", { n: unseen }) : t("回到最新消息")}
+    title={unseen > 0 ? t("{n} 条新消息", { n: unseen }) : t("回到最新消息")}
     aria-hidden={pinned || items.length === 0}
     tabindex={pinned || items.length === 0 ? -1 : 0}
     onclick={jumpToLatest}
   >
+    {#if unseen > 0}<span class="ctl-label">{t("{n} 条新消息", { n: unseen })}</span>{/if}
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14" /><path d="m6 13 6 6 6-6" /></svg>
   </button>
   {#if !stickerPanelOpen && !attachOpen && !draftQuote && stickerTextActive}
@@ -1296,7 +1361,7 @@
       >{draftName.text}</span>
       <div class="cqd-box" class:cq-image={draftImg}>
         {#if draftImg}
-          <ImagePreview path={draftImg} label={draftQuote.text}>
+          <ImagePreview path={draftImg} label={draftQuote.text} onlayout={onImageLayout}>
             <span class="cqd-text">{draftQuote.text}</span>
           </ImagePreview>
         {:else}
@@ -1431,6 +1496,7 @@
     side={msgActions.side}
     onClose={closeMessageActions}
     onQuote={msgActions.quote ? quoteMessage : undefined}
+    onResend={msgActions.resend ? resendMessage : undefined}
   />
 {/if}
 

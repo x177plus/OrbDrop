@@ -176,6 +176,51 @@ async fn an_accepted_request_ends_the_pause_and_the_link_comes_up() {
     server::stop_server(&b).await;
 }
 
+/// 暂停期间直接拨 WS（哪怕带 `manual=1`）也不能绕过确认制；必须经 `/link/request`
+/// 让本机用户接受后才撤销暂停并接通。
+#[tokio::test]
+async fn a_direct_manual_ws_cannot_undo_a_local_pause_without_consent() {
+    let (a, b) = paired_pair().await;
+    let port_b = b.listening_port();
+    b.ws.pause("device-link-a");
+    b.set_link_intent("device-link-a", orbdrop_lib::state::LinkIntent::Paused);
+    let token = credential::get_peer_token("device-link-b").unwrap().unwrap();
+
+    let manual_url = orbdrop_lib::net::peer_ws_url("127.0.0.1", port_b, &token, true, port_b);
+    let err = orbdrop_lib::net::connect_ws(
+        &manual_url,
+        "127.0.0.1",
+        port_b,
+        &orbdrop_lib::net::DialPin::Tofu,
+    )
+    .await
+    .expect_err("暂停期间带 manual=1 的裸拨号必须被拒");
+    match err {
+        orbdrop_lib::net::DialError::Ws(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+            assert_eq!(resp.status().as_u16(), 403, "暂停期间回 403");
+        }
+        other => panic!("应被 WS 握手 403 拒绝，实际: {other}"),
+    }
+    assert!(b.ws.is_paused("device-link-a"), "裸拨号不能清掉暂停");
+    assert!(!a.ws.has_connection("device-link-b"));
+    assert!(!b.ws.has_connection("device-link-a"));
+
+    let request_id = link::request(&a, "device-link-b").expect("发起连接请求");
+    wait_until("请求挂到对端界面上", || {
+        b.link.has_incoming(&request_id)
+    })
+    .await;
+    link::accept(&b, &request_id).expect("接受");
+    wait_until("确认后链路建立", || {
+        a.ws.has_connection("device-link-b") && b.ws.has_connection("device-link-a")
+    })
+    .await;
+    assert!(!b.ws.is_paused("device-link-a"));
+
+    server::stop_server(&a).await;
+    server::stop_server(&b).await;
+}
+
 /// 对方点「拒绝」→ 本机**不拨号**，设备行停在"对方拒绝了连接请求"。
 #[tokio::test]
 async fn a_rejected_request_leaves_the_link_down_and_says_why() {

@@ -21,12 +21,15 @@
     onClose,
     onQuote,
     onSticker,
+    onResend,
   }: {
     copyText: string;
     /** 「引用」：不传 = 不画这一项（LocalSend 会话）。 */
     onQuote?: () => void;
     /** 「收藏为表情」：不传 = 这条不是有落盘图的图片消息，不画这一项。 */
     onSticker?: () => void;
+    /** 「重发」：不传 = 这条不是可重发的本机文件消息，不画这一项。 */
+    onResend?: () => void;
     /** 视口坐标下这颗小气泡的落点：只写其中两条边，见 `ChatScreen.openMessageActions`。 */
     layout: { left?: number; right?: number; top?: number; bottom?: number };
     /** 挂在气泡上方（尾巴朝下）还是下方（尾巴朝上）。 */
@@ -123,6 +126,19 @@
       >
         <Icon name="smile" />
         <span>{t("表情")}</span>
+      </button>
+    {/if}
+    {#if onResend}
+      <button
+        class="msgpop-btn"
+        type="button"
+        aria-label={t("重发")}
+        onclick={() => {
+          onResend();
+        }}
+      >
+        <Icon name="refresh" />
+        <span>{t("重发")}</span>
       </button>
     {/if}
     <button

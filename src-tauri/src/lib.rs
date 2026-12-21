@@ -17,6 +17,8 @@ pub mod drag;
 pub mod envelope;
 #[cfg(desktop)]
 pub mod fs_browse;
+/// Windows 防火墙放行（N-06）：按程序路径检测/添加规则（非 Windows 空操作）。
+pub mod firewall;
 pub mod group;
 pub mod group_identity;
 #[cfg(desktop)]
@@ -25,6 +27,8 @@ pub mod hit_region;
 pub mod i18n;
 /// 对端自报标识符（设备 id / 共享项 id）的形态校验：它们会被当成本地路径段与 URL 路径段用。
 pub mod ids;
+/// 收件目录里的一项：删除本地副本（桌面右键 / 安卓长按同一个落点）。
+pub mod inbox;
 pub mod link;
 pub mod localsend;
 pub mod log;
@@ -85,7 +89,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
-use config::{AppSettings, DownloadMode, OrbShape, PeerDevice, ShareItem};
+use config::{AppSettings, BlockedPeer, DownloadMode, OrbShape, PeerDevice, ShareItem};
 #[cfg(desktop)]
 use config::{BcTarget, OrbPos, PickerFavorite};
 use state::{AppState, LinkIntent};
@@ -102,9 +106,16 @@ pub struct ShareItemDto {
     pub path: String,
     pub created_at: String,
     pub broadcast_enabled: bool,
+    /// 是否向远程面（/tree、/file、/s/、DAV、上传落点）开放点开头的隐藏项。
+    pub include_hidden: bool,
+    /// 是否允许对端写回这个共享项（上传、删除、WebDAV/BC 保存）。
+    pub allow_write_back: bool,
     /// 真去问文件系统，不按路径猜 —— 老前端那条 `shareIsDir`（"没有扩展名就算目录"）
     /// 会把 `D:\MyFolder.v2` 当文件，图标与展开箭头跟着错。
     pub is_dir: bool,
+    /// 这一项此刻在磁盘上是否可达。路径被删 / 盘没挂载时是 `false`；
+    /// 此时 `is_dir` / `size` / `item_count` 都只是中性兜底，界面应显示「路径不可用」。
+    pub available: bool,
     /// 文件大小；目录永远是 `None`（那是递归遍历，不在列清单这条路上做）。
     pub size: Option<u64>,
     /// 目录的**直接**子项数；文件永远是 `None`。卡片副标题就显示它。
@@ -115,16 +126,25 @@ pub struct ShareItemDto {
 /// 所以一次问清、一起带出去。
 #[derive(Debug, Clone, Copy)]
 struct ShareProbe {
+    /// 路径此刻可达（metadata 成功）。不可达时另外两项只是中性兜底。
+    available: bool,
     is_dir: bool,
     size: Option<u64>,
     item_count: Option<u64>,
 }
 
 /// 问一次文件系统（同步；调用方负责放到阻塞线程上）。
+#[cfg(test)]
 fn probe_share(path: &Path) -> ShareProbe {
+    probe_share_with_hidden(path, false)
+}
+
+fn probe_share_with_hidden(path: &Path, include_hidden: bool) -> ShareProbe {
     let Ok(meta) = std::fs::metadata(path) else {
-        // 被删 / 无权限：连类型都不猜，两个数都给 `None`，界面退回「文件」这种中性说法。
+        // 被删 / 无权限：连类型都不猜，两个数都给 `None`；`available=false`
+        // 让界面说「路径不可用」，但**不自动下架** —— 用户可能把路径重新建回来。
         return ShareProbe {
+            available: false,
             is_dir: false,
             size: None,
             item_count: None,
@@ -132,12 +152,14 @@ fn probe_share(path: &Path) -> ShareProbe {
     };
     if meta.is_dir() {
         ShareProbe {
+            available: true,
             is_dir: true,
             size: None,
-            item_count: count_children(path),
+            item_count: count_children(path, include_hidden),
         }
     } else {
         ShareProbe {
+            available: true,
             is_dir: false,
             size: Some(meta.len()),
             item_count: None,
@@ -150,12 +172,12 @@ fn probe_share(path: &Path) -> ShareProbe {
 ///
 /// 中途读错（权限、掉盘）返回 `None`：少一个数比报一个错的数好（同 `fs_browse::list_dir`
 /// "静默少几项比报错更坏" 的另一面 —— 这里能安全地说"不知道"）。
-fn count_children(path: &Path) -> Option<u64> {
+fn count_children(path: &Path, include_hidden: bool) -> Option<u64> {
     let dir = std::fs::read_dir(path).ok()?;
     let mut n = 0u64;
     for entry in dir {
         let Ok(entry) = entry else { return None };
-        if !entry.file_name().to_string_lossy().starts_with('.') {
+        if include_hidden || !entry.file_name().to_string_lossy().starts_with('.') {
             n += 1;
         }
     }
@@ -170,7 +192,10 @@ impl ShareItemDto {
             path: s.path.to_string_lossy().to_string(),
             created_at: s.created_at.to_rfc3339(),
             broadcast_enabled: s.broadcast_enabled,
+            include_hidden: s.include_hidden,
+            allow_write_back: s.allow_write_back,
             is_dir: probe.is_dir,
+            available: probe.available,
             size: probe.size,
             item_count: probe.item_count,
         }
@@ -180,6 +205,20 @@ impl ShareItemDto {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToggleBroadcastRequest {
+    pub share_id: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleIncludeHiddenRequest {
+    pub share_id: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleAllowWriteBackRequest {
     pub share_id: String,
     pub enabled: bool,
 }
@@ -313,9 +352,12 @@ pub async fn add_share_impl(state: &Arc<AppState>, path: String) -> Result<Share
 /// 问一次文件系统得来），所以返回值就是「本机」标签页与卡片马上要显示的那一项。
 async fn share_dto(item: &ShareItem) -> Result<ShareItemDto, String> {
     let probe_path = item.path.clone();
-    let probe = tauri::async_runtime::spawn_blocking(move || probe_share(&probe_path))
-        .await
-        .map_err(|e| format!("读取共享项失败：{e}"))?;
+    let include_hidden = item.include_hidden;
+    let probe = tauri::async_runtime::spawn_blocking(move || {
+        probe_share_with_hidden(&probe_path, include_hidden)
+    })
+    .await
+    .map_err(|e| format!("读取共享项失败：{e}"))?;
     Ok(ShareItemDto::new(item, probe))
 }
 
@@ -349,26 +391,40 @@ async fn list_shares(state: State<'_, Arc<AppState>>) -> Result<Vec<ShareItemDto
     tauri::async_runtime::spawn_blocking(move || {
         shares
             .iter()
-            .map(|s| ShareItemDto::new(s, probe_share(&s.path)))
+            .map(|s| ShareItemDto::new(s, probe_share_with_hidden(&s.path, s.include_hidden)))
             .collect()
     })
     .await
     .map_err(|e| format!("读取共享项失败：{e}"))
 }
 
+fn remove_share_record(state: &Arc<AppState>, share_id: &str) -> Result<String, String> {
+    let name = {
+        let mut config = state.config.lock();
+        let idx = config
+            .shares
+            .iter()
+            .position(|s| s.id == share_id)
+            .ok_or_else(|| format!("共享项不存在: {share_id}"))?;
+        let name = config.shares[idx].name.clone();
+        let removed = config.shares.remove(idx);
+        if let Err(error) = config::save_config_at(&state.config_path, &config) {
+            // 内存里已经拿掉了，但落盘失败：放回去，别让下一次列表与磁盘对不上。
+            config.shares.insert(idx, removed);
+            return Err(error.to_string());
+        }
+        name
+    };
+    share::watcher::unwatch_share(state, share_id);
+    state.history.remove_share(share_id);
+    notify_shares_changed(state);
+    info!(share_id, "share removed");
+    Ok(name)
+}
+
 #[tauri::command]
 fn remove_share(share_id: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let mut config = state.config.lock();
-    let before = config.shares.len();
-    config.shares.retain(|s| s.id != share_id);
-    if config.shares.len() == before {
-        return Err(format!("共享项不存在: {share_id}"));
-    }
-    config::save_config_at(&state.config_path, &config).map_err(|e| e.to_string())?;
-    share::watcher::unwatch_share(state.inner(), &share_id);
-    state.history.remove_share(&share_id);
-    notify_shares_changed(state.inner());
-    info!(share_id, "share removed");
+    remove_share_record(state.inner(), &share_id)?;
     Ok(())
 }
 
@@ -465,16 +521,16 @@ async fn local_tree(
     if !crate::ids::is_segment(&share_id) {
         return Err("共享项 id 不合法".to_string());
     }
-    let share_root = {
+    let (share_root, include_hidden) = {
         let config = state.config.lock();
         config
             .shares
             .iter()
             .find(|s| s.id == share_id)
-            .map(|s| s.path.clone())
+            .map(|s| (s.path.clone(), s.include_hidden))
             .ok_or_else(|| format!("共享项不存在：{share_id}"))?
     };
-    let entries = crate::server::list_entries(&share_root, &path)
+    let entries = crate::server::list_entries(&share_root, &path, include_hidden)
         .await
         .map_err(|(_, message)| message)?;
     Ok(serde_json::json!({ "entries": entries }))
@@ -501,7 +557,7 @@ fn rename_share(
 
 /// 共享项清单变化（新增/移除/改名/开播）后，通知当前处于长连接的对端重新拉 /shares，
 /// 否则对端设备标签里的列表要等下一次手动刷新才会更新（F-22「实时出现」）。
-fn notify_shares_changed(state: &AppState) {
+pub(crate) fn notify_shares_changed(state: &AppState) {
     for peer_id in state.ws.connected_peers() {
         ws::send_to_peer(state, &peer_id, ws::events::WsEvent::SharesChanged);
     }
@@ -530,6 +586,56 @@ fn toggle_broadcast(
     Ok(())
 }
 
+/// 切换共享项的「包含隐藏文件」：默认关闭；打开后该共享项的远程浏览、下载、DAV 与上传
+/// 才接受点开头的路径（共享项根显式就是隐藏项时根本身始终可达）。
+#[tauri::command]
+fn toggle_include_hidden(
+    req: ToggleIncludeHiddenRequest,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let mut config = state.config.lock();
+    let share = config
+        .shares
+        .iter_mut()
+        .find(|s| s.id == req.share_id)
+        .ok_or_else(|| format!("共享项不存在: {}", req.share_id))?;
+    share.include_hidden = req.enabled;
+    config::save_config_at(&state.config_path, &config).map_err(|e| e.to_string())?;
+    drop(config);
+    notify_shares_changed(state.inner());
+    info!(
+        share_id = req.share_id,
+        enabled = req.enabled,
+        "include hidden toggled"
+    );
+    Ok(())
+}
+
+/// 切换共享项的「允许对端写回」：关闭后对端仍可浏览/下载，但上传、删除、WebDAV/BC 写回
+/// 一律拒绝；本机自己的文件操作不受影响。
+#[tauri::command]
+fn toggle_allow_write_back(
+    req: ToggleAllowWriteBackRequest,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let mut config = state.config.lock();
+    let share = config
+        .shares
+        .iter_mut()
+        .find(|s| s.id == req.share_id)
+        .ok_or_else(|| format!("共享项不存在: {}", req.share_id))?;
+    share.allow_write_back = req.enabled;
+    config::save_config_at(&state.config_path, &config).map_err(|e| e.to_string())?;
+    drop(config);
+    notify_shares_changed(state.inner());
+    info!(
+        share_id = req.share_id,
+        enabled = req.enabled,
+        "allow write back toggled"
+    );
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Settings commands
 // ---------------------------------------------------------------------------
@@ -537,6 +643,62 @@ fn toggle_broadcast(
 #[tauri::command]
 fn get_settings(state: State<'_, Arc<AppState>>) -> Result<AppSettings, String> {
     Ok(state.config.lock().settings())
+}
+
+// ---------------------------------------------------------------------------
+// Windows 防火墙放行（N-06）
+// ---------------------------------------------------------------------------
+
+/// 当前 exe 是否已有按程序路径的入站放行规则，以及首次运行提示该不该弹。
+///
+/// PowerShell 查询放到阻塞线程，避免占住运行时；检测失败时 `error` 非空、`needsPrompt`
+/// 为 false（不把“查不出来”误报成“未放行”去弹窗）。
+#[tauri::command]
+async fn firewall_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<firewall::FirewallStatus, String> {
+    let dismissed = state.config.lock().firewall_prompted_exe.clone();
+    Ok(
+        match tokio::task::spawn_blocking(move || firewall::status(dismissed.as_deref())).await {
+            Ok(status) => status,
+            Err(e) => firewall::error_status(format!("防火墙状态检查失败：{e}")),
+        },
+    )
+}
+
+/// 用户点了「允许访问」：经 UAC 提权按当前程序路径添加入站放行规则，返回最新状态。
+#[tauri::command]
+async fn firewall_allow(
+    state: State<'_, Arc<AppState>>,
+) -> Result<firewall::FirewallStatus, String> {
+    let dismissed = state.config.lock().firewall_prompted_exe.clone();
+    tokio::task::spawn_blocking(move || firewall::allow(dismissed.as_deref()))
+        .await
+        .map_err(|e| format!("防火墙授权任务失败：{e}"))?
+}
+
+/// 首次运行提示点了「稍后」：只记住当前 exe 路径，之后不再自动弹；
+/// 设置页仍保留状态与「允许访问」按钮。
+#[tauri::command]
+async fn firewall_dismiss(
+    state: State<'_, Arc<AppState>>,
+) -> Result<firewall::FirewallStatus, String> {
+    if !firewall::is_supported() {
+        return Ok(firewall::unsupported_status());
+    }
+    let exe = firewall::current_exe_path().ok_or_else(|| "读取当前程序路径失败".to_string())?;
+    {
+        let mut config = state.config.lock();
+        let old = config.firewall_prompted_exe.clone();
+        config.firewall_prompted_exe = Some(exe.clone());
+        if let Err(e) = config::save_config_at(&state.config_path, &config) {
+            config.firewall_prompted_exe = old;
+            return Err(format!("保存配置失败：{e}"));
+        }
+    }
+    tokio::task::spawn_blocking(move || firewall::status(Some(&exe)))
+        .await
+        .map_err(|e| format!("防火墙状态检查失败：{e}"))
 }
 
 fn localsend_status_json(state: &AppState) -> serde_json::Value {
@@ -972,12 +1134,17 @@ fn merged_device_rows(state: &AppState) -> Vec<serde_json::Value> {
     // 两份快照各自锁一次、不嵌套：设备表与配置表是两把独立的锁，嵌套着取是白送一个
     // 死锁面（两处顺序不同就够）。设备表本身很小（一屏设备数），拷一份不值一提。
     let peers = state.peers.lock().clone();
-    let (remarks, observed_fingerprints, localsend_on) = {
+    let (remarks, observed_fingerprints, localsend_on, blocked) = {
         let config = state.config.lock();
         (
             config.device_remarks.clone(),
             config.observed_fingerprints.clone(),
             config.localsend_enabled,
+            config
+                .blocked_peers
+                .iter()
+                .map(|b| b.id.clone())
+                .collect::<HashSet<String>>(),
         )
     };
     // 读一次凭据库就够：`verified` 是"已配对且指纹已钉住"，界面用它决定状态点实心/空心。
@@ -1013,6 +1180,7 @@ fn merged_device_rows(state: &AppState) -> Vec<serde_json::Value> {
 
     let mut rows: Vec<serde_json::Value> = peers
         .iter()
+        .filter(|p| !blocked.contains(&p.id))
         .map(|p| {
             let connected = state.ws.has_connection(&p.id);
             // 关系以**凭据库**为准（与 `AppState::is_paired` 同一条规则）：行上的 `paired`
@@ -1074,6 +1242,13 @@ fn merged_device_rows(state: &AppState) -> Vec<serde_json::Value> {
     //    永远合不上。
     if localsend_on {
         for row in state.localsend.rows(&remarks) {
+            if row
+                .get("id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| blocked.contains(id))
+            {
+                continue;
+            }
             if is_duplicate_localsend_row(&row, &peers, &duplicate_localsend_ids) {
                 continue;
             }
@@ -1171,6 +1346,215 @@ fn list_device_remarks(
     state: State<'_, Arc<AppState>>,
 ) -> std::collections::HashMap<String, String> {
     state.config.lock().device_remarks.clone()
+}
+
+/// 已拉黑的设备（F-71）：设置页「已拉黑设备」用。带出本机备注，方便辨认被改了名的设备。
+#[tauri::command]
+fn list_blocked_devices(state: State<'_, Arc<AppState>>) -> Vec<serde_json::Value> {
+    let config = state.config.lock();
+    let mut rows: Vec<serde_json::Value> = config
+        .blocked_peers
+        .iter()
+        .map(|b| {
+            serde_json::json!({
+                "id": b.id,
+                "name": b.name,
+                "remark": config.device_remarks.get(&b.id),
+                "ip": b.ip,
+                "port": b.port,
+                "transport": if b.transport.eq_ignore_ascii_case("localsend") { "localsend" } else { "orbdrop" },
+                "blockedAt": b.blocked_at,
+            })
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        let an = a["name"].as_str().unwrap_or_default().to_lowercase();
+        let bn = b["name"].as_str().unwrap_or_default().to_lowercase();
+        an.cmp(&bn)
+    });
+    rows
+}
+
+/// 拉黑一台设备（F-71）：撤销本机给它的配对凭据、断开链路、删除设备行，并把它写进
+/// 持久化拒绝名单。之后它的发现、配对/连接请求、消息、推送与中转请求一律被拒；
+/// 要恢复只能到设置页「已拉黑设备」里解除（重新发现后需要重新配对）。
+fn block_peer_impl(state: &Arc<AppState>, peer_id: &str) -> Result<(), String> {
+    let id = peer_id.trim().to_string();
+    if id.is_empty() {
+        return Err("设备标识为空".into());
+    }
+    if id == state.config.lock().device_id {
+        return Err("不能拉黑本机".into());
+    }
+    let previous = {
+        state
+            .config
+            .lock()
+            .blocked_peers
+            .iter()
+            .find(|b| b.id == id)
+            .cloned()
+    };
+    let orb = state.get_peer(&id);
+    let ls = state.localsend.get(&id);
+    let transport = if orb.is_some() {
+        "orbdrop".to_string()
+    } else if ls.is_some() {
+        "localsend".to_string()
+    } else {
+        previous
+            .as_ref()
+            .map(|b| b.transport.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "orbdrop".to_string())
+    };
+    let name = orb
+        .as_ref()
+        .map(|p| p.name.clone())
+        .or_else(|| ls.as_ref().map(|p| p.alias.clone()))
+        .or_else(|| previous.as_ref().map(|b| b.name.clone()))
+        .unwrap_or_else(|| id.clone());
+    let (ip, port) = orb
+        .as_ref()
+        .map(|p| (p.ip.clone(), p.port))
+        .or_else(|| ls.as_ref().map(|p| (p.ip.clone(), p.port)))
+        .or_else(|| previous.as_ref().map(|b| (b.ip.clone(), b.port)))
+        .unwrap_or_default();
+
+    // 先读旧凭据再撤销：拉黑后本机不再认它对端的任何请求，但为了对端仍显示
+    // 「离线 + 配对状态不变」，要把旧 token 的哈希和证书指纹留在黑名单里，
+    // 入站时才能把它的请求伪装成「本机离线」503（而不是 401 需配对）。
+    let stored_credential = credential::load_credentials()
+        .map_err(|e| e.to_string())?
+        .get(&id)
+        .cloned();
+    let token_hash = stored_credential
+        .as_ref()
+        .filter(|c| !c.token.is_empty())
+        .map(|c| credential::token_digest(&c.token))
+        .or_else(|| previous.as_ref().map(|b| b.token_hash.clone()))
+        .unwrap_or_default();
+    let observed_fingerprint = {
+        let config = state.config.lock();
+        config.observed_fingerprints.get(&id).cloned()
+    };
+    let fingerprint = stored_credential
+        .as_ref()
+        .map(|c| c.fingerprint.trim().to_ascii_lowercase())
+        .filter(|fp| !fp.is_empty())
+        .or_else(|| {
+            observed_fingerprint
+                .as_deref()
+                .map(str::trim)
+                .filter(|fp| !fp.is_empty())
+                .map(str::to_ascii_lowercase)
+        })
+        .or_else(|| state.mdns_fingerprint_of(&id))
+        .or_else(|| previous.as_ref().map(|b| b.fingerprint.clone()))
+        .unwrap_or_default();
+    // 先撤销凭据：这一步失败就原样返回，别把设备清了却留下还能用的 token。
+    if stored_credential.is_some() {
+        credential::remove_peer(&id).map_err(|e| e.to_string())?;
+    }
+    {
+        let mut config = state.config.lock();
+        config.block_peer(BlockedPeer {
+            id: id.clone(),
+            name,
+            ip,
+            port,
+            transport,
+            token_hash,
+            fingerprint,
+            blocked_at: String::new(),
+        });
+        config.peers.retain(|p| p.id != id);
+        config.known_peers.remove(&id);
+        config.observed_fingerprints.remove(&id);
+        config.relay_links.remove(&id);
+        for route in &mut config.relay_routes {
+            route.via_devices.retain(|v| v != &id);
+            route.via_paired.retain(|v| v != &id);
+            route.via_addrs.retain(|d| d.id != id);
+        }
+        config::save_config_at(&state.config_path, &config).map_err(|e| e.to_string())?;
+    }
+    state.purge_blocked_peer_runtime(&id);
+    crate::pair::cancel_peer_invites(state, &id, "对方已被拉黑");
+    crate::link::cancel_incoming_for_peer(state, &id, "对方已被拉黑");
+    let pending_invites: Vec<String> = state
+        .push
+        .inbound
+        .lock()
+        .iter()
+        .filter(|(_, inv)| inv.sender.id == id)
+        .map(|(invite_id, _)| invite_id.clone())
+        .collect();
+    for invite_id in pending_invites {
+        crate::transfer::reject_invite_with(state, &invite_id, "对方已被拉黑");
+    }
+    for invite_id in state.push.waiting_invites_of(&id) {
+        let _ = crate::transfer::cancel_push(state, &invite_id);
+    }
+    crate::chat::flush_queued(state, &id);
+    crate::bc::provision_profiles(state);
+    crate::state::refresh_trust(state);
+    state.emit_devices_changed();
+    info!(peer_id = %id, "device blocked");
+    Ok(())
+}
+
+#[tauri::command]
+fn block_peer(peer_id: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    block_peer_impl(state.inner(), &peer_id)
+}
+
+/// 解除拉黑（F-71）：只把它从拒绝名单移除。已配对的凭据在拉黑时已经撤销，重新出现后
+/// 需要重新配对；如果记得最后地址，会立刻补一行未绑定设备并触发一次探活。
+fn unblock_peer_impl(state: &Arc<AppState>, peer_id: &str) -> Result<(), String> {
+    let id = peer_id.trim().to_string();
+    let entry = {
+        let mut config = state.config.lock();
+        let entry = config.unblock_peer(&id);
+        if entry.is_some() {
+            config::save_config_at(&state.config_path, &config).map_err(|e| e.to_string())?;
+        }
+        entry
+    };
+    let Some(entry) = entry else {
+        return Ok(());
+    };
+    if !entry.transport.eq_ignore_ascii_case("localsend") && crate::ids::is_segment(&entry.id) {
+        let row = PeerDevice {
+            id: entry.id.clone(),
+            name: if entry.name.trim().is_empty() {
+                entry.id.clone()
+            } else {
+                entry.name.clone()
+            },
+            ip: entry.ip.clone(),
+            port: entry.port,
+            online: false,
+            paired: false,
+            ..Default::default()
+        };
+        state.upsert_peer(&row);
+        if !entry.ip.trim().is_empty() && entry.port != 0 {
+            let st = state.clone();
+            crate::task::spawn("probe after unblock", async move {
+                crate::state::probe_peers_once(&st).await;
+            });
+        }
+    } else {
+        state.emit_devices_changed();
+    }
+    info!(peer_id = %id, "device unblocked");
+    Ok(())
+}
+
+#[tauri::command]
+fn unblock_peer(peer_id: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    unblock_peer_impl(state.inner(), &peer_id)
 }
 
 #[tauri::command]
@@ -1303,6 +1687,7 @@ pub(crate) fn apply_online(
         // 离线期间对端收不到任何东西（本机整个路由回 503），够不着的那些消息在排队：
         // 切回在线就把它们发出去（"在途"的那些不退 —— 它们是真的在飞）。
         chat::flush_all_queued(arc);
+        transfer::flush_all_queued_pushes(arc);
     } else {
         apply_offline(arc);
     }
@@ -1348,6 +1733,9 @@ async fn connect_peer(
     state: State<'_, Arc<AppState>>,
 ) -> Result<ConnectOutcome, String> {
     ensure_online(&state)?;
+    if state.is_blocked(&peer_id) {
+        return Err("对方已被拉黑，请先在设置中解除拉黑".into());
+    }
     let Some(peer) = state.get_peer(&peer_id) else {
         return Err("设备不存在".to_string());
     };
@@ -1410,7 +1798,8 @@ fn cancel_link_request(request_id: String, state: State<'_, Arc<AppState>>) -> R
 }
 
 /// Drop the long connection and keep it down (auto-connect stays off) until the
-/// user here reconnects, or the peer asks to connect with its own 「连接」.
+/// user here reconnects, or the peer asks to connect with its own 「连接」 and
+/// this user accepts the resulting `/link/request` confirmation.
 ///
 /// 「断开」的意图也跨重启有效，而且**两个方向都要**：本机不主动拨（`auto_connect`
 /// 清零），也拒绝对端的自动重拨（`paused` 落盘 —— 这一半要是只留在内存里，重启后
@@ -1451,6 +1840,9 @@ async fn add_peer(
     let own_id = state.config.lock().device_id.clone();
     let (port, info) = manual_peer(&ip, port, &own_id).await?;
     let id = info["id"].as_str().unwrap_or("").to_string();
+    if state.is_blocked(&id) {
+        return Err("这台设备已被拉黑，请先在设置中解除拉黑".into());
+    }
     let name = info["name"].as_str().unwrap_or(&ip).to_string();
     let peer = PeerDevice {
         id,
@@ -2150,16 +2542,25 @@ fn chat_send(
             group::MAX_TEXT_BYTES / 1024
         ));
     }
-    // 去重 + 只认本机设备表里有的 id（设备刚被移除时界面可能还捏着它）。
+    // 去重 + 只认本机设备表里有的 id（设备刚被移除时界面可能还捏着它）；拉黑的设备跳过。
     let mut targets: Vec<String> = Vec::new();
+    let mut blocked_any = false;
     for id in peer_ids {
+        if state.is_blocked(&id) {
+            blocked_any = true;
+            continue;
+        }
         if state.get_peer(&id).is_none() || targets.contains(&id) {
             continue;
         }
         targets.push(id);
     }
     if targets.is_empty() {
-        return Err("收件人不存在".to_string());
+        return Err(if blocked_any {
+            "对方已被拉黑，无法发送消息".to_string()
+        } else {
+            "收件人不存在".to_string()
+        });
     }
     let result = chat::send_text_quoted(
         &state,
@@ -2201,16 +2602,25 @@ fn chat_send_image(
 ) -> Result<ChatSendView, String> {
     ensure_online(&state)?;
     let bytes = std::fs::read(&path).map_err(|e| format!("读不到那张图（{path}）：{e}"))?;
-    // 去重 + 只认本机设备表里有的 id（与 `chat_send` 同一套）。
+    // 去重 + 只认本机设备表里有的 id（与 `chat_send` 同一套）；拉黑的设备跳过。
     let mut targets: Vec<String> = Vec::new();
+    let mut blocked_any = false;
     for id in peer_ids {
+        if state.is_blocked(&id) {
+            blocked_any = true;
+            continue;
+        }
         if state.get_peer(&id).is_none() || targets.contains(&id) {
             continue;
         }
         targets.push(id);
     }
     if targets.is_empty() {
-        return Err("收件人不存在".to_string());
+        return Err(if blocked_any {
+            "对方已被拉黑，无法发送消息".to_string()
+        } else {
+            "收件人不存在".to_string()
+        });
     }
     let result = chat::send_image_quoted(
         &state,
@@ -2243,6 +2653,9 @@ fn localsend_send_text(
     state: State<'_, Arc<AppState>>,
 ) -> Result<ChatSendView, String> {
     ensure_online(&state)?;
+    if state.is_blocked(&peer_id) {
+        return Err("对方已被拉黑，无法发送消息".to_string());
+    }
     if !crate::localsend::enabled(&state) {
         return Err("LocalSend 兼容未开启".to_string());
     }
@@ -2324,6 +2737,9 @@ fn localsend_send_image(
     state: State<'_, Arc<AppState>>,
 ) -> Result<ChatSendView, String> {
     ensure_online(&state)?;
+    if state.is_blocked(&peer_id) {
+        return Err("对方已被拉黑，无法发送消息".to_string());
+    }
     if !crate::localsend::enabled(&state) {
         return Err("LocalSend 兼容未开启".to_string());
     }
@@ -3047,6 +3463,14 @@ async fn download_from_peer(
         }
     };
     info!(target = %target_dir.display(), bytes, "file downloaded");
+    state.inbox.record_file(
+        &target_dir,
+        target_dir.parent().unwrap_or(Path::new("")),
+        &peer.name,
+        &peer_id,
+        &format!("peer-{}", uuid::Uuid::new_v4()),
+        "peer",
+    );
     emit_browse_download(
         &app,
         &peer_id,
@@ -4079,6 +4503,14 @@ async fn download_file(
     tokio::fs::write(&target_dir, &bytes)
         .await
         .map_err(|e| e.to_string())?;
+    state.inbox.record_file(
+        &target_dir,
+        target_dir.parent().unwrap_or(Path::new("")),
+        "",
+        "",
+        &format!("local-{}", uuid::Uuid::new_v4()),
+        "local-share",
+    );
     info!(target = %target_dir.display(), "file downloaded");
     Ok(Some(target_dir.to_string_lossy().to_string()))
 }
@@ -4197,6 +4629,16 @@ async fn resolve_image_uri(uri: String) -> Result<mobile::PickedImage, String> {
 #[tauri::command]
 async fn pick_files(kind: String) -> Result<Vec<mobile::PickedFile>, String> {
     mobile::pick_files(kind).await
+}
+
+/// 安卓：取出系统分享（相册图片 / 文件管理器文件）送进来的 URI，原样拷成应用缓存里的暂存文件。
+///
+/// 与 `pick_files` 返回同一种 `PickedFile`；分享 URI 的读授权只跟那一次 Intent 走，所以由
+/// `MainActivity` 的 `window.__orbdropShare` 通知界面后立刻调用。机制见 `mobile::take_shared_files`。
+#[cfg(mobile)]
+#[tauri::command]
+async fn take_shared_files() -> Result<Vec<mobile::PickedFile>, String> {
+    mobile::take_shared_files().await
 }
 
 /// 安卓：列出设备上已安装的应用（F-119）—— 会话里那颗「＋」的「应用」那一项就是它。
@@ -4641,6 +5083,12 @@ fn setup_server_task(app: &AppHandle) {
                                     relay,
                                     fingerprint,
                                 } => {
+                                    // 拉黑（F-71）：被拒设备发来的 mDNS 公告一概忽略，
+                                    // 不建行、不标 seen、不接回长连接、不补发消息。
+                                    if s2.is_blocked(&id) {
+                                        debug!(peer_id = %id, "忽略已拉黑设备的 mDNS 公告");
+                                        continue;
+                                    }
                                     // 「它在喊」这件事先记下（F-106）：探活成不成是另一回事 ——
                                     // 列表要靠这一档把"在同一网段、但被 AP 隔开"的设备显示出来。
                                     // 「第一次看见它」（下面那个接回/flush 的触发判据）。
@@ -4734,6 +5182,9 @@ fn setup_server_task(app: &AppHandle) {
                     // 发送端那一半：上次没走完的**发出去**的推送捡回来（job + 卡片）——
                     // 这样"两端都重启过"时，对面来要块照样要得到（见 `push_job::restore_outbound`）。
                     transfer::push_job::restore_outbound(&arc_state);
+                    // 上次关机时还排队等对端上线的文件推送：对端已在线（或马上被探活发现）
+                    // 就补发；源文件在关机期间变了则在这里按"源已变化"取消。
+                    transfer::flush_all_queued_pushes(&arc_state);
 
                     // Liveness backstop: mDNS only reports a departure when the peer
                     // sends goodbye or its records expire (up to ~2 min), and a
@@ -5001,6 +5452,11 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder.plugin(mobile::pick_plugin());
 
+    // 系统分享目标（相册 / 文件管理器「分享到 OrbDrop」）：`MainActivity` 收下 URI 并通知界面，
+    // 界面调 `take_shared_files` 由原生拷成暂存文件。见 `mobile::take_shared_files`。
+    #[cfg(mobile)]
+    let builder = builder.plugin(mobile::share_plugin());
+
     // 安卓作为共享方：按需申请「所有文件访问」，并从真实路径里选共享项（见 `mobile::share_storage_plugin`）。
     // 权限只是能力；真正共享哪些路径由用户在移动端「本机」段里自己选，后端共享链路一个字不改。
     #[cfg(mobile)]
@@ -5065,13 +5521,19 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             add_share,
+            inbox::delete_inbox_entry,
             list_shares,
             remove_share,
             delete_share_entry,
             local_tree,
             rename_share,
             toggle_broadcast,
+            toggle_include_hidden,
+            toggle_allow_write_back,
             get_settings,
+            firewall_status,
+            firewall_allow,
+            firewall_dismiss,
             localsend_status,
             set_localsend_enabled,
             localsend_retry,
@@ -5097,6 +5559,9 @@ pub fn run() {
             list_devices,
             list_device_remarks,
             set_device_remark,
+            list_blocked_devices,
+            block_peer,
+            unblock_peer,
             relay_memory,
             clear_relay_memory,
             relay_status,
@@ -5125,7 +5590,7 @@ pub fn run() {
             fs_browse::fs_drives,
             #[cfg(desktop)]
             fs_browse::fs_list,
-            #[cfg(desktop)]
+            // 安卓端「重发文件消息」也要按源路径现查一次显示元数据（路径在应用缓存/共享存储里）。
             fs_browse::path_picks,
             #[cfg(desktop)]
             list_picker_favorites,
@@ -5178,16 +5643,15 @@ pub fn run() {
             share_update_history,
             set_browse_download_paused,
             download_file,
-            #[cfg(mobile)]
-            mobile::list_inbox,
-            #[cfg(mobile)]
-            mobile::delete_inbox_file,
+            inbox::list_inbox,
             #[cfg(mobile)]
             resolve_image_uri,
             #[cfg(mobile)]
             save_file_to_phone,
             #[cfg(mobile)]
             pick_files,
+            #[cfg(mobile)]
+            take_shared_files,
             #[cfg(mobile)]
             list_installed_apps,
             #[cfg(mobile)]
@@ -5486,6 +5950,78 @@ mod tests {
         );
     }
 
+    /// F-71：拉黑会移除设备行并持久化拒绝名单；解除拉黑后按最后已知地址补回未绑定行。
+    #[test]
+    fn block_and_unblock_peer_round_trip() {
+        let dir = std::env::temp_dir().join(format!("orbdrop_block_cmd_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = Arc::new(AppState::new(
+            crate::config::test_config(),
+            dir.join("config.toml"),
+        ));
+        let token = "ab".repeat(32);
+        let fingerprint = "cd".repeat(32);
+        crate::credential::set_peer_credential("blocked-peer", &token, &fingerprint).unwrap();
+        state.add_peer_book(PeerDevice {
+            id: "blocked-peer".into(),
+            name: "爱打扰的设备".into(),
+            ip: "10.0.0.9".into(),
+            port: 3890,
+            online: true,
+            paired: true,
+            ..Default::default()
+        });
+        assert!(state.get_peer("blocked-peer").is_some());
+
+        block_peer_impl(&state, "blocked-peer").expect("block");
+        assert!(state.is_blocked("blocked-peer"));
+        assert!(state.get_peer("blocked-peer").is_none(), "设备行已移除");
+        assert!(state.config.lock().known_peers.get("blocked-peer").is_none());
+        let entry = state
+            .config
+            .lock()
+            .blocked_peers
+            .iter()
+            .find(|b| b.id == "blocked-peer")
+            .cloned()
+            .expect("拒绝名单已落配置");
+        assert_eq!((entry.name.as_str(), entry.ip.as_str()), ("爱打扰的设备", "10.0.0.9"));
+        assert_eq!(
+            entry.token_hash,
+            crate::credential::token_digest(&token),
+            "拉黑要记住旧 token 的哈希，才能把入站请求伪装成本机离线"
+        );
+        assert_eq!(entry.fingerprint, fingerprint, "拉黑要记住旧证书指纹");
+        assert!(!crate::credential::has_peer("blocked-peer"), "本机凭据已撤销");
+        assert_eq!(
+            state
+                .blocked_peer_for_identity(Some(&token), None)
+                .as_deref(),
+            Some("blocked-peer"),
+            "旧 token 仍可被识别为拉黑设备"
+        );
+        assert_eq!(
+            state
+                .blocked_peer_for_identity(None, Some(&fingerprint))
+                .as_deref(),
+            Some("blocked-peer"),
+            "无 token 的探活凭证书指纹也能识别"
+        );
+
+        unblock_peer_impl(&state, "blocked-peer").expect("unblock");
+        assert!(!state.is_blocked("blocked-peer"));
+        assert!(
+            state
+                .blocked_peer_for_identity(Some(&token), Some(&fingerprint))
+                .is_none(),
+            "解除拉黑后不再伪装离线：对端探活会拿到 pairedAs=null，自动降级为未匹配"
+        );
+        let row = state.get_peer("blocked-peer").expect("解除后补回一行");
+        assert_eq!(row.name, "爱打扰的设备");
+        assert!(!row.paired, "解除拉黑不会恢复旧配对关系");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 同一台机器既跑 OrbDrop 又开着 LocalSend：两条发现结果只能剩 OrbDrop 一行。
     ///
     /// 两条协议的监听端口本来就不一样（LocalSend 53317 / OrbDrop 主端口），所以单靠
@@ -5669,23 +6205,54 @@ mod tests {
         let share = ShareItem::new(dir.clone());
 
         let probe = probe_share(&share.path);
+        assert!(probe.available);
         assert!(probe.is_dir);
         assert_eq!(probe.item_count, Some(2), "a.txt + sub；.hidden 不计入");
         assert_eq!(probe.size, None, "目录不给大小：那是递归遍历");
 
         let file_probe = probe_share(&dir.join("a.txt"));
+        assert!(file_probe.available);
         assert!(!file_probe.is_dir);
         assert_eq!(file_probe.size, Some(11));
         assert_eq!(file_probe.item_count, None, "文件不给子项数");
 
         let gone = probe_share(&dir.join("no-such-entry"));
         assert_eq!(
-            (gone.is_dir, gone.size, gone.item_count),
-            (false, None, None),
-            "路径没了：不猜类型，两个数都不给"
+            (gone.available, gone.is_dir, gone.size, gone.item_count),
+            (false, false, None, None),
+            "路径没了：标成不可达，不猜类型；仍保留共享项"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 共享根被删除后**保留共享项**，只把它标成不可用；重新创建路径后恢复可用。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn missing_share_root_stays_in_the_list_and_recovers() {
+        let base = fixture_dir();
+        let share = ShareItem::new(base.clone());
+        let mut config = crate::config::test_config();
+        config.shares.push(share.clone());
+        let config_path =
+            std::env::temp_dir().join(format!("orbdrop_availability_cfg_{}.toml", uuid::Uuid::new_v4()));
+        let state = Arc::new(AppState::new(config, config_path.clone()));
+        crate::share::watcher::watch_share(&state, &share.id, share.path.clone());
+
+        std::fs::remove_dir_all(&base).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
+        assert!(
+            state.config.lock().shares.iter().any(|s| s.id == share.id),
+            "共享根没了也不能把共享项从本机列表删掉"
+        );
+        assert!(!probe_share(&share.path).available, "应标记为路径不可用");
+
+        std::fs::create_dir_all(&base).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
+        assert!(probe_share(&share.path).available, "重建路径后应恢复可用");
+
+        crate::share::watcher::unwatch_share(&state, &share.id);
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_file(config_path);
     }
 
     /// 字段名是前端能看到的一切（`ShareItem.isDir` / `itemCount` / `size`）：改错了整张卡
@@ -5697,8 +6264,19 @@ mod tests {
         let json =
             serde_json::to_value(ShareItemDto::new(&share, probe_share(&share.path))).unwrap();
         assert_eq!(json["isDir"], true);
+        assert_eq!(json["available"], true);
+        assert_eq!(json["allowWriteBack"], true, "新共享项默认允许对端写回");
         assert_eq!(json["itemCount"], 2);
         assert!(json["size"].is_null(), "目录的大小是 null，不是 0");
+
+        let missing = ShareItem::new(dir.join("no-such-entry"));
+        let gone = serde_json::to_value(ShareItemDto::new(
+            &missing,
+            probe_share(&missing.path),
+        ))
+        .unwrap();
+        assert_eq!(gone["available"], false);
+        assert_eq!(gone["isDir"], false, "不可达时不要猜成文件");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

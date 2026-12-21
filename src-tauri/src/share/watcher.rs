@@ -18,13 +18,21 @@ pub struct ChangeEvent {
     pub is_dir: bool,
 }
 
-/// Start watching a directory for changes (called when a share is added).
-/// The watcher is registered in AppState.watchers keyed by share_id.
+/// 开始监视一个共享项：内容变化走 `notify`，共享根本身存在/消失走一条 2s 的轻巡检。
+/// 巡检**不删除共享项**：路径不可用时只通知界面「不存在 / 暂停对外共享」，用户可以把
+/// 目录或文件重新创建回来，巡检会把内容监视和对外共享一起恢复。
 pub fn watch_share(state: &Arc<AppState>, share_id: &str, path: std::path::PathBuf) {
+    let available = std::fs::metadata(&path).is_ok();
+    if available {
+        spawn_content_watcher(state, share_id, path.clone());
+    }
+    spawn_availability_monitor(state.clone(), share_id.to_string(), path, available);
+}
+
+/// 建内容变更监视器（不启动可用性巡检；恢复时由巡检单独调用）。
+fn spawn_content_watcher(state: &Arc<AppState>, share_id: &str, base: std::path::PathBuf) -> bool {
     let state_clone = state.clone();
     let sid = share_id.to_string();
-    let base = path.clone();
-
     let (tx, rx) = mpsc::unbounded_channel::<notify::Event>();
 
     // Callback: push raw notify events into the mpsc channel.
@@ -38,19 +46,19 @@ pub fn watch_share(state: &Arc<AppState>, share_id: &str, path: std::path::PathB
         Ok(w) => w,
         Err(e) => {
             warn!(%sid, "failed to create watcher: {e}");
-            return;
+            return false;
         }
     };
 
     if let Err(e) = watcher.watch(&base, RecursiveMode::Recursive) {
         warn!(%sid, "failed to watch {base:?}: {e}");
-        return;
+        return false;
     }
 
     state.watchers.lock().insert(sid.clone(), watcher);
 
     // 记事件 → 攒批 → 安静窗口到点统一发（见 `debounce_loop`）。
-    let broadcaster = state_clone.clone();
+    let broadcaster = state_clone;
     tokio::spawn(async move {
         let sid_for_log = sid.clone();
         let sid_for_broadcast = sid.clone();
@@ -68,6 +76,61 @@ pub fn watch_share(state: &Arc<AppState>, share_id: &str, path: std::path::PathB
         })
         .await;
         tracing::debug!(share = %sid_for_log, "变更监听循环退出");
+    });
+    true
+}
+
+/// 共享根可用性巡检：每 2s 看一次，只在“可用 ↔ 不存在/不可读”翻面时动一次。
+///
+/// 不可用时 `unwatch_share` 停掉内容监视，并让对端重拉 `/shares`（那边会过滤掉这一项）；
+/// 恢复时重新建内容监视、再通知一次。共享项本身始终留在本机配置里。
+fn spawn_availability_monitor(
+    state: Arc<AppState>,
+    share_id: String,
+    path: std::path::PathBuf,
+    mut available: bool,
+) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+        loop {
+            tick.tick().await;
+            let still_shared = {
+                let config = state.config.lock();
+                config.shares.iter().any(|s| s.id == share_id)
+            };
+            if !still_shared {
+                return;
+            }
+            let now_available = std::fs::metadata(&path).is_ok();
+            if now_available == available {
+                continue;
+            }
+            available = now_available;
+            if available {
+                spawn_content_watcher(&state, &share_id, path.clone());
+            } else {
+                unwatch_share(&state, &share_id);
+            }
+            crate::notify_shares_changed(&state);
+            let name = {
+                let config = state.config.lock();
+                config
+                    .shares
+                    .iter()
+                    .find(|s| s.id == share_id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default()
+            };
+            ws::emit_ui(
+                &state,
+                ws::events::ui::SHARES_AVAILABILITY,
+                &serde_json::json!({
+                    "shareId": share_id.clone(),
+                    "name": name,
+                    "available": available,
+                }),
+            );
+        }
     });
 }
 
@@ -145,9 +208,14 @@ fn collect_events(
         let Some(rel) = pathdiff::diff_paths(&path, base) else {
             continue;
         };
+        let rel_text = rel.to_string_lossy().replace('\\', "/");
+        // PUT/覆盖/镜像内部临时文件不算用户可见变更，不广播也不记历史。
+        if crate::server::share_path_has_internal_temp_component(&rel_text) {
+            continue;
+        }
         let ev = ChangeEvent {
             share_id: sid.to_string(),
-            path: rel.to_string_lossy().replace('\\', "/"),
+            path: rel_text,
             kind: kind.to_string(),
             is_dir: std::fs::symlink_metadata(&path)
                 .map(|meta| meta.is_dir())

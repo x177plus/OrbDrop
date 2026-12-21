@@ -1,12 +1,12 @@
 <script lang="ts">
   import * as api from "$lib/api";
   import * as chat from "$lib/stores/chat.svelte";
-  import { deviceState, deviceShortName, getDevices } from "$lib/stores/devices.svelte";
-  import Icon from "$lib/components/Icon.svelte";
+  import { deviceInteractionChip, deviceShortName, getDevices } from "$lib/stores/devices.svelte";
+  import EmptyState from "$lib/components/EmptyState.svelte";
   import Sheet from "../components/Sheet.svelte";
-  import StateChip from "../components/StateChip.svelte";
   import * as store from "../store.svelte";
   import { t } from "$lib/i18n.svelte";
+  import { handleNameTipClick } from "../nameTip.svelte";
 
   let { convoKey, onClose }: { convoKey: string; onClose: () => void } = $props();
 
@@ -85,27 +85,35 @@
   </div>
   {#if candidates.length === 0}
     <div class="card list">
-      <div class="empty">
-        <Icon name="devices" />
-        <p>{t("还没有设备")}</p>
-        <p class="es">{t("名册里的设备都不在本机设备表里了。")}</p>
-      </div>
+      <EmptyState
+        framed={false}
+        icon="devices"
+        title={t("还没有设备")}
+        sub={t("名册里的设备都不在本机设备表里了。")}
+      />
     </div>
   {:else}
     <div class="stack">
       {#each candidates as d (d.id)}
-        <label class="pick" class:is-checked={picked.includes(d.id)}>
+        {@const chip = deviceInteractionChip(d)}
+        <label class="pick" class:is-checked={picked.includes(d.id)} class:is-offline={!d.online}>
           <input
             type="checkbox"
             checked={picked.includes(d.id)}
             onchange={(e: Event) => toggle(d.id, (e.currentTarget as HTMLInputElement).checked)}
           />
-          <span class="pav">{chat.peerInitial(d.id)}</span>
+          <span class="pav tone-{chip?.tone ?? 'offline'}">{chat.peerInitial(d.id)}</span>
           <span class="fmain">
-            <span class="fname2" title={deviceShortName(d)}>{deviceShortName(d)}</span>
+            <!-- svelte-ignore a11y_click_events_have_key_events -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <span class="fname2" title={deviceShortName(d)} onclick={(e) => handleNameTipClick(e, deviceShortName(d))}>{deviceShortName(d)}</span>
             <span class="fmeta num">{d.ip}</span>
           </span>
-          <StateChip state={deviceState(d)} />
+          {#if chip}
+            <span class="state-chip {chip.tone}" title={chip.label}>
+              <i class="dot {chip.dot} {chip.solid ? 'solid' : ''}" aria-hidden="true"></i>{chip.label}
+            </span>
+          {/if}
         </label>
       {/each}
     </div>

@@ -120,6 +120,20 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+
+            <!-- 系统分享目标：相册里的图片、文件管理器里的单个/多个文件「分享」到 OrbDrop。
+                 任意 MIME（`*/*`）才接得住文件管理器里的未知类型文件；纯文字分享没有附件，
+                 MainActivity 会忽略并提示。`android:label` 是系统分享面板里显示的名字。 -->
+            <intent-filter android:label="@string/share_target_label">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter android:label="@string/share_target_label">
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
 
         <provider

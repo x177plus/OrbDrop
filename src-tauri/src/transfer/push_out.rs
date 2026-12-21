@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::config::{data_dir, write_atomic};
+use crate::ws::events::FileEntry;
 
 /// `push_out.json` 的形状版本（镜像 `groups.json` 的做法：写盘那一刻补上）。
 pub const FORMAT_VERSION: u32 = 1;
@@ -64,6 +65,27 @@ pub struct OutJob {
     pub accepted: bool,
     /// TTL 锚点（unix 秒）：最后一次状态跃迁或有进展的时刻。
     pub updated_at: i64,
+    /// 排队等对端上线时留下的源清单（入队那一刻的 `size` / `mtime`）。
+    ///
+    /// 非排队任务为空。对端上线后靠它重发邀请，也靠它和现场重建的清单比对“源有没有变”；
+    /// 源一变就取消这条队列，而不是把一份对不上的东西推过去。
+    #[serde(default)]
+    pub manifest: Vec<FileEntry>,
+    /// 用户当时选的源路径 + 覆盖名（`roots` + `names`）：重建清单、复核源有没有变用。
+    #[serde(default)]
+    pub items: Vec<OutItem>,
+    /// 这批文件在会话时间线上的位置（排队后重发邀请时原样带过去）。
+    #[serde(default)]
+    pub at: u64,
+}
+
+/// 一条排队推送的源项：本机路径 + 只给对端看的覆盖名（空 = 不改名）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutItem {
+    pub path: String,
+    #[serde(default)]
+    pub rename: Option<String>,
 }
 
 /// 一批推送（界面那张卡）的落盘形状：够 `snapshot()` 画出来就行。
@@ -169,6 +191,9 @@ impl PushOutStore {
 
     pub fn save_batch(&self, batch: OutBatch) {
         let mut guard = self.inner.lock();
+        // 进度（仅 `received` 变化）每 200ms 就来一次，不能每次都同步重写整份 JSON；
+        // 状态跃迁 / 名称 / 目标清单 / 错误变化必须立刻落盘，和 `save_job` 同一口径。
+        let mut state_changed = true;
         match guard.file.batches.iter_mut().find(|b| b.id == batch.id) {
             Some(slot) => {
                 // `roots` 只有**建这批的那一刻**知道（用户这次选的那几项），后来的状态跃迁
@@ -176,14 +201,31 @@ impl PushOutStore {
                 let roots = if batch.roots.is_empty() {
                     slot.roots.clone()
                 } else {
-                    batch.roots
+                    batch.roots.clone()
                 };
+                state_changed = slot.name != batch.name
+                    || slot.count != batch.count
+                    || slot.skipped != batch.skipped
+                    || slot.per_target_total != batch.per_target_total
+                    || slot.dest != batch.dest
+                    || slot.roots != roots
+                    || slot.targets.len() != batch.targets.len()
+                    || slot.targets.iter().zip(&batch.targets).any(|(old, new)| {
+                        old.peer_id != new.peer_id
+                            || old.peer_name != new.peer_name
+                            || old.invite_id != new.invite_id
+                            || old.paired != new.paired
+                            || old.state != new.state
+                            || old.error != new.error
+                    });
                 *slot = OutBatch { roots, ..batch };
             }
             None => guard.file.batches.push(batch),
         }
         guard.dirty = true;
-        self.persist_locked(&mut guard);
+        if state_changed || guard.last_flush.elapsed() >= TOUCH_FLUSH {
+            self.persist_locked(&mut guard);
+        }
     }
 
     /// 这批不用再恢复了（整批走完 / 被删 / 过期）。
@@ -226,13 +268,28 @@ impl PushOutStore {
     /// 过期的那些**邀请 id**（含它们的批次 id，调用方按"整批收尾"用）。
     ///
     /// 判据是**内存里**那份 `updated_at`（进度会顺手往前挪），所以取的时候不会误杀在传的那些。
+    /// 还在**排队等对端上线**的目标不设过期 —— 文件不变就一直排在队列里，直到对端上线或源变化。
     pub fn expired(&self, now: i64) -> Vec<(String, String)> {
         let guard = self.inner.lock();
+        let queued: std::collections::HashSet<&str> = guard
+            .file
+            .batches
+            .iter()
+            .flat_map(|b| {
+                b.targets
+                    .iter()
+                    .filter(|t| t.state == "queued")
+                    .map(|t| t.invite_id.as_str())
+            })
+            .collect();
         guard
             .file
             .jobs
             .iter()
-            .filter(|j| now.saturating_sub(j.updated_at) > OUTBOUND_TTL_SECS)
+            .filter(|j| {
+                !queued.contains(j.id.as_str())
+                    && now.saturating_sub(j.updated_at) > OUTBOUND_TTL_SECS
+            })
             .map(|j| (j.id.clone(), j.batch_id.clone()))
             .collect()
     }
@@ -292,6 +349,9 @@ mod tests {
             dest: None,
             accepted,
             updated_at,
+            manifest: Vec::new(),
+            items: Vec::new(),
+            at: 0,
         }
     }
 
@@ -389,6 +449,76 @@ mod tests {
 
         s.touch_job("old");
         assert!(s.expired(now).is_empty(), "刚有进展就不该过期");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// 排队推送的源清单 / 源项 / 时间线位置也要活过一次重启（对端上线后靠它重发邀请和校验源）。
+    #[test]
+    fn queued_source_snapshot_survives_a_restart() {
+        let (s, path) = store("queued_manifest");
+        let mut j = job("inv-q", "b1", false, now_secs());
+        j.manifest = vec![FileEntry {
+            path: "报告/a.bin".into(),
+            size: 3,
+            mtime: 1_700_000_000,
+        }];
+        j.items = vec![OutItem {
+            path: "D:/src/报告".into(),
+            rename: Some("报告".into()),
+        }];
+        j.at = 123_456;
+        s.save_job(j);
+        let reopened = PushOutStore::with_path(path.clone());
+        let (jobs, _) = reopened.snapshot();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].manifest.len(), 1);
+        assert_eq!(jobs[0].manifest[0].path, "报告/a.bin");
+        assert_eq!(jobs[0].manifest[0].size, 3);
+        assert_eq!(jobs[0].manifest[0].mtime, 1_700_000_000);
+        assert_eq!(jobs[0].items.len(), 1);
+        assert_eq!(jobs[0].items[0].path, "D:/src/报告");
+        assert_eq!(jobs[0].items[0].rename.as_deref(), Some("报告"));
+        assert_eq!(jobs[0].at, 123_456);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// 进度（只有 received 变化）不逐次重写磁盘；状态跃迁才立刻落盘。
+    #[test]
+    fn progress_only_update_is_throttled_but_state_transition_persists() {
+        let (s, path) = store("batch_throttle");
+        s.save_batch(batch("b1"));
+        let mut progress = batch("b1");
+        progress.targets[0].received = 2048;
+        s.save_batch(progress);
+        let reopened = PushOutStore::with_path(path.clone());
+        let (_, batches) = reopened.snapshot();
+        assert_eq!(
+            batches[0].targets[0].received, 1024,
+            "纯进度不该每 200ms 同步写盘"
+        );
+
+        let mut done = batch("b1");
+        done.targets[0].state = "done".into();
+        done.targets[0].received = 4096;
+        s.save_batch(done);
+        let reopened = PushOutStore::with_path(path.clone());
+        let (_, batches) = reopened.snapshot();
+        assert_eq!(batches[0].targets[0].state, "done", "状态跃迁必须立刻落盘");
+        assert_eq!(batches[0].targets[0].received, 4096);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// 排队等对端上线的目标没有过期时间：文件不变就一直排队，不能 7 天被清扫掉。
+    #[test]
+    fn queued_targets_never_expire() {
+        let (s, path) = store("queued_ttl");
+        let now = now_secs();
+        s.save_job(job("inv-q", "b1", false, now - 30 * 86400));
+        let mut b = batch("b1");
+        b.targets[0].invite_id = "inv-q".into();
+        b.targets[0].state = "queued".into();
+        s.save_batch(b);
+        assert!(s.expired(now).is_empty(), "排队项不按 TTL 过期");
         let _ = std::fs::remove_file(path);
     }
 }

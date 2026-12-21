@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tracing::warn;
 
 /// 凭据文件（vault）的名字：落在 `config::data_dir()` 里，也就是 `config.toml` 旁边
@@ -479,6 +480,17 @@ pub fn remove_peer(id: &str) -> Result<()> {
     let mut peers = read_unlocked()?;
     peers.remove(id);
     save_credentials(&peers)
+}
+
+/// token 的 SHA-256（小写 hex）。只给拉黑名单做“旧 token 识别”用，不落明文。
+pub fn token_digest(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
 /// Get token for a peer, if any.

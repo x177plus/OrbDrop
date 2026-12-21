@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '$lib/components/Icon.svelte';
   import { imageDataUrl } from '$lib/images';
   import { t } from '$lib/i18n.svelte';
   import { onDestroy, type Snippet } from 'svelte';
@@ -7,8 +8,8 @@
    * 会话里一张图片的缩略图（桌面端与移动端共用）。
    *
    * 读不出来（文件太大 / 已经不在盘上 / 不是图片）就渲染调用方给的 `fallback` —— 那条气泡
-   * 退回原来的"文件图标 + 名字"样式，用户至少还点得开「用系统程序打开」。所以**加载中也是
-   * 画 fallback**：闪一下文件行总比留一块空白好。
+   * 退回原来的"文件图标 + 名字"样式，用户至少还点得开「用系统程序打开」。**加载中**画一块
+   * 固定尺寸的图片占位，避免先闪一下文件行再跳成缩略图；只有真正失败才退回 fallback。
    *
    * 取数由这里的 `$effect` 驱动（不是渲染期读缓存）：缓存有上限，淘汰之后若还在渲染期读，
    * 就会"读 → 淘汰 → 再读"转成停不下来的循环，见 `lib/images.ts` 的文件头。
@@ -40,6 +41,7 @@
   } = $props();
 
   let url = $state('');
+  let failed = $state(false);
   /**
    * 上一次认领的路径（**非响应式**：只用来挡住 `path` 没变时的重跑）。
    *
@@ -61,6 +63,7 @@
     if (target === shownPath) return;
     shownPath = target;
     url = '';
+    failed = false;
     if (!target) return;
     const token = ++request;
     void imageDataUrl(target)
@@ -68,10 +71,15 @@
         if (alive && token === request) url = next;
       })
       .catch(() => {
-        // 读不出来就走 fallback：那句话（"太大，不在会话里预览"之类）在气泡上没有地方写，
-        // 点了「用系统程序打开」自然就看到了。
+        if (alive && token === request) failed = true;
       });
   });
+
+  // 数据 URL 拿到了但浏览器解码不了（文件损坏、不是浏览器认的图片）也退回 fallback。
+  function onImageError() {
+    url = '';
+    failed = true;
+  }
 </script>
 
 {#if url}
@@ -84,11 +92,29 @@
       aria-label={t('看大图：{label}', { label: label || t('图片') })}
       onclick={onopen}
     >
-      <img src={url} alt={label || t('图片')} draggable="false" onload={onlayout} />
+      <img src={url} alt={label || t('图片')} draggable="false" onload={onlayout} onerror={onImageError} />
     </button>
   {:else}
     <span class="ip-thumb static" class:flush>
-      <img src={url} alt={label || t('图片')} draggable="false" onload={onlayout} />
+      <img src={url} alt={label || t('图片')} draggable="false" onload={onlayout} onerror={onImageError} />
+    </span>
+  {/if}
+{:else if path && !failed}
+  {#if onopen}
+    <button
+      class="ip-placeholder"
+      class:flush
+      type="button"
+      title={t('点一下看大图')}
+      aria-label={t('看大图：{label}', { label: label || t('图片') })}
+      aria-busy="true"
+      onclick={onopen}
+    >
+      <Icon name="image" />
+    </button>
+  {:else}
+    <span class="ip-placeholder" class:flush role="img" aria-label={label || t('图片')} aria-busy="true">
+      <Icon name="image" />
     </span>
   {/if}
 {:else}
@@ -125,5 +151,40 @@
     max-width: 168px;
     max-height: 168px;
     object-fit: contain;
+    animation: ip-fade-in 140ms ease-out both;
+  }
+  /* 图片加载中：固定一块浅色占位，高度/宽度不跟着数据大小跳；图标只做提示，不干扰内容。 */
+  .ip-placeholder {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 168px;
+    max-width: 100%;
+    height: 112px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--fg-soft);
+    color: var(--muted);
+    cursor: default;
+    line-height: 0;
+  }
+  .ip-placeholder.flush {
+    border: 0;
+    border-radius: inherit;
+  }
+  button.ip-placeholder { cursor: zoom-in; }
+  .ip-placeholder :global(.ic) {
+    width: 26px;
+    height: 26px;
+    opacity: 0.45;
+  }
+  @keyframes ip-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ip-thumb img { animation: none; }
   }
 </style>

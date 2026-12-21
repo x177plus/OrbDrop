@@ -87,8 +87,10 @@ pub fn start(state: Arc<AppState>, app: AppHandle) {
         let (tx, mut rx) = mpsc::unbounded_channel::<(String, Result<(), crate::WritebackFailure>)>();
         let (refresh_tx, mut refresh_rx) =
             mpsc::unbounded_channel::<(String, Result<(), crate::WritebackFailure>)>();
-        let (probe_tx, mut probe_rx) =
-            mpsc::unbounded_channel::<(String, Option<crate::peer_fs::EntryMeta>)>();
+        let (probe_tx, mut probe_rx) = mpsc::unbounded_channel::<(
+            String,
+            Result<Option<crate::peer_fs::EntryMeta>, String>,
+        )>();
         let mut tracks: HashMap<String, Track> = HashMap::new();
         loop {
             // 先收上一拍发出去的结果（不阻塞：结果最多晚一个 tick 处理）。
@@ -124,7 +126,8 @@ pub fn start(state: Arc<AppState>, app: AppHandle) {
                     remote_rev: entry.rev.clone(),
                     last_remote_check: now,
                     remote_checking: false,
-                    remote_check_due: false,
+                    // 新登记项先立刻问一次；之后无论有没有 rev，都按 60s 兜底轮询。
+                    remote_check_due: true,
                     conflict_notified: false,
                     remote_notified: false,
                 });
@@ -275,15 +278,13 @@ fn schedule_refresh(
 fn schedule_probe(
     state: &Arc<AppState>,
     track: &mut Track,
-    tx: &mpsc::UnboundedSender<(String, Option<crate::peer_fs::EntryMeta>)>,
+    tx: &mpsc::UnboundedSender<(String, Result<Option<crate::peer_fs::EntryMeta>, String>)>,
     now: Instant,
 ) {
     if track.remote_checking || track.in_flight || track.refreshing {
         return;
     }
-    let due = track.remote_check_due
-        || track.remote_rev.is_none()
-        || now >= track.last_remote_check + REMOTE_FALLBACK;
+    let due = track.remote_check_due || now >= track.last_remote_check + REMOTE_FALLBACK;
     if !due || !peer_ready(state, &track.entry.peer_id) {
         return;
     }
@@ -447,13 +448,40 @@ fn apply_probe(
     tracks: &mut HashMap<String, Track>,
     app: &AppHandle,
     key: &str,
-    remote: Option<crate::peer_fs::EntryMeta>,
+    remote: Result<Option<crate::peer_fs::EntryMeta>, String>,
 ) {
     let Some(track) = tracks.get_mut(key) else {
         return;
     };
     track.remote_checking = false;
+    let remote = match remote {
+        Ok(remote) => remote,
+        Err(error) => {
+            // 网络抖动 / 502 / 401：保留登记，60s 兜底轮询会再试。
+            track.last_error = Some(error);
+            return;
+        }
+    };
     let Some(remote) = remote else {
+        // 根项 404：旧对端没有 `/stat` 时 rev 也是 None，不能据此停登记；
+        // 但本机登记过远端 rev（说明它曾经支持 `/stat`）却突然 404，说明共享项/
+        // 根文件已经不在了。保留本地副本，但摘掉自动同步登记，别再每秒探测一个死目标。
+        if track.entry.path.is_empty() && track.entry.rev.is_some() {
+            let entry = track.entry.clone();
+            writeback::forget_opened(&entry.peer_id, &entry.share_id, &entry.path);
+            warn!(
+                peer = %entry.peer_id,
+                share = %entry.share_id,
+                path = %entry.path,
+                "对端共享项根不存在，停止自动写回"
+            );
+            emit(
+                app,
+                &entry,
+                "blocked",
+                Some("对端共享项不存在，自动写回已停止"),
+            );
+        }
         return;
     };
     track.remote_rev = remote.rev.clone();
@@ -486,9 +514,9 @@ fn apply_probe(
 async fn probe_remote(
     state: &Arc<AppState>,
     entry: &OpenedCopy,
-) -> Option<crate::peer_fs::EntryMeta> {
-    let (base, token) = crate::peer_fs::coords(state, &entry.peer_id).ok()?;
-    let client = crate::peer_fs::client_for(state.as_ref(), &entry.peer_id).ok()?;
+) -> Result<Option<crate::peer_fs::EntryMeta>, String> {
+    let (base, token) = crate::peer_fs::coords(state, &entry.peer_id)?;
+    let client = crate::peer_fs::client_for(state.as_ref(), &entry.peer_id)?;
     let meta = crate::peer_fs::probe_entry(
         &client,
         &base,
@@ -496,10 +524,8 @@ async fn probe_remote(
         &entry.share_id,
         &entry.path,
     )
-    .await
-    .ok()
-    .flatten()?;
-    (!meta.is_dir).then_some(meta)
+    .await?;
+    Ok(meta.filter(|meta| !meta.is_dir))
 }
 
 fn remote_differs(remote: &Option<String>, base: &Option<String>) -> bool {

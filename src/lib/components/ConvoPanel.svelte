@@ -1,8 +1,10 @@
 <script lang="ts">
   import * as chat from '$lib/stores/chat.svelte';
+  import Icon from '$lib/components/Icon.svelte';
+  import FileIcon from '$lib/components/FileIcon.svelte';
   import type { ChatItem } from '$lib/stores/chat.svelte';
   import type { StickerItem, StickerPreviewItem, StickerResult } from '$lib/types';
-  import { getDevices, deviceById, deviceState, threadDotState, threadTrusted, deviceRemarkOf, peerShortName } from '$lib/stores/devices.svelte';
+  import { getDevices, deviceById, deviceInteractionChip, deviceRemarkOf, peerShortName } from '$lib/stores/devices.svelte';
   import { getSettings } from '$lib/stores/settings.svelte';
   import { pasteShortcut } from '$lib/stores/platform.svelte';
   import { undeliverableText, type PendingGroup, type Undeliverable } from '$lib/types';
@@ -25,6 +27,7 @@
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import ImagePreview from '$lib/components/ImagePreview.svelte';
   import ImageViewer from '$lib/components/ImageViewer.svelte';
+  import EmptyState from '$lib/components/EmptyState.svelte';
   import { centerInScroller } from '$lib/scroll';
   import TransferRing from '$lib/components/TransferRing.svelte';
   import StickerTray from '$lib/components/StickerTray.svelte';
@@ -32,6 +35,7 @@
   import StickerPreview from '$lib/components/StickerPreview.svelte';
   import * as stickers from '$lib/stores/stickers.svelte';
   import { t } from '$lib/i18n.svelte';
+  import { matchesSearch } from '$lib/search';
   import { listen } from '@tauri-apps/api/event';
   import { onMount, untrack } from 'svelte';
 
@@ -101,15 +105,28 @@
   const askEachTime = $derived(getSettings()?.downloadMode === 'AskEachTime');
   const thread = $derived(chat.activeThread());
   const rows = $derived(chat.convoRows());
+  /** 最近会话的本地筛选：只筛显示（名称 + 最后一条预览），不碰会话数据。 */
+  let convoQuery = $state('');
+  const visibleRows = $derived.by(() => {
+    const q = convoQuery.trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((row) => matchesSearch(`${row.label} ${row.sub}`, q));
+  });
   const devices = $derived(getDevices());
   /**
-   * 这条会话里**此刻真的能推**的那几台：与 `App.requestPushMany` 用同一条判据（`online`）。
+   * 这条会话里**能推**的那几台：与 `App.requestPushMany` 用同一条判据 —— OrbDrop 设备
+   * 离线也能推（先排队等上线，源变即取消），LocalSend 仍要求在线。
    * 「＋」菜单里的文件项靠它决定是否置灰；图片项永远可用 —— 它只是进草稿，不发网络。
    */
   const liveTargets = $derived(
-    thread ? devices.filter((d) => d.online && thread.participants.includes(d.id)) : [],
+    thread
+      ? devices.filter(
+          (d) => (d.online || d.transport !== 'localsend') && thread.participants.includes(d.id),
+        )
+      : [],
   );
   const items = $derived<ChatItem[]>(thread ? chat.itemsOf(thread.key) : []);
+  const unreadMark = $derived(chat.unreadMarkOf());
   /** 输入区里有没有值得发的东西（文字或图，见 `lib/composer.ts`）。 */
   const canSend = $derived(thread ? chat.draftHasContent(thread.key) : false);
   /** 输入区上方那条引用预览（按会话存，切会话跟着换）。 */
@@ -120,7 +137,6 @@
   let focusedQuote = '';
   /** 会话键的字符串值：`thread` 每次都是新对象，直接依赖它会让吸底跟着每次快照重跑。 */
   const threadKey = $derived(thread?.key ?? '');
-  const openDev = $derived(thread?.mode === 'direct' ? deviceById(thread.participants[0]) : undefined);
   /**
    * 这个群里**明确拒绝加入**的那些成员（后端 `Group::declined`）：收件人那一排把它们染红，
    * 消息那行小字也改口说「已拒绝加入」。不是群 = 空表。
@@ -149,9 +165,6 @@
       : 'orbdrop',
   );
   const localSendThread = $derived(threadTransport === 'localsend');
-  /** 标题旁那颗点：颜色=链路，实心/空心=这条会话里的设备是否都验证过。 */
-  const headerDot = $derived(directPeer ? deviceState(openDev).dot : threadDotState(thread?.participants ?? []));
-  const headerTrusted = $derived(directPeer ? deviceState(openDev).trusted : threadTrusted(thread?.participants ?? []));
 
   /**
    * 这条群聊**已知缺**几条（后端算好，见 `ChatGroup.missing`）：> 0 就在消息流头顶如实说一句。
@@ -159,15 +172,13 @@
    */
   const missing = $derived(thread?.mode === 'group' ? (chat.groupOf(thread.id)?.missing ?? 0) : 0);
 
-  /**
-   * 别的会话上还等着几条（当前这条不算，见 `chat.unreadElsewhere`）。
-   *
-   * 会话详情里**别处来消息原本没有任何提示**：底栏那颗角标在这一屏底下盖着、会话列表那条行
-   * 也在浮层的另一屏里 —— 得退回去才知道。返回箭头右边这颗数就是它。
-   */
-  const elsewhere = $derived(chat.unreadElsewhere());
-
   let logEl = $state<HTMLDivElement | null>(null);
+  let scrolledUnread: { id: string; count: number } | null = null;
+  /** 上翻历史期间收到的入站消息数量（“回到最新消息”按钮上的数字）。 */
+  let unseen = $state(0);
+  let trackedThread = '';
+  let trackedTail = '';
+  let pinnedThread = '';
   let inputEl = $state<HTMLDivElement | null>(null);
   /** 输入行右侧那颗「＋」展开的发送方式菜单。 */
   let attachOpen = $state(false);
@@ -216,24 +227,63 @@
    * 只有当时确实在底部才跟着再贴一次，翻上去看历史时不许被拽走。
    */
   let pinned = $state(true);
+  /** 上一次滚动时的 `scrollTop`（非响应式）：用来区分用户上滚与图片加载引起的滚动锚定。 */
+  let lastScrollTop = 0;
 
   /** 滚到最底下。 */
   function pinBottom(): void {
     if (!open || !logEl) return;
     logEl.scrollTop = logEl.scrollHeight;
+    lastScrollTop = logEl.scrollTop;
     pinned = true;
   }
 
-  /** 用户滚过：只有仍在底部附近才算“还贴着底”。 */
+  /** 打开带未读的会话时，把未读分隔线滚到可视区上方（不直接跳到底）。 */
+  function scrollToUnread(): boolean {
+    const el = logEl;
+    if (!el) return false;
+    const node = el.querySelector<HTMLElement>('.chat-unread');
+    if (!node) return false;
+    const top = node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+    const max = el.scrollHeight - el.clientHeight;
+    el.scrollTop = Math.min(max, Math.max(0, top - 12));
+    lastScrollTop = el.scrollTop;
+    pinned = max - el.scrollTop <= 2;
+    return true;
+  }
+
+  /**
+   * 记录滚动位置并维护 `pinned`。
+   *
+   * 图片缩略图是异步挂上来的：高度变高时浏览器的滚动锚定会把 `scrollTop` 往上推（或不动），
+   * 那一刻离底变远**不代表用户翻上去了**。以前直接按距离判 `pinned`，锚定触发的那次
+   * `scroll` 会把 `pinned` 误判成 false，后面几张图加载完就不再吸底，打开图片多的会话
+   * 会停在半当中。只有 `scrollTop` 真的变小才说明是用户向上滚；否则保持吸底并在下一帧
+   * 重新贴底。
+   */
   function onLogScroll(): void {
     if (!open || !logEl) return;
-    pinned = logEl.scrollHeight - logEl.clientHeight - logEl.scrollTop <= 2;
+    const top = logEl.scrollTop;
+    const prev = lastScrollTop;
+    lastScrollTop = top;
+    const atBottom = logEl.scrollHeight - logEl.clientHeight - top <= 2;
+    if (atBottom) {
+      pinned = true;
+      unseen = 0;
+    } else if (top < prev - 0.5) {
+      pinned = false;
+    } else if (pinned) {
+      requestAnimationFrame(() => {
+        if (pinned && open) pinBottom();
+      });
+    }
   }
 
   /** 回到最新：平滑滚到底；到位后由 `onLogScroll` 把按钮渐隐掉。 */
   function jumpToLatest(): void {
     const el = logEl;
     if (!el) return;
+    unseen = 0;
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }
 
@@ -270,6 +320,7 @@
       return;
     }
     // 只滚会话记录这一层：`scrollIntoView()` 会连主面板一起滚（见 `$lib/scroll.ts`）。
+    pinned = false;
     if (logEl) centerInScroller(logEl, target);
     jumpId = id;
     clearTimeout(jumpTimer);
@@ -293,9 +344,55 @@
     void tail;
     void threadKey;
     void open;
-    if (!open || !logEl) return;
-    logEl.scrollTop = logEl.scrollHeight;
-    pinned = true;
+    const mark = unreadMark;
+    if (!open || !logEl) {
+      if (!open) pinnedThread = '';
+      return;
+    }
+    const fresh = pinnedThread !== threadKey;
+    if (fresh) pinnedThread = threadKey;
+    if (mark && mark !== scrolledUnread) {
+      if (scrollToUnread()) {
+        scrolledUnread = mark;
+        return;
+      }
+    }
+    if (!mark) scrolledUnread = null;
+    if (fresh || pinned) pinBottom();
+  });
+
+  // 用户翻上去看历史时，统计期间新到的入站消息；滚回底部清零。
+  // 只依赖 tail / threadKey / open，不因送达状态、图片路径这类同尾更新重算。
+  $effect(() => {
+    const nextTail = tail;
+    const key = threadKey;
+    const isOpen = open;
+    if (!isOpen || !nextTail) {
+      trackedThread = '';
+      trackedTail = '';
+      return;
+    }
+    if (trackedThread !== key) {
+      trackedThread = key;
+      trackedTail = nextTail;
+      unseen = 0;
+      return;
+    }
+    if (nextTail === trackedTail) return;
+    const prev = trackedTail;
+    const list = untrack(() => items);
+    const isPinned = untrack(() => pinned);
+    if (!isPinned && prev) {
+      const start = list.findIndex((i) => i.id === prev);
+      if (start >= 0) {
+        let added = 0;
+        for (let i = start + 1; i < list.length; i += 1) {
+          if (!list[i].fromMe) added += 1;
+        }
+        if (added > 0) unseen = untrack(() => unseen) + added;
+      }
+    }
+    trackedTail = nextTail;
   });
 
   /**
@@ -726,17 +823,9 @@
     void (join ? chat.joinGroup(pg.id) : chat.dismissGroup(pg.id)).catch((e) => onToast(String(e)));
   }
 
-  const ICON_CHAT = 'M20 12a8 8 0 0 1-8 8H6.5L3 22V12a8 8 0 0 1 8-8h1a8 8 0 0 1 8 8Z M8.5 11h7 M8.5 14.5h4';
-  const ICON_FILE = 'M6 3h8l5 5v13H6V3Z';
-  const ICON_FOLDER = 'M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z';
-
-  /** 文件消息那颗图标：目录用文件夹，其余用文件（与共享项列表同一套图标）。 */
-  function icPath(item: ChatItem & { kind: 'file' }): string {
-    return item.isDir ? ICON_FOLDER : ICON_FILE;
-  }
 
   /**
-   * 一条消息那一刻（`stamp`：今天/昨天 + `HH:MM`，更早写日期）加上该说的话。
+   * 一条消息那一刻（`clock`：只写 `HH:MM`，日期由上方分隔条统一承担）加上该说的话。
    *
    * 一对一：自己发的带**这台设备自己的**送达状态（群发过去的副本在这屏也只写这一台，
    * 见 `chat.deliveryText`），对方发的只写时刻 —— 标题已经写着是谁了。
@@ -744,16 +833,17 @@
    * 群聊：自己发的写群里的账（「已读 3/4」，见 `chat.groupReceiptText`），别人发的只写时刻
    * —— 是谁说的，上一行那枚发言人标已经写了。
    */
-  function metaOf(item: ChatItem): string {
-    const when = chat.stamp(item.at);
-    if (!item.fromMe) return when;
-    if (directPeer) {
-      const state = chat.deliveryText(directPeer, item);
-      return state ? `${when} · ${state}` : when;
-    }
-    if (thread?.mode !== 'group') return when;
-    const receipt = chat.groupReceiptText(item, declinedIds);
-    return receipt ? `${when} · ${receipt}` : when;
+  function metaParts(item: ChatItem): { when: string; status: string } {
+    const when = chat.clock(item.at);
+    if (!item.fromMe) return { when, status: '' };
+    if (directPeer) return { when, status: chat.deliveryText(directPeer, item) || '' };
+    if (thread?.mode !== 'group') return { when, status: '' };
+    return { when, status: chat.groupReceiptText(item, declinedIds) || '' };
+  }
+
+  /** 相邻两条是否换了日期：是的话在上方插一条日期分隔。 */
+  function dayChanged(list: ChatItem[], i: number): boolean {
+    return i === 0 || chat.dayKey(list[i].at) !== chat.dayKey(list[i - 1].at);
   }
 
   /**
@@ -874,12 +964,6 @@
       .catch((e) => onToast(String(e)));
   }
 
-  /** 「⋮」：坐标与是哪个会话都交给 App，菜单内容也由它按模式决定。 */
-  function convoMenu(e: MouseEvent) {
-    e.stopPropagation();
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    if (thread) onConvoCtx(rect.right, rect.bottom + 4, thread.key);
-  }
 </script>
 
 {#snippet icBc()}
@@ -888,10 +972,6 @@
 
 {#snippet icGrp()}
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 19v-1a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v1" /><circle cx="9" cy="7" r="3" /><path d="M22 19v-1a4 4 0 0 0-3-3.87" /><path d="M16 4.13a4 4 0 0 1 0 7.75" /></svg>
-{/snippet}
-
-{#snippet icChat()}
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={ICON_CHAT} /></svg>
 {/snippet}
 
 {#snippet icCheck()}
@@ -909,7 +989,7 @@
 <!-- 推送卡头部那一行（图标 + 名字 + 大小）：待接收、收下的、以及它外面套的那颗「打开」按钮
      共用同一份 —— 三种状态的行长得必须一样，差别只在能不能点。 -->
 {#snippet fileRow(item: ChatItem & { kind: 'file' }, status = '')}
-  <span class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d={icPath(item)} /></svg></span>
+  <span class="f-icon"><FileIcon name={item.name} isDir={item.isDir} size={18} /></span>
   <span class="ic-main">
     <span class="ic-name">{item.name}</span>
     <span class="ic-size">{item.size}</span>
@@ -921,11 +1001,23 @@
      没有路径时就裸着画（一个字都不差）。`status` 由调用处现算 —— 一对一那条只写这一台自己的
      状态，群发那条写整批（见 `fileStatusText`）。进度由右侧那颗圆环表示，不在底下再铺一条。 -->
 {#snippet fileBubbleBody(item: ChatItem & { kind: 'file' }, status: string)}
-  <span class="cf-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d={icPath(item)} /></svg></span>
+  <span class="cf-ico"><FileIcon name={item.name} isDir={item.isDir} size={16} /></span>
   <span class="cf-main">
     <span class="cf-name">{item.name}</span>
     <span class="cf-size">{item.size}</span>
     {#if status}<span class="cf-status">{status}</span>{/if}
+  </span>
+{/snippet}
+
+<!-- 图片消息读不出来时的回退：与文件气泡同一套图标 / 名字 / 状态行，不再只留一个光名字。
+     `openable` = 本机还有那份文件（或封装内容），整行可点，交给系统程序打开。 -->
+{#snippet imageFailBody(item: ChatItem, openable: boolean)}
+  <span class="cf-ico"><Icon name="image" /></span>
+  <span class="cf-main">
+    <span class="cf-name">{item.name ?? t('图片')}</span>
+    <span class="cf-status">{openable
+      ? t('{status} · 点一下打开', { status: t('这张图读不出来') })
+      : t('这张图读不出来')}</span>
   </span>
 {/snippet}
 
@@ -987,6 +1079,17 @@
     <header class="convos-head">
       <span class="convos-title">{t('会话')}</span>
       <div class="convos-head-acts">
+        {#if rows.length > 0}
+          <input
+            class="dev-search ua-convo-search"
+            type="search"
+            bind:value={convoQuery}
+            placeholder={t('搜索会话')}
+            aria-label={t('搜索会话')}
+            autocomplete="off"
+            spellcheck="false"
+          />
+        {/if}
         <button class="btn btn-secondary btn-sm" type="button" onclick={() => chat.askNewConvo()}>{t('＋ 新建会话')}</button>
         <button class="icon-btn" type="button" aria-label={t('关闭会话')} onclick={closeChatSurface}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
@@ -1004,15 +1107,28 @@
 
     <div class="convo-list" aria-label={t('会话列表')}>
       {#if rows.length === 0}
-        <div class="empty">
-          {@render icChat()}
-          <p>{t('还没有会话')}</p>
-          <p class="e-sub">{t('点「＋」选一台设备开始会话。')}</p>
-        </div>
+        <EmptyState icon="chat" title={t('还没有会话')} sub={t('点「＋」选一台设备开始会话。')} />
+      {:else if visibleRows.length === 0}
+        <EmptyState icon="chat" title={t('没有匹配「{query}」的会话', { query: convoQuery.trim() })}>
+          {#snippet children()}
+            <button class="btn btn-secondary btn-sm" type="button" onclick={() => (convoQuery = '')}>
+              {t('清除搜索')}
+            </button>
+          {/snippet}
+        </EmptyState>
       {:else}
-        {#each rows as row (row.key)}
+        {#each visibleRows as row (row.key)}
           <!-- 三种身份混排、行长得一样（头像 / 名字 / 模式章 / 预览 / 时间 / 未读）：头像与模式章区分身份。 -->
-          <button class="convo-item" type="button" onclick={() => chat.openConversation(row.key)}>
+          <button
+            class="convo-item"
+            type="button"
+            onclick={() => chat.openConversation(row.key)}
+            oncontextmenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onConvoCtx(e.clientX, e.clientY, row.key);
+            }}
+          >
             <span class="convo-avs">
               {#if row.mode === 'direct'}
                 <span class="d-avatar">{row.initial}</span>
@@ -1025,12 +1141,8 @@
             <span class="convo-main">
               <span class="convo-top">
                 <span class="convo-name" title={row.label}>{row.label}</span>
-                {#if row.mode === 'broadcast'}
-                  <span class="convo-mode-chip bc">{@render icBc()}{t('群发')}</span>
-                {:else if row.mode === 'group'}
-                  <span class="convo-mode-chip group">{@render icGrp()}{t('群聊')}</span>
-                {:else if deviceById(row.key.slice(4))?.transport === 'localsend'}
-                  <span class="convo-mode-chip ls" title="LocalSend">LS</span>
+                {#if row.mode === 'direct' && deviceById(row.key.slice(4))?.transport === 'localsend'}
+                  <span class="ls-badge" title="LocalSend">LS</span>
                 {/if}
                 <span class="convo-dot {row.dot} {row.trusted ? 'solid' : 'hollow'}"></span>
                 <span class="convo-time num">{row.time}</span>
@@ -1047,69 +1159,8 @@
   {#if thread}
     <div class="convo-detail">
       <div class="conv-headgroup">
-        <header class="conv-top">
-          <button class="conv-back" type="button" aria-label={t('返回会话列表')} onclick={() => chat.backToList()}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6" /></svg>
-          </button>
-          <!-- 返回箭头**右边**：别的会话还等着几条（数与减掉当前这条的算法见 `chat.unreadElsewhere`）。
-               不把返回键本身改成这颗数：让唯一那颗"退回去"要悬停才变得回来，是把主操作藏进指针里
-               （键盘 Tab 到的还是同一个位置，屏幕上却写着 3）；点它是回列表，与返回键同一个落点。
-
-               外面那层 `.conv-navslot` **一直在**（哪怕没有数）：数从无到有的时候不许把会话名顶走。
-               槽宽按**最大值**（`99+` 那颗胶囊）钉死，1 位数与 3 位数都不动标题。 -->
-          <span class="conv-navslot">
-            {#if elsewhere}
-              <button
-                class="conv-elsewhere"
-                type="button"
-                title={t('还有 {n} 条来自其他会话的消息', { n: elsewhere })}
-                aria-label={t('还有 {n} 条来自其他会话的消息，回会话列表', { n: elsewhere })}
-                onclick={() => chat.backToList()}
-              >{elsewhere > 99 ? '99+' : elsewhere}</button>
-            {/if}
-          </span>
-          <!-- 名字 + 状态点 + 台数这一组**居中**（`.conv-headline`）：槽留出来的那格空位因此看不出
-               来 —— 名字在中间，左边那段空白就只是"返回键旁边的空白"，而不是"名字前面多出来的一截"。
-               分组里那颗点与台数跟着名字走（原型那三样本来就是一组）。 -->
-          <div class="conv-headline">
-            <span class="conv-title" title={thread.title}>{thread.title}</span>
-            {#if localSendThread}
-              <!-- 这套会话走的是另一种协议：文件能收能发，但没有文本与已读回执那套语义。 -->
-              <span class="conv-ls-badge" title="LocalSend">LS</span>
-            {/if}
-            <!-- 标题旁**只有一枚状态点**（`docs/orb-functional-design.md` §12.2「状态栏」：header
-                 除设备名外就带该设备的状态点）。未绑定的设备照样能收发（消息走"长连接优先 +
-                 HTTP 兜底"），但它不需要再挂一枚「未绑定」章 —— 那会在标题旁并排摆出两颗点
-                 （一枚裸的、一枚在胶囊里），看着就像画重了。 -->
-            <span class="conv-status {headerDot} {headerTrusted ? 'solid' : 'hollow'}"></span>
-            {#if thread.participants.length > 1}
-              <span class="conv-count num">{t('{n} 台', { n: thread.participants.length })}</span>
-            {/if}
-          </div>
-          <div class="conv-acts">
-            <button class="icon-btn" type="button" aria-label={t('会话操作')} onclick={convoMenu}>
-              <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
-            </button>
-            <button class="icon-btn" type="button" aria-label={t('关闭会话')} onclick={closeChatSurface}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
-            </button>
-          </div>
-        </header>
-
-        <!-- 模式条：一对一不画（它就是默认）；群发与群聊只标模式，并各带一颗「编辑」。 -->
-        {#if thread.mode !== 'direct'}
-          <div class="convo-mode" data-mode={thread.mode}>
-            <span class="cm-ic" aria-hidden="true">{#if thread.mode === 'broadcast'}{@render icBc()}{:else}{@render icGrp()}{/if}</span>
-            <span class="cm-txt">
-              <b>{thread.mode === 'broadcast' ? t('群发模式') : t('群聊模式')}</b>
-            </span>
-            <button class="cm-act" type="button" onclick={() => chat.askParticipants(thread.key)}>
-              {thread.mode === 'broadcast' ? t('编辑群发') : t('编辑群聊')}
-            </button>
-          </div>
-        {/if}
-
-        <!-- 群邀请的"头"：它跟模式条同一层（不随消息流滚），因为待处理的邀请不该因为
+        <!-- 模式徽标与收件人已合并进下方 `.recip` 一行；这里只留不随消息流滚的邀请 / 提示条。 -->
+        <!-- 群邀请的"头"：它跟收件人栏同一层（不随消息流滚），因为待处理的邀请不该因为
              "我正在读别的会话"而消失 —— 列表那份看不到的时候，就是它在顶着。 -->
         {#if chat.pendingGroups().length > 0}
           {@render inviteStrip(true)}
@@ -1127,58 +1178,61 @@
         {/if}
       </div>
 
-      <div class="recip">
-        <span class="recip-label">{thread.mode === 'broadcast' ? t('群发至') : t('发送给')}</span>
-        <div class="recip-chips">
-          {#each thread.participants as peerId (peerId)}
-            {@const dev = deviceById(peerId)}
-            <!-- 群成员不一定还在本机设备表里（被解除了配对、或只是没再加回来）：那时用名册上
-                 随群带来的名字，别把一串设备 id 摆给用户看。一对一那台的设备行也可能已经不在
-                 可见那份里（解绑又离线、会话还留着）：所以查**两份表**（`deviceById`）——
-                 名字与状态点都要它，退回设备 id 只该是最后手段。 -->
-            {@const rosterName = thread.mode === 'group' ? chat.groupOf(thread.id)?.members.find((m) => m.id === peerId)?.name.trim() : ''}
-            <!-- 这一栏用的是**短名**（F-101）：有备注就只写备注，**不挂设备名** —— 一排胶囊
-                 （群发/群聊常常好几台）里装不下「备注(设备名)」，用户起备注本来就是为了少看那
-                 串机器名。头像字跟着同一个 label 走；名字长了悬停看全（`title`）。
-                 本机只有**局域网设备列表**那一行是「备注(设备名)」（`deviceDisplayName`）。 -->
-            {@const label = peerShortName(peerId, rosterName || chat.deviceNameOf(peerId))}
-            <!-- 明确拒绝加入这个群的那几台：整枚胶囊染红 + 悬停说明**为什么** —— 它们看着一切
-                 正常（链路是通的、点名也在名册里），不说出来用户根本不知道这条消息它收不到。
-                 旁边那颗状态点照旧画**链路**（绿 = 长连接…）：那是"拨得动它吗"，与"它收不收
-                 本群的消息"是两件事（红的点在这个配色里已经被「要重新配对」占用）。 -->
-            {@const refused = declinedIds.includes(peerId)}
-            {@const st = deviceState(dev)}
-            <span
-              class="recip-chip"
-              class:refused
-              title={refused
-                ? t('{label} · {state} · 已拒绝加入这个群，收不到群消息', { label, state: st.label })
-                : `${label} · ${st.label}`}
-            >
-              <span class="rc-av">{(label.trim().charAt(0) || '?').toUpperCase()}</span>
-              <span class="rc-name">{label}</span>
-              <span class="rc-st {st.dot} {st.trusted ? 'solid' : 'hollow'}"></span>
-              {#if thread.mode !== 'direct'}
+      <!-- 一对一不画收件人栏：header 里已经有设备名与状态点，再摆一条收件人栏是重复；
+           「再加几台一起发」收进了 header 右侧的操作区（见 App.svelte）。群发/群聊才需要点名册。 -->
+      {#if thread.mode !== 'direct'}
+        <div class="recip">
+          <span class="recip-mode" data-mode={thread.mode}>
+            {#if thread.mode === 'broadcast'}{@render icBc()}{:else}{@render icGrp()}{/if}
+            {thread.mode === 'broadcast' ? t('群发') : t('群聊')}
+          </span>
+          <div class="recip-chips">
+            {#each thread.participants as peerId (peerId)}
+              {@const dev = deviceById(peerId)}
+              <!-- 群成员不一定还在本机设备表里（被解除了配对、或只是没再加回来）：那时用名册上
+                   随群带来的名字，别把一串设备 id 摆给用户看。一对一那台的设备行也可能已经不在
+                   可见那份里（解绑又离线、会话还留着）：所以查**两份表**（`deviceById`）——
+                   名字与状态点都要它，退回设备 id 只该是最后手段。 -->
+              {@const rosterName = thread.mode === 'group' ? chat.groupOf(thread.id)?.members.find((m) => m.id === peerId)?.name.trim() : ''}
+              <!-- 这一栏用的是**短名**（F-101）：有备注就只写备注，**不挂设备名** —— 一排胶囊
+                   （群发/群聊常常好几台）里装不下「备注(设备名)」，用户起备注本来就是为了少看那
+                   串机器名。头像字跟着同一个 label 走；名字长了悬停看全（`title`）。
+                   本机只有**局域网设备列表**那一行是「备注(设备名)」（`deviceDisplayName`）。 -->
+              {@const label = peerShortName(peerId, rosterName || chat.deviceNameOf(peerId))}
+              <!-- 明确拒绝加入这个群的那几台：整枚胶囊染红 + 悬停说明**为什么** —— 它们看着一切
+                   正常（链路是通的、点名也在名册里），不说出来用户根本不知道这条消息它收不到。
+                   旁边那颗状态点照旧画**链路**（绿 = 长连接…）：那是"拨得动它吗"，与"它收不收
+                   本群的消息"是两件事（红的点在这个配色里已经被「要重新配对」占用）。 -->
+              {@const refused = declinedIds.includes(peerId)}
+              {@const chip = deviceInteractionChip(dev)}
+              {@const stateLabel = chip?.label ?? t('未配对')}
+              <span
+                class="recip-chip"
+                class:refused
+                title={refused
+                  ? t('{label} · {state} · 已拒绝加入这个群，收不到群消息', { label, state: stateLabel })
+                  : `${label} · ${stateLabel}`}
+              >
+                <span class="rc-av">{(label.trim().charAt(0) || '?').toUpperCase()}</span>
+                <span class="rc-name">{label}</span>
+                <span class="rc-st {chip?.dot ?? 'offline'} {chip?.solid ? 'solid' : 'hollow'}"></span>
                 <button class="rc-x" type="button" aria-label={t('从收件人里移除')} onclick={() => dropRecipient(peerId)}>
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
                 </button>
-              {/if}
-            </span>
-          {/each}
-        </div>
-        {#if !localSendThread}
+              </span>
+            {/each}
+          </div>
           <button
             class="recip-add"
             type="button"
-            aria-label={thread.mode === 'direct' ? t('再加几台一起发') : t('编辑收件人')}
-            title={thread.mode === 'direct' ? t('再加几台：选到两台以上就成为一个多台会话（群发或群聊）') : ''}
+            aria-label={t('编辑收件人')}
             onclick={() => chat.askParticipants(thread.key)}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
             {t('添加')}
           </button>
-        {/if}
-      </div>
+        </div>
+      {/if}
 
       <!-- 消息流：右键复制走 `onLogContext`（菜单由 App 画在 `.orb-stage` 之外，跨层叠上下文永远在最上）。 -->
       <div
@@ -1199,25 +1253,27 @@
           </div>
         {/if}
         {#if items.length === 0 && missing === 0}
-          <div class="chat-empty">
-            {#if thread.mode === 'broadcast'}
-              {@render icBc()}
-              <p>{t('还没有群发消息')}</p>
-              <p class="ce-sub">
-                {t('每条内容会分别单独送达 {n} 台设备。', { n: thread.participants.length })}
-              </p>
-            {:else if thread.mode === 'group'}
-              {@render icGrp()}
-              <p>{t('还没有消息')}</p>
-              <p class="ce-sub">{t('名册上的成员都会看到这里的内容。')}</p>
-            {:else}
-              {@render icChat()}
-              <p>{t('还没有消息')}</p>
-              <p class="ce-sub">{localSendThread
+          {#if thread.mode === 'broadcast'}
+            <EmptyState
+              icon="bc"
+              framed={false}
+              compact
+              title={t('还没有群发消息')}
+              sub={t('每条内容会分别单独送达 {n} 台设备。', { n: thread.participants.length })}
+            />
+          {:else if thread.mode === 'group'}
+            <EmptyState icon="group" framed={false} compact title={t('还没有消息')} sub={t('名册上的成员都会看到这里的内容。')} />
+          {:else}
+            <EmptyState
+              icon="chat"
+              framed={false}
+              compact
+              title={t('还没有消息')}
+              sub={localSendThread
                 ? t('LocalSend 会话可以发文字/图片；普通文件用下方「＋」发送')
-                : t('发一条消息或传一个文件，开始和设备对话。')}</p>
-            {/if}
-          </div>
+                : t('发一条消息或传一个文件，开始和设备对话。')}
+            />
+          {/if}
         {:else}
           {#if thread.mode === 'broadcast'}
             <!-- 单向台账：这一条条都是我发出去的（对方的回复各自回到它们的 1:1，不在这儿）。 -->
@@ -1228,10 +1284,17 @@
             </div>
           {/if}
           {#each items as item, i (item.id)}
+            {#if dayChanged(items, i)}
+              <div class="chat-day"><span>{chat.dayLabel(item.at)}</span></div>
+            {/if}
+            {#if unreadMark && item.id === unreadMark.id}
+              <div class="chat-unread"><span>{t('以下是 {n} 条新消息', { n: unreadMark.count })}</span></div>
+            {/if}
             {@const who = speakerOf(i)}
             {@const quote = item.quote}
             {@const quoteAuthor = quote ? chat.quoteAuthorOf(quote, item) : ''}
             {@const quoteName = chat.shortQuoteName(quoteAuthor)}
+            {@const meta = metaParts(item)}
             <div
               class="chat-msg"
               class:me={item.fromMe}
@@ -1271,7 +1334,7 @@
                       <!-- 引用的是图片消息：框里直接摊开那张图，尺寸与消息里那张图同一档
                            （`ImagePreview` 默认最大 168px；读不出来/被裁剪时退回文字快照）。
                            点图仍是「跳到原消息」—— 整块本来就是一个按钮，不另起嵌套按钮。 -->
-                      <ImagePreview path={quoteImg} label={quote.text}>
+                      <ImagePreview path={quoteImg} label={quote.text} onlayout={onImageLayout}>
                         <span class="cq-text">{quote.text}</span>
                       </ImagePreview>
                     {:else}
@@ -1283,8 +1346,8 @@
               {#if item.kind === 'text'}
                 {#if item.image}
                   <!-- **图片消息**：图片是消息内容，不是文件 —— 对端直接就能看（没有"接收 /
-                       同意"那一步），气泡里就是那张图，点开看大图。内容不在盘上（老版本留下的
-                       记录、或文件被人删了）就退回一行名字，那一行点得动（用系统程序打开）。 -->
+                       同意"那一步），气泡里就是那张图，点开看大图。读不出来就退回文件行
+                       （图片图标 + 名字 + 原因）；盘上还有文件时整行可点，用系统程序打开。 -->
                   <div class="chat-bubble chat-bubble-file chat-bubble-media">
                     {#if item.path}
                       <ImagePreview
@@ -1294,10 +1357,17 @@
                         onopen={() => (viewing = item)}
                         onlayout={onImageLayout}
                       >
-                        <span class="cf-main"><span class="cf-name">{item.name ?? t('图片')}</span></span>
+                        <button
+                          class="cf-open"
+                          type="button"
+                          title={t('打开「{name}」', { name: item.name ?? t('图片') })}
+                          onclick={() => onOpenFile(item)}
+                        >
+                          {@render imageFailBody(item, true)}
+                        </button>
                       </ImagePreview>
                     {:else}
-                      <span class="cf-main"><span class="cf-name">{t('{name}（读不出来）', { name: item.name ?? t('图片') })}</span></span>
+                      <span class="cf-fallback">{@render imageFailBody(item, false)}</span>
                     {/if}
                   </div>
                 {:else}
@@ -1412,7 +1482,7 @@
                   {/if}
                 </div>
               {/if}
-              <div class="chat-meta">{metaOf(item)}</div>
+              <div class="chat-meta"><span class="num">{meta.when}</span>{#if meta.status}<span>· {meta.status}</span>{/if}</div>
 
               <!-- 群发：这条当时发给了谁、每台走到哪一步（逐台读副本的送达状态，不按当前名单猜）。 -->
               {#if thread.mode === 'broadcast' && item.fromMe}
@@ -1447,13 +1517,15 @@
         <button
           class="chat-to-latest"
           class:show={!pinned && items.length > 0}
+          class:has-new={unseen > 0}
           type="button"
-          aria-label={t('回到最新消息')}
-          title={t('回到最新消息')}
+          aria-label={unseen > 0 ? t('{n} 条新消息', { n: unseen }) : t('回到最新消息')}
+          title={unseen > 0 ? t('{n} 条新消息', { n: unseen }) : t('回到最新消息')}
           aria-hidden={pinned || items.length === 0}
           tabindex={pinned || items.length === 0 ? -1 : 0}
           onclick={jumpToLatest}
         >
+          {#if unseen > 0}<span class="ctl-label">{t('{n} 条新消息', { n: unseen })}</span>{/if}
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14" /><path d="m6 13 6 6 6-6" /></svg>
         </button>
         {#if !stickerPanelOpen && !attachOpen && !draftQuote && stickerTextActive}
@@ -1483,7 +1555,7 @@
             >{draftName.text}</span>
             <div class="cqd-box" class:cq-image={draftImg}>
               {#if draftImg}
-                <ImagePreview path={draftImg} label={draftQuote.text}>
+                <ImagePreview path={draftImg} label={draftQuote.text} onlayout={onImageLayout}>
                   <span class="cqd-text">{draftQuote.text}</span>
                 </ImagePreview>
               {:else}
@@ -1586,7 +1658,7 @@
               onclick={sendFilesFromMenu}
             >
               <span class="attach-ic folder">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" /></svg>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5A2 2 0 0 1 5 5.5h4l2 2.4h6a2 2 0 0 1 2 2v8.6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>
               </span>
               <span class="attach-lbl">{t('文件与文件夹')}</span>
             </button>
@@ -1681,23 +1753,15 @@
 </section>
 
 <style>
-  /* LocalSend 会话的协议徽标：与状态胶囊同一档的安静样子 —— 它说的是"这是另一种协议"，
-     不抢标题与状态点的注意力。 */
-  .conv-ls-badge {
-    flex: none; padding: 1px 6px; border: 1px solid var(--border); border-radius: 999px;
-    font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.04em; color: var(--muted);
-    line-height: 1.5;
-  }
-  /* 会话列表那一行：与群发/群聊的模式章同排，但用中性色（不是第三种模式，是另一种协议）。 */
-  .convo-mode-chip.ls { background: rgba(127, 127, 127, 0.12); color: var(--muted); }
+
   /* 群聊的补拉缺口：与群发那条单向台账（全局 `.chat-ledger`）同一副骨头 —— 两侧细线夹一行
-     等宽小字 —— 但不借它的颜色：那套橙色是"群发"的语义色，这里只是"少了几条"的如实交代，
+     小字 —— 但不借它的颜色：那套橙色是"群发"的语义色，这里只是"少了几条"的如实交代，
      用中性灰，读作提示而不是模式标记。 */
   .chat-sync { display: flex; align-items: center; gap: 8px; padding: 4px 2px 2px; }
   .chat-sync .cs-line { flex: 1; height: 1px; background: var(--border); }
   .chat-sync .cs-txt {
-    flex: none; font-family: var(--font-mono); font-size: 10px;
-    letter-spacing: 0.06em; color: var(--muted);
+    flex: none; font-family: var(--font-body); font-variant-numeric: tabular-nums; font-size: var(--fs-micro);
+    letter-spacing: var(--ls-caps); color: var(--muted);
   }
 
   /* 群邀请卡长在列表头顶：`.invite-card`（全局）自带边框与底色，这里只补它需要的落位与
@@ -1713,10 +1777,10 @@
   .chat-who .cw-av {
     flex: none; width: 18px; height: 18px; border-radius: 6px;
     display: grid; place-items: center;
-    font-family: var(--font-display); font-size: 9px; font-weight: 650;
+    font-family: var(--font-display); font-size: var(--fs-badge); font-weight: var(--fw-semibold);
     color: var(--surface);
   }
-  .chat-who .cw-nm { font-family: var(--font-display); font-size: var(--fs-xxs); font-weight: 620; }
+  .chat-who .cw-nm { font-family: var(--font-display); font-size: var(--fs-xxs); font-weight: var(--fw-semibold); }
   .chat-who.sp-0 .cw-av { background: var(--accent-deep); }
   .chat-who.sp-0 .cw-nm { color: var(--accent-deep); }
   .chat-who.sp-1 .cw-av { background: var(--ok); }

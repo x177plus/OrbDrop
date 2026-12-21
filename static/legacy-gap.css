@@ -17,17 +17,20 @@ html.lgap .appbar > * + * { margin-left: calc(12 * var(--u)); }
 html.lgap .ab-acts > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .tab-item > * + * { margin-top: calc(3 * var(--u)); }
 html.lgap .autosave-bar > * + * { margin-left: calc(10 * var(--u)); }
+html.lgap .convo-tools, .device-tools > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .btn > * + * { margin-left: calc(7 * var(--u)); }
 html.lgap .btn-row > * + * { margin-left: calc(8 * var(--u)); }
-html.lgap .empty > * + * { margin-top: calc(8 * var(--u)); }
 html.lgap .chip > * + * { margin-left: calc(6 * var(--u)); }
 html.lgap .convo > * + * { margin-left: calc(11 * var(--u)); }
-html.lgap .cv-top > * + * { margin-left: calc(6 * var(--u)); }
-html.lgap .cv-mode > * + * { margin-left: calc(3 * var(--u)); }
-html.lgap .chatbar > * + * { margin-left: calc(8 * var(--u)); }
-html.lgap .cb-line > * + * { margin-left: calc(6 * var(--u)); }
-html.lgap .cb-sub > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .cv-side > * + * { margin-top: calc(4 * var(--u)); }
+html.lgap .cv-chip > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .cv-bottom > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .ab-chatline > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .ab-chatsub > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .ab-chatacts > * + * { margin-left: calc(2 * var(--u)); }
 html.lgap .chatlog > * + * { margin-top: calc(10 * var(--u)); }
+html.lgap .chat-day > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .chat-unread > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .chat-quote > * + * { margin-left: calc(6 * var(--u)); }
 html.lgap .who > * + * { margin-left: calc(5 * var(--u)); }
 html.lgap .fbub > * + * { margin-left: calc(10 * var(--u)); }
@@ -36,6 +39,7 @@ html.lgap .inv-acts > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .rc-list { margin: calc(-1 * (calc(6 * var(--u)))) 0 0 calc(-1 * (calc(6 * var(--u)))); }
 html.lgap .rc-list > * { margin: calc(6 * var(--u)) 0 0 calc(6 * var(--u)); }
 html.lgap .rc-dev > * + * { margin-left: calc(5 * var(--u)); }
+html.lgap .chat-to-latest.has-new > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .compose > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .chat-quote-draft > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .attach-cell > * + * { margin-top: calc(8 * var(--u)); }
@@ -53,19 +57,33 @@ html.lgap .perm-acts { margin: calc(-1 * (calc(8 * var(--u)))) 0 0 calc(-1 * (ca
 html.lgap .perm-acts > * { margin: calc(8 * var(--u)) 0 0 calc(8 * var(--u)); }
 html.lgap .t-top > * + * { margin-left: calc(10 * var(--u)); }
 html.lgap .chips > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .device-trigger > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .device-meta > * + * { margin-left: calc(5 * var(--u)); }
+html.lgap .bpick > * + * { margin-left: calc(11 * var(--u)); }
 html.lgap .node > * + * { margin-left: calc(11 * var(--u)); }
 html.lgap .dcard > * + * { margin-left: calc(11 * var(--u)); }
-html.lgap .dnrow > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .dname-row > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .dmeta > * + * { margin-left: calc(6 * var(--u)); }
 html.lgap .drow > * + * { margin-left: calc(11 * var(--u)); }
 html.lgap .state-chip > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .dacts > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .srow-link-side > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .blocked-row > * + * { margin-left: calc(10 * var(--u)); }
 html.lgap .shelp-row > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .danger-actions { margin: calc(-1 * (calc(8 * var(--u)))) 0 0 calc(-1 * (calc(8 * var(--u)))); }
+html.lgap .danger-actions > * { margin: calc(8 * var(--u)) 0 0 calc(8 * var(--u)); }
 html.lgap .lang-menu > * + * { margin-top: calc(2 * var(--u)); }
 html.lgap .radio > * + * { margin-left: calc(11 * var(--u)); }
 html.lgap .sheet-head > * + * { margin-left: calc(12 * var(--u)); }
+html.lgap .sheet-body.convo-body > * + * { margin-top: calc(10 * var(--u)); }
 html.lgap .sheet-foot > * + * { margin-left: calc(10 * var(--u)); }
 html.lgap .opt > * + * { margin-left: calc(11 * var(--u)); }
-html.lgap .mode > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .conn-help > * + * { margin-top: calc(8 * var(--u)); }
+html.lgap .conn-help-title > * + * { margin-left: calc(7 * var(--u)); }
+html.lgap .conn-help-steps > * + * { margin-top: calc(4 * var(--u)); }
+html.lgap .mode-row > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .mode-seg > * + * { margin-left: calc(3 * var(--u)); }
+html.lgap .mode-opt > * + * { margin-left: calc(6 * var(--u)); }
 html.lgap .pick > * + * { margin-left: calc(11 * var(--u)); }
 html.lgap .toasts > * + * { margin-top: calc(8 * var(--u)); }
 html.lgap .toast > * + * { margin-left: calc(8 * var(--u)); }
@@ -76,27 +94,36 @@ html.lgap .toast > * + * { margin-left: calc(8 * var(--u)); }
  * 的默认外边距，得让兜底表的间距生效）。
  */
 html.lgap .autosave-bar .btn { margin-left: auto; }
-html.lgap .chatlog > .empty { margin: auto; }
+html.lgap .convo-body .pick-list { margin: 0 calc(-4 * var(--u)); }
 html.lgap .chat-quote-draft { margin: calc(8 * var(--u)) calc(12 * var(--u)) 0; }
 html.lgap .msgpop-btn + .msgpop-btn { margin-left: calc(4 * var(--u)); }
+html.lgap .node .fmeta .t-time,
+.node .fmeta .t-date { margin-left: calc(5 * var(--u)); }
+html.lgap .node.tree-err .btn { margin-left: auto; }
 html.lgap .dcard .local-switch { margin-left: calc(2 * var(--u)); }
-html.lgap .mode input { margin: calc(3 * var(--u)) 0 0; }
+html.lgap .convo-body .pick-list { margin: 0 calc(-4 * var(--u)); }
 
 
 /*
  * 下面这些要人工核对（生成器只能照搬，判断得人来做）：
- *   · 第 195 行 `.autosave-bar` 下的 `.autosave-bar .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
- *   · 第 199 行 `.sec-label`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 238 行 `.empty` 下的 `.empty p` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 348 行 `.chatlog` 下的 `.chatlog > .empty` 自带 `margin: auto`（设计值，下面会原样再声明一遍保住它）
- *   · 第 372 行 `.chat-quote` 下的 `.chat-quote-draft` 自带 `margin: calc(8 * var(--u)) calc(12 * var(--u)) 0`（设计值，下面会原样再声明一遍保住它）
- *   · 第 479 行 `.rc-list`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 698 行 `.msgpop-btn` 下的 `.msgpop-btn + .msgpop-btn` 自带 `margin-left: calc(4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 766 行 `.perm-acts`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 795 行 `.t-meta`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 817 行 `.dcard` 下的 `.dcard .local-switch` 自带 `margin-left: calc(2 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 868 行 `.srow-top`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 926 行 `.radio` 下的 `.radio input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 1008 行 `.mode` 下的 `.mode input` 自带 `margin: calc(3 * var(--u)) 0 0`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1021 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 204 行 `.autosave-bar` 下的 `.autosave-bar .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 208 行 `.sec-label`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 269 行 `.convo` 下的 `.convo-body .pick-list` 自带 `margin: 0 calc(-4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 408 行 `.chat-quote` 下的 `.chat-quote-draft` 自带 `margin: calc(8 * var(--u)) calc(12 * var(--u)) 0`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 517 行 `.rc-list`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 738 行 `.msgpop-btn` 下的 `.msgpop-btn + .msgpop-btn` 自带 `margin-left: calc(4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 832 行 `.perm-acts`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 861 行 `.t-meta`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 971 行 `.node` 下的 `.node .fmeta .t-time,
+.node .fmeta .t-date` 自带 `margin-left: calc(5 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 971 行 `.node` 下的 `.node.tree-err .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 987 行 `.dcard` 下的 `.dcard .local-switch` 自带 `margin-left: calc(2 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1073 行 `.srow-top`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1106 行 `.danger-actions`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 1152 行 `.radio` 下的 `.radio input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1221 行 `.sheet-body.convo-body` 下的 `.convo-body .pick-list` 自带 `margin: 0 calc(-4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1249 行 `.conn-help` 下的 `.conn-help-steps` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1252 行 `.conn-help-head`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1272 行 `.mode-opt` 下的 `.mode-opt input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1328 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
  */

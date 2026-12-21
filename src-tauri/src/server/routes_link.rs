@@ -42,8 +42,11 @@ pub async fn link_request_handler(
     headers: axum::http::HeaderMap,
     Json(req): Json<LinkRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    if req.request_id.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "缺少 requestId".into()));
+    if req.request_id.trim().is_empty() || req.request_id.len() > crate::chat::MAX_ID_BYTES {
+        return Err((StatusCode::BAD_REQUEST, "requestId 不合法".into()));
+    }
+    if req.peer_name.chars().count() > crate::chat::MAX_NAME_CHARS {
+        return Err((StatusCode::BAD_REQUEST, "设备名过长".into()));
     }
     // 身份**只信 token**（不信载荷里自称的设备）：这条会话是 token 换来的。
     let Some(peer_id) = headers
@@ -55,6 +58,10 @@ pub async fn link_request_handler(
         info!("link request refused: unknown or revoked token");
         return Err((StatusCode::UNAUTHORIZED, "身份校验失败".into()));
     };
+    if state.is_blocked(&peer_id) {
+        info!(%peer_id, "link request refused: device blocked");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
 
     // 显示的用名字：本机设备表里的那一份优先（它是本机自己记着的），载荷里的只是兜底。
     let peer_name = state
@@ -64,6 +71,18 @@ pub async fn link_request_handler(
         .unwrap_or(req.peer_name);
 
     info!(%peer_id, request_id = %req.request_id, "inbound link request");
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    if !link::note_incoming(
+        &state,
+        link::PendingLinkRequest::new(
+            req.request_id.clone(),
+            peer_id.clone(),
+            peer_name.clone(),
+            tx,
+        ),
+    ) {
+        return Err((StatusCode::TOO_MANY_REQUESTS, "待处理的连接请求过多或重复".into()));
+    }
     ws::emit_ui(
         &state,
         ui::LINK_REQUEST,
@@ -72,12 +91,6 @@ pub async fn link_request_handler(
             "peerId": peer_id,
             "peerName": peer_name,
         }),
-    );
-
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
-    link::note_incoming(
-        &state,
-        link::PendingLinkRequest::new(req.request_id.clone(), peer_id, peer_name, tx),
     );
 
     match tokio::time::timeout(link::REQUEST_TTL + Duration::from_secs(15), rx).await {

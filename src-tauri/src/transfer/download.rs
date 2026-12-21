@@ -512,7 +512,8 @@ impl Session {
         buf: &mut Vec<u8>,
     ) -> Result<Vec<Arc<FileWork>>, String> {
         // 带 token 的拨号按目标建表（同一地址上另一台已配对设备的证书不能顶替它）。
-        let paired = self.state.get_peer(&self.peer_id).is_some_and(|p| p.paired);
+        // 与地址簿/凭据库统一判据，避免设备行丢 paired 时退回未钉住的通道。
+        let paired = self.state.is_paired(&self.peer_id);
         let client = crate::net::dial_client_streaming(
             &self.dial_host,
             &crate::credential::dial_pin(&self.peer_id, paired),
@@ -797,6 +798,10 @@ async fn run(
         .map_err(|e| format!("清单超出上限: {e}"))?;
 
     let config = state.config.lock().clone();
+    let inbox_root = invite
+        .root
+        .clone()
+        .unwrap_or_else(|| config.download_dir.clone());
     // 落点：
     // - 上传到共享项 → 共享项里的目标目录（自动收下，没有同意卡；同名文件恒覆盖）；
     // - 普通推送 → `<落盘目录>/<对端名字>`（S-12 关掉这层时就是落盘根本身）。
@@ -1192,6 +1197,26 @@ async fn run(
         }
     }
 
+    if invite.dest.is_none() {
+        let rels: Vec<String> = session
+            .files
+            .iter()
+            .filter(|fw| fw.finalized.load(Ordering::Relaxed))
+            .map(|fw| fw.rel.clone())
+            .collect();
+        if !rels.is_empty() {
+            state.inbox.record_paths(
+                &dir,
+                &inbox_root,
+                &invite.sender.name,
+                &peer_id,
+                &invite.invite_id,
+                "push",
+                &rels,
+            );
+        }
+    }
+
     let failed = session.failed.lock().clone();
     if failed.is_empty() {
         state.push.resume.drop_pending(&invite.invite_id);
@@ -1291,6 +1316,10 @@ async fn reporter(session: Arc<Session>) {
 
 fn report_progress(session: &Session) {
     let received = session.received.load(Ordering::Relaxed);
+    session
+        .state
+        .push
+        .note_invite_received(&session.invite_id, received);
     push_job::report_to_sender(
         &session.state,
         &session.peer_id,

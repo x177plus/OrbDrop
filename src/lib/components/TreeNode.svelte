@@ -1,12 +1,15 @@
 <script lang="ts">
   import type { TreeEntry } from '$lib/types';
-  import { formatFileSize } from '$lib/types';
+  import { formatFileSize, formatTime, formatTreeTime } from '$lib/types';
   import { untrack } from 'svelte';
+  import FileIcon from '$lib/components/FileIcon.svelte';
+  import TreeCollapse from '$lib/components/TreeCollapse.svelte';
   import { fetchTree, peerTree } from '$lib/api';
   import { getServerPort } from '$lib/stores/shares.svelte';
   import { dragOut } from '$lib/dragOut';
   import { peerDownloadActive, peerDownloadOf, peerDownloadPct, togglePeerDownloadPause } from '$lib/stores/peerDownloads.svelte';
   import { t } from '$lib/i18n.svelte';
+  import { isKeyboardClick } from '$lib/keyboard';
   import TreeNode from './TreeNode.svelte';
 
   let {
@@ -31,6 +34,8 @@
     parentPath = '',
     /** 共享项的显示名（只给右键菜单/上传卡标题用；深层节点从父节点继承）。 */
     shareName = '',
+    /** 对端共享项是否允许写回（只影响右键菜单的上传/删除/写回入口；服务端仍会强制校验）。 */
+    writeAllowed = true,
   }: {
     shareId: string;
     entry: TreeEntry;
@@ -39,10 +44,15 @@
     refreshSignal?: number;
     parentPath?: string;
     shareName?: string;
+    writeAllowed?: boolean;
   } = $props();
 
   /** 本节点的共享项内相对路径（父目录路径 + 自己这一层名字）。 */
   let ownPath = $derived(parentPath ? `${parentPath}/${entry.name}` : entry.name);
+
+  /** 子项修改时间：今天给时间，历史给短日期（日期带轻标签）；旧对端缺字段/非法时间时为 null。 */
+  const modified = $derived(formatTreeTime(entry.modified));
+  const modifiedTitle = $derived(modified ? formatTime(entry.modified) : undefined);
 
   /** 拖出去的那一项（F-46）：整棵树上的每个节点都能拖。 */
   let dragSource = $derived({ peerId, shareId, path: ownPath, name: entry.name, isDir: entry.isDir });
@@ -64,34 +74,43 @@
    * 这一行此刻唯一有意义的动作是暂停/继续（行标题也这么写）。其它情况按文件管理器习惯
    * 直接打开本地副本（见 App 的 `od:open-peer`）。
    */
-  async function toggleDownload(e: MouseEvent) {
+  async function toggleDownload() {
     if (!peerId || !download || (download.status !== 'running' && download.status !== 'paused')) return;
-    e.preventDefault();
-    e.stopPropagation();
     const result = await togglePeerDownloadPause(peerId, shareId, ownPath);
     if (result === 'missing') notify(t('这项已不在下载中'));
     else if (result === 'error') notify(t('暂停 / 继续下载失败'));
   }
 
-  function fileDblClick(e: MouseEvent) {
+  /** 文件节点主动作：本机文件交给系统默认程序；对端文件按下载状态暂停/继续或打开。 */
+  function activateFile() {
     if (!peerId) {
       // 本机共享项里的文件：直接交给系统默认程序（与对端的「打开」同一手势）。
-      e.preventDefault();
-      e.stopPropagation();
       document.dispatchEvent(new CustomEvent('od:open-local', {
         detail: { shareId, path: ownPath, name: entry.name, isDir: false },
       }));
       return;
     }
     if (download && (download.status === 'running' || download.status === 'paused')) {
-      void toggleDownload(e);
+      void toggleDownload();
       return;
     }
-    e.preventDefault();
-    e.stopPropagation();
     document.dispatchEvent(new CustomEvent('od:open-peer', {
       detail: { peerId, shareId, path: ownPath, name: entry.name, isDir: false },
     }));
+  }
+
+  function fileDblClick(e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    activateFile();
+  }
+
+  /** 键盘激活整行按钮（`detail === 0`）：鼠标单击仍留给双击手势。 */
+  function nodeOpenClick(e: MouseEvent, action: () => void) {
+    if (!isKeyboardClick(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    action();
   }
 
   let expanded = $state(false);
@@ -117,12 +136,14 @@
     }
   }
 
-  async function toggle() {
+  function toggle() {
     if (!entry.isDir) return;
-    if (!loaded) {
-      await loadChildren();
+    if (!expanded) {
+      expanded = true;
+      if (!loaded && !loading) void loadChildren();
+      return;
     }
-    expanded = !expanded;
+    expanded = false;
   }
 
   // 对端目录变更（F-33）：已经加载过的那一层重拉，展开状态保持不变。
@@ -141,13 +162,11 @@
     e.stopPropagation();
     document.dispatchEvent(new CustomEvent('od:ctx', {
       detail: peerId
-        ? { x: e.clientX, y: e.clientY, kind: 'peer', peerId, shareId, shareName, path: ownPath, isDir: entry.isDir, size: entry.size, name: entry.name }
+        ? { x: e.clientX, y: e.clientY, kind: 'peer', peerId, shareId, shareName, path: ownPath, isDir: entry.isDir, size: entry.size, name: entry.name, writeAllowed }
         : { x: e.clientX, y: e.clientY, kind: 'share', shareId, path: ownPath, isDir: entry.isDir, name: entry.name }
     }));
   }
 
-  const ICON_FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
-  const ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h8l5 5v13H6V3Z"/></svg>';
   const ICON_CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>';
 </script>
 
@@ -155,7 +174,8 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="node"
-    class:sub={level > 1}
+    class:open={expanded}
+    style={`--tree-depth: ${level}`}
     data-od-peer-id={peerId}
     data-od-share-id={shareId}
     data-od-share-name={shareName}
@@ -164,6 +184,7 @@
     data-od-isdir="true"
     title={t('双击展开「{name}」', { name: entry.name })}
     ondblclick={(e) => {
+      if ((e.target as HTMLElement | null)?.closest('.chev')) return;
       e.preventDefault();
       e.stopPropagation();
       void toggle();
@@ -171,35 +192,53 @@
     oncontextmenu={openCtx}
     use:dragOut={{ source: dragSource, onMessage: notify }}
   >
-    <button class="chev" style="width:18px; height:18px; flex:none; margin-left:-22px" onclick={toggle} aria-label={t('展开')}>
+    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+    <span class="chev" aria-hidden="true" onclick={(e) => { e.stopPropagation(); void toggle(); }}>
       {@html ICON_CHEVRON}
-    </button>
-    <span class="f-icon">{@html ICON_FOLDER}</span>
-    <span class="n-name">{entry.name}</span>
-  </div>
-  {#if expanded}
-    <div style="padding-left:16px">
-      {#if loading}
-        <div class="node sub"><span class="n-name" style="color:var(--muted)">{t('加载中…')}</span></div>
-      {:else if error}
-        <div class="node sub"><span class="n-name" style="color:var(--warn)">{error}</span></div>
-      {:else if children.length === 0}
-        <div class="node sub"><span class="n-name" style="color:var(--muted)">{t('空目录')}</span></div>
-      {:else}
-        {#each children as child (child.name)}
-          <TreeNode {shareId} entry={child} level={level + 1} parentPath={ownPath} {peerId} {refreshSignal} {shareName} />
-        {/each}
+    </span>
+    <button
+      class="node-open"
+      type="button"
+      tabindex="-1"
+      data-roving-row
+      data-roving-level={level}
+      data-drag-handle
+      aria-expanded={expanded}
+      onclick={(e) => nodeOpenClick(e, () => void toggle())}
+    >
+      <span class="f-icon"><FileIcon name={entry.name} isDir size={14} /></span>
+      <span class="n-name">{entry.name}</span>
+      {#if modified}
+        <span class="n-meta" title={modifiedTitle}>
+          {#if modified.isDate}<span class="t-date">{modified.text}</span>{:else}{modified.text}{/if}
+        </span>
       {/if}
-    </div>
-  {/if}
+    </button>
+  </div>
+  <TreeCollapse open={expanded}>
+    {#if loading}
+      <div class="node" style={`--tree-depth: ${level + 1}`}><span class="n-name" style="color:var(--muted)">{t('加载中…')}</span></div>
+    {:else if error}
+      <div class="node tree-err" style={`--tree-depth: ${level + 1}`}>
+        <span class="n-name">{t('读取目录失败')}</span>
+        <button class="btn btn-ghost btn-sm" type="button" onclick={(e) => { e.stopPropagation(); void loadChildren(); }}>{t('重试')}</button>
+      </div>
+    {:else if loaded && children.length === 0}
+      <div class="node" style={`--tree-depth: ${level + 1}`}><span class="n-name" style="color:var(--muted)">{t('空目录')}</span></div>
+    {:else if loaded}
+      {#each children as child (child.name)}
+        <TreeNode {shareId} entry={child} level={level + 1} parentPath={ownPath} {peerId} {refreshSignal} {shareName} {writeAllowed} />
+      {/each}
+    {/if}
+  </TreeCollapse>
+
 {:else}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="node"
-    class:sub={level > 1}
+    style={`--tree-depth: ${level}; --dl-pct: ${downloadPct / 100}`}
     class:dl-active={downloading}
     class:dl-paused={download?.status === 'paused'}
-    style="--dl-pct: {downloadPct / 100}"
     data-od-peer-id={peerId}
     data-od-share-id={shareId}
     data-od-share-name={shareName}
@@ -215,8 +254,23 @@
     oncontextmenu={openCtx}
     use:dragOut={{ source: dragSource, onMessage: notify }}
   >
-    <span class="f-icon">{@html ICON_FILE}</span>
-    <span class="n-name">{entry.name}</span>
-    <span class="n-meta num">{formatFileSize(entry.size)}</span>
+    <button
+      class="node-open"
+      type="button"
+      tabindex="-1"
+      data-roving-row
+      data-roving-level={level}
+      data-drag-handle
+      onclick={(e) => nodeOpenClick(e, activateFile)}
+    >
+      <span class="f-icon"><FileIcon name={entry.name} isDir={false} size={14} /></span>
+      <span class="n-name">{entry.name}</span>
+      <span class="n-meta" title={modifiedTitle}>
+        <span>{formatFileSize(entry.size)}</span>
+        {#if modified}
+          {#if modified.isDate}<span class="t-date">{modified.text}</span>{:else}{modified.text}{/if}
+        {/if}
+      </span>
+    </button>
   </div>
 {/if}

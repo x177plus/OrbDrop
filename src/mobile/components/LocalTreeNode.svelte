@@ -1,13 +1,16 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import Icon from "$lib/components/Icon.svelte";
-  import { fileIcon } from "../util";
+  import FileIcon from "$lib/components/FileIcon.svelte";
   import * as store from "../store.svelte";
   import * as shares from "$lib/stores/shares.svelte";
-  import { formatFileSize, type TreeEntry } from "$lib/types";
+  import { formatFileSize, formatTreeTime, type TreeEntry } from "$lib/types";
   import { t } from "$lib/i18n.svelte";
   import { createLongPress } from "../longPress";
+  import { handleNameTipClick } from "../nameTip.svelte";
   import { fetchLocalTree, openLocalShareEntry } from "../shareTree";
+  import TreeCollapse from "$lib/components/TreeCollapse.svelte";
+
   import LocalTreeNode from "./LocalTreeNode.svelte";
 
   // 本机共享项目录树里的一层（移动端版 `lib/components/TreeNode.svelte`）。
@@ -33,6 +36,9 @@
   /** 本节点的共享项内相对路径（父目录路径 + 自己这一层名字）。 */
   const ownPath = $derived(parentPath ? `${parentPath}/${entry.name}` : entry.name);
   const share = $derived(shares.getShares().find((s) => s.id === shareId));
+  /** 第二行：文件/文件夹类型（大小）+ 修改时间；今天时间普通文本，历史日期带轻标签。 */
+  const baseMeta = $derived(entry.isDir ? t('文件夹') : formatFileSize(entry.size));
+  const modified = $derived(formatTreeTime(entry.modified));
 
   let expanded = $state(false);
   let children = $state<TreeEntry[]>([]);
@@ -114,11 +120,16 @@
     });
   });
 
-  /** 缩进按深度算（12 + depth * 20，单位 `--u`）：宽视口上整列一起放大时层级不能挤平。
-   *  另外加 27u 基准：共享项根那一行前面还有一颗 16u 的展开箭头与 11u 的间距，
-   *  子树要对齐的是箭头右边的文件图标，不是行首。 */
+  /** 缩进按深度算（16 + depth * 20，单位 `--u`）：宽视口上整列一起放大时层级不能挤平。
+   *  基准 16u 与根行 `.lrow` 的横向内边距一致；节点本身始终带一颗 16u 箭头槽（11u gap），
+   *  文件图标与共享项根那一行对齐。 */
   function indent(depth: number): string {
-    return `padding-left:calc(${12 + 27 + depth * 20} * var(--u))`;
+    return `padding-left:calc(${16 + depth * 20} * var(--u))`;
+  }
+
+  /** 加载/错误/空目录这些没有文件图标的行：与同层子项的图标左缘保持同一视觉缩进。 */
+  function statusIndent(depth: number): string {
+    return `padding-left:calc(${16 + 27 + depth * 20} * var(--u))`;
   }
 </script>
 
@@ -138,35 +149,44 @@
     oncontextmenu={(e) => e.preventDefault()}
     onclick={activate}
   >
-    <span class="ntile" class:folder={entry.isDir}>
-      <Icon name={fileIcon(entry.name, entry.isDir)} />
+    <span class="chev" aria-hidden="true">
+      {#if entry.isDir}<Icon name="chev" />{/if}
+    </span>
+    <span class="ntile material" class:folder={entry.isDir}>
+      <FileIcon name={entry.name} isDir={entry.isDir} size="calc(19 * var(--u))" />
     </span>
     <span class="fmain">
-      <span class="fname2">{entry.name}</span>
-      <span class="fmeta">{entry.isDir ? '' : formatFileSize(entry.size)}</span>
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <span class="fname2" onclick={(e) => handleNameTipClick(e, entry.name)}>{entry.name}</span>
+      <span class="fmeta">{baseMeta}{#if modified}{#if modified.isDate}<span class="t-date">{modified.text}</span>{:else}<span class="t-time">{modified.text}</span>{/if}{/if}</span>
     </span>
-    {#if entry.isDir}
-      <span class="chev" aria-hidden="true"><Icon name="chev" /></span>
-    {/if}
   </button>
 
-  {#if expanded}
+  <TreeCollapse open={expanded}>
     {#if loading}
-      <div class="node" style={indent(level + 1)}>
-        <span class="fname2" style="color:var(--muted)">{t('加载中…')}</span>
+      <div class="noderow">
+        <div class="node" style={statusIndent(level + 1)}>
+          <span class="fname2" style="color:var(--muted)">{t('加载中…')}</span>
+        </div>
       </div>
     {:else if error}
-      <div class="node" style={indent(level + 1)}>
-        <span class="fname2" style="color:var(--warn)">{error}</span>
+      <div class="noderow">
+        <div class="node tree-err" style={statusIndent(level + 1)}>
+          <span class="fname2">{t('读取目录失败')}</span>
+          <button class="btn btn-ghost btn-sm" type="button" onclick={() => void loadChildren()}>{t('重试')}</button>
+        </div>
       </div>
-    {:else if children.length === 0}
-      <div class="node" style={indent(level + 1)}>
-        <span class="fname2" style="color:var(--muted)">{t('空目录')}</span>
+    {:else if loaded && children.length === 0}
+      <div class="noderow">
+        <div class="node" style={statusIndent(level + 1)}>
+          <span class="fname2" style="color:var(--muted)">{t('空目录')}</span>
+        </div>
       </div>
-    {:else}
+    {:else if loaded}
       {#each children as child (child.name)}
         <LocalTreeNode {shareId} entry={child} level={level + 1} parentPath={ownPath} {refreshSignal} />
       {/each}
     {/if}
-  {/if}
+  </TreeCollapse>
 </div>

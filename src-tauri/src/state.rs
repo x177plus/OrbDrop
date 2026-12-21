@@ -105,6 +105,10 @@ pub struct AppState {
     pub watchers: Mutex<std::collections::HashMap<String, notify::RecommendedWatcher>>,
     /// 共享项的更新记录（共享项设备是唯一真相源；对端通过 `/history` 查询）。
     pub history: crate::share::history::HistoryStore,
+    /// WebDAV class 2 写锁（RFC 4918 LOCK/UNLOCK）。只活在本进程内存里，按 Timeout 过期。
+    pub dav_locks: crate::server::routes_dav::DavLockStore,
+    /// OrbDrop 收件索引：只记顶层收件项，不记目录里的每个文件。
+    pub inbox: crate::inbox::InboxStore,
     /// 「浏览」里正在跑的手动下载的暂停闸（键见 `transfer::browse_dl::key`）。
     ///
     /// 只有**还在跑**的命令在表里：命令一开始登记、结束（成功/失败）自己摘掉。
@@ -710,7 +714,8 @@ impl AppState {
             mdns_reg: Mutex::new(None),
             mdns_fingerprints: Mutex::new(HashMap::new()),
             ws,
-            push: PushStore::new(),
+            // 续传/发送记录和会话、群聊一样，跟着这个实例的 config.toml 走，不写死全局数据目录。
+            push: PushStore::with_dir(&data_home),
             drag: crate::drag::DragStore::new(),
             pair: PairStore::new(),
             link: crate::link::LinkStore::new(),
@@ -720,6 +725,8 @@ impl AppState {
             app_handle: Mutex::new(None),
             watchers: Mutex::new(std::collections::HashMap::new()),
             history: crate::share::history::HistoryStore::new(),
+            dav_locks: crate::server::routes_dav::DavLockStore::default(),
+            inbox: crate::inbox::InboxStore::new(),
             browse_downloads: Mutex::new(HashMap::new()),
             receive_downloads: Mutex::new(HashMap::new()),
             learned: Mutex::new(HashMap::new()),
@@ -750,6 +757,69 @@ impl AppState {
     // Peer management helpers
     // ------------------------------------------------------------------
 
+    /// 这台设备是否在拉黑名单里（F-71）。所有发现/探测/建行/入站与发送路径共用这一个判据。
+    pub fn is_blocked(&self, peer_id: &str) -> bool {
+        self.config.lock().is_blocked(peer_id)
+    }
+
+    /// 入站请求是不是来自一台已被拉黑的 OrbDrop 设备：按旧 token 的 SHA-256 或
+    /// 拉黑前钉住的客户端证书指纹认。认出来只用于伪装成「本机离线」（503），
+    /// 不重建设备行，也不恢复任何凭据。
+    pub fn blocked_peer_for_identity(
+        &self,
+        token: Option<&str>,
+        fingerprint: Option<&str>,
+    ) -> Option<String> {
+        let token_hash = token
+            .filter(|t| !t.is_empty())
+            .map(crate::credential::token_digest);
+        let fingerprint = fingerprint
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .map(str::to_ascii_lowercase);
+        let config = self.config.lock();
+        config
+            .blocked_peers
+            .iter()
+            .find(|b| {
+                if !b.transport.is_empty() && !b.transport.eq_ignore_ascii_case("orbdrop") {
+                    return false;
+                }
+                token_hash.as_deref().is_some_and(|h| {
+                    !b.token_hash.is_empty() && b.token_hash.eq_ignore_ascii_case(h)
+                }) || fingerprint.as_deref().is_some_and(|fp| {
+                    !b.fingerprint.is_empty() && b.fingerprint.eq_ignore_ascii_case(fp)
+                })
+            })
+            .map(|b| b.id.clone())
+    }
+
+    /// 拉黑之后的运行时清理（F-71）：保留名字/备注/拉黑名单，但把设备行、临时态与链路都收掉。
+    /// 配置里的 `peers` / `known_peers` / `observed_fingerprints` 与凭据由调用方清理并落盘。
+    pub fn purge_blocked_peer_runtime(&self, peer_id: &str) {
+        self.clear_heard(peer_id);
+        self.ws.drop_peer(peer_id);
+        self.learned.lock().remove(peer_id);
+        self.seen.lock().remove(peer_id);
+        self.adopted.lock().remove(peer_id);
+        self.probe_failures.lock().remove(peer_id);
+        self.mdns_fingerprints.lock().remove(peer_id);
+        self.relay_capable.lock().remove(peer_id);
+        self.relay_attempts.lock().remove(peer_id);
+        self.peer_nets.lock().remove(peer_id);
+        self.direct_streak.lock().remove(peer_id);
+        self.route_push.lock().remove(peer_id);
+        self.relay_failed
+            .lock()
+            .retain(|target, (via, _)| target != peer_id && via != peer_id);
+        self.relay_pool.lock().retain(|_, entries| {
+            entries.retain(|e| e.id != peer_id);
+            !entries.is_empty()
+        });
+        self.peers.lock().retain(|p| p.id != peer_id);
+        self.localsend.remove(peer_id);
+    }
+
     /// Upsert a peer into the in-memory list. Persists the address book
     /// entry (config.peers) if the peer is paired or was manually added.
     pub fn upsert_peer(&self, peer: &PeerDevice) {
@@ -761,6 +831,10 @@ impl AppState {
         // 所有建行/改行的入口都必须过这一关（`observe_verified_addr` / `mark_paired` 同）。
         if peer.id == self.own_id {
             debug!(peer_id = %peer.id, "忽略指向本机自己的设备行");
+            return;
+        }
+        if self.is_blocked(&peer.id) {
+            debug!(peer_id = %peer.id, "忽略已拉黑设备的设备行");
             return;
         }
         let mut created = false;
@@ -841,6 +915,10 @@ impl AppState {
         if !accepts_peer_id(&peer.id) || peer.id == self.own_id {
             return;
         }
+        if self.is_blocked(&peer.id) {
+            debug!(peer_id = %peer.id, "忽略已拉黑设备的手动添加");
+            return;
+        }
         let peer_id = peer.id.clone();
         {
             let mut peers = self.peers.lock();
@@ -900,6 +978,10 @@ impl AppState {
         // 记成一行设备，而请求方完全可能是本机自己（选路时把自己当成了中转候选）。
         if peer_id == self.own_id {
             debug!(peer_id = %peer_id, addr = %format!("{ip}:{port}"), "忽略指向本机自己的地址观察");
+            return;
+        }
+        if self.is_blocked(peer_id) {
+            debug!(peer_id = %peer_id, addr = %format!("{ip}:{port}"), "忽略已拉黑设备的地址观察");
             return;
         }
         let mut created = false;
@@ -1069,6 +1151,7 @@ impl AppState {
         info!(%peer_id, %ip, port, "入站 /discover 自报地址，已更新直连地址");
         // 地址变了：排队等它上线的消息与群补拉现在有地方可去。
         crate::chat::flush_queued(self, peer_id);
+        crate::transfer::flush_queued_pushes(self, peer_id);
         crate::group::sync_with_peer(self, peer_id);
     }
 
@@ -1183,8 +1266,9 @@ impl AppState {
         // 没有关系的那一档也记一份；地址簿里那一行上面已经自己落盘。
         self.note_known_peer(peer_id);
         self.emit_devices_changed();
-        // 之前排队等它上线的消息：新地址已经核实，往那儿补发。
+        // 之前排队等它上线的消息与推送：新地址已经核实，往那儿补发。
         crate::chat::flush_queued(self, peer_id);
+        crate::transfer::flush_queued_pushes(self, peer_id);
         info!(%peer_id, %ip, port, "探活来源核实通过，已更新未配对设备地址");
     }
 
@@ -1623,6 +1707,7 @@ impl AppState {
             self.emit_devices_changed();
             if online {
                 crate::chat::flush_queued(self, peer_id);
+                crate::transfer::flush_queued_pushes(self, peer_id);
                 // 共同群里缺的那些：这台设备是"本机连得上的人"，问它一遍。
                 crate::group::sync_with_peer(self, peer_id);
             }
@@ -2407,6 +2492,7 @@ impl AppState {
             // "它上线了"；少了这一句，排队的消息要等用户再发一条才会动（`flush_queued`
             // 里会先试着借一条中转 —— 闸门与限流都在，重复叫是安全的）。
             crate::chat::flush_all_queued(self);
+            crate::transfer::flush_all_queued_pushes(self);
             // 未认证来源的提示不进持久记忆、也不会让设备列表多出可见的行（adopted 不满足
             // `online || paired || seen`），所以不必为它刷新界面 —— 少了它，一条局域网报文
             // 也不能拿 `devices://changed` 当放大器。
@@ -3280,6 +3366,9 @@ impl AppState {
         if to.id == self.own_id || from == self.own_id {
             return;
         }
+        if self.is_blocked(&to.id) || self.is_blocked(from) {
+            return;
+        }
         {
             let mut peers = self.peers.lock();
             let Some(pos) = peers.iter().position(|p| p.id == from) else {
@@ -3850,9 +3939,16 @@ impl AppState {
 /// (used by the share watcher to decide who to notify).
 pub fn visible_peers(state: &Arc<AppState>, targets: &[String]) -> Vec<PeerDevice> {
     let peers = state.peers.lock();
+    let blocked: HashSet<String> = state
+        .config
+        .lock()
+        .blocked_peers
+        .iter()
+        .map(|b| b.id.clone())
+        .collect();
     peers
         .iter()
-        .filter(|p| targets.contains(&p.id))
+        .filter(|p| targets.contains(&p.id) && !blocked.contains(&p.id))
         .cloned()
         .collect()
 }
@@ -4057,6 +4153,9 @@ pub enum IdentityProbe {
     Seen(PeerIdentity),
     Rejected,
     Unreachable,
+    /// 对端明确回了 503 Offline（隐身，或被拉黑后伪装离线）：这是「它此刻选择
+    /// 不在线上」的硬信号，不受本机刚听到过它的宽限缓存影响。
+    Offline,
 }
 
 pub async fn probe_identity(
@@ -4080,6 +4179,9 @@ pub async fn probe_identity(
             };
         }
     };
+    if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+        return IdentityProbe::Offline;
+    }
     let response = match response.error_for_status() {
         Ok(response) => response,
         Err(_) => return IdentityProbe::Unreachable,
@@ -4142,6 +4244,8 @@ pub enum DiscoverOutcome {
     Rejected,
     /// 问不到（连不上、或对端此刻隐身/离线）。**不要再打第二遍**：对端此刻不算在线。
     Unreachable,
+    /// 对端明确回了 503 Offline（隐身，或被拉黑后伪装离线）。
+    Offline,
 }
 
 /// 向一个地址要「你是谁 + 你此刻看得见的设备」（`/discover`，跨网段发现）。
@@ -4182,7 +4286,9 @@ pub async fn fetch_discover(
         | StatusCode::FORBIDDEN
         | StatusCode::NOT_FOUND
         | StatusCode::METHOD_NOT_ALLOWED => return DiscoverOutcome::Fallback,
-        // 503 隐身、5xx：当作问不到，语义与探活一致（非 200 即不在网上）。
+        // 503：对端明确告知自己不在线上（隐身 / 拉黑伪装离线），单独保留以便立刻落离线。
+        StatusCode::SERVICE_UNAVAILABLE => return DiscoverOutcome::Offline,
+        // 其余 5xx：当作问不到，语义与探活一致（非 200 即不在网上）。
         _ => return DiscoverOutcome::Unreachable,
     }
 
@@ -4485,6 +4591,7 @@ async fn probe_addr(
             DiscoverOutcome::Fallback => probe_identity(client, host, port, token).await,
             DiscoverOutcome::Rejected => IdentityProbe::Rejected,
             DiscoverOutcome::Unreachable => IdentityProbe::Unreachable,
+            DiscoverOutcome::Offline => IdentityProbe::Offline,
         },
         None => probe_identity(client, host, port, token).await,
     };
@@ -4536,7 +4643,9 @@ pub async fn probe_peers_once(state: &Arc<AppState>) {
                 // 按需拨）。**有地址的、只有一条借来端点的、以及什么都还没有的**都要进来 ——
                 // 最后那一类（只经中转见过一面、重启后又什么都不剩）在下面只能"借一次"，
                 // 而这正是它的出路所在。
-                !learned.contains(&p.id) && !adopted.contains(&p.id)
+                !learned.contains(&p.id)
+                    && !adopted.contains(&p.id)
+                    && !state.is_blocked(&p.id)
             })
             .filter(|p| p.ip.is_empty() || seen_addr.insert((p.ip.clone(), p.port)))
             .cloned()
@@ -4563,6 +4672,8 @@ pub async fn probe_peers_once(state: &Arc<AppState>) {
             // 有一台链路活着但还欠着消息（那一跳当时没写进去）：每一拍都值得再试一次。
             // 有闸门，重复叫不会叠出一条并发的补发。
             crate::chat::flush_queued(state, &p.id);
+            // 排队等它上线的文件推送也补一次（对端在线、源没变就发邀请；有单飞闸门）。
+            crate::transfer::flush_queued_pushes(state, &p.id);
             // 推送同理：链路活着的时候把"还没落终态的邀请"问一遍，回执丢了就靠这一拍补回来
             // （同样有闸门 —— `PushStore::ask_due` 把同一台设备的节奏按在 20 秒）。
             crate::transfer::reconcile(state, &p.id);
@@ -4671,6 +4782,7 @@ pub async fn probe_peers_once(state: &Arc<AppState>) {
             );
             return;
         }
+        let explicitly_offline = matches!(&probe, IdentityProbe::Offline);
         let seen = match probe {
             IdentityProbe::Seen(identity) => Some(identity),
             _ => None,
@@ -4707,6 +4819,7 @@ pub async fn probe_peers_once(state: &Arc<AppState>) {
                 // 重启），所以**每一拍**都再叫一次 —— 不只是"离线→在线"那一次翻转。闸门在，
                 // 已经在跑的那条不会被叠第二条。
                 crate::chat::flush_queued(state, &p.id);
+                crate::transfer::flush_queued_pushes(state, &p.id);
                 // 推送那笔账也一样补一次（同一批调用点、同一套理由）。
                 crate::transfer::reconcile(state, &p.id);
                 // 顺带确认"配对还活不活着"：本机带着 token 问过去、它答话却说"不认这枚"
@@ -4751,6 +4864,12 @@ pub async fn probe_peers_once(state: &Arc<AppState>) {
                 }
             }
             ProbeStep::Offline => {
+                // 对端明确回 503 Offline（隐身 / 拉黑伪装）：这是它此刻不在线上的硬信号，
+                // 直接清掉“刚听到过它”的宽限缓存，立刻落回离线。普通超时/连不上仍保留
+                // heard 宽限，避免把正在说话的设备误画离线。
+                if explicitly_offline {
+                    state.clear_heard(&p.id);
+                }
                 // **拨不动 ≠ 不在网上**：这一拍问不到它（地址过期、AP 把单播隔开、跨段、
                 // 或者它根本没有可拨的地址），但本机可能一直在收它的消息。那时"在线"
                 // 由入站证据撑着（`HEARD_TTL`），别把一台正在说话的设备画成离线
@@ -4764,11 +4883,14 @@ pub async fn probe_peers_once(state: &Arc<AppState>) {
                 // 直连不通：如果本机认识"愿意替别人中转、又够得着它"的设备，请一台替它开
                 // 条路（F-106）。只在**这一档**发起，而且 `ensure_for` 自带限流（同一台
                 // 设备 30s 一次）—— 直连恢复时上面那一档已经把中转收掉了。
-                let relay_state = Arc::clone(state);
-                let target_id = p.id.clone();
-                tokio::spawn(async move {
-                    crate::relay::ensure_for(&relay_state, &target_id).await;
-                });
+                // 对端明确回 503 时不用借中转（它不是这里够不着，而是主动离线）。
+                if !explicitly_offline {
+                    let relay_state = Arc::clone(state);
+                    let target_id = p.id.clone();
+                    tokio::spawn(async move {
+                        crate::relay::ensure_for(&relay_state, &target_id).await;
+                    });
+                }
             }
             // 地址上回答的是另一台设备：对端换过 device id。别把这一行当成"它在线"
             // ——那正是列表里同一台设备两行（旧行已绑定、新行未绑定）的来源。
@@ -4952,6 +5074,41 @@ mod tests {
             },
             dir.join("config.toml"),
         ))
+    }
+
+    /// F-71：拉黑期间发现/手动添加/地址观察都不能把这一行重建出来；解除后恢复。
+    #[test]
+    fn blocked_peer_is_not_reinserted_until_unblocked() {
+        let state = memory_state();
+        {
+            let mut config = state.config.lock();
+            config.block_peer(crate::config::BlockedPeer {
+                id: "peer-blocked".into(),
+                name: "Blocked".into(),
+                ..Default::default()
+            });
+        }
+        assert!(state.is_blocked("peer-blocked"));
+        state.upsert_peer(&PeerDevice {
+            id: "peer-blocked".into(),
+            name: "Blocked".into(),
+            ip: "10.0.0.2".into(),
+            port: 3890,
+            ..Default::default()
+        });
+        state.observe_verified_addr("peer-blocked", "10.0.0.2", 3890);
+        assert!(state.get_peer("peer-blocked").is_none());
+        assert!(state.is_blocked("peer-blocked"));
+
+        state.config.lock().unblock_peer("peer-blocked");
+        state.upsert_peer(&PeerDevice {
+            id: "peer-blocked".into(),
+            name: "Blocked".into(),
+            ip: "10.0.0.2".into(),
+            port: 3890,
+            ..Default::default()
+        });
+        assert!(state.get_peer("peer-blocked").is_some());
     }
 
     /// mDNS TXT 里的 `fp` 只当展示层去重线索：形状不合法的值丢掉，合法的归一化成小写。

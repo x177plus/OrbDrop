@@ -1,25 +1,33 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Icon from "$lib/components/Icon.svelte";
+  import EmptyState from "$lib/components/EmptyState.svelte";
   import FileTile from "../components/FileTile.svelte";
-  import DownloadRing from "../components/DownloadRing.svelte";
   import LocalTreeNode from "../components/LocalTreeNode.svelte";
+  import BrowseTreeNode from "../components/BrowseTreeNode.svelte";
+  import TreeCollapse from "$lib/components/TreeCollapse.svelte";
+
   import * as store from "../store.svelte";
+  import * as api from "$lib/api";
   import * as chat from "$lib/stores/chat.svelte";
   import * as devices from "$lib/stores/devices.svelte";
   import * as sharesStore from "$lib/stores/shares.svelte";
-  import { fileIcon } from "../util";
   import { createLongPress } from "../longPress";
+  import { handleNameTipClick } from "../nameTip.svelte";
   import { fetchLocalTree, openLocalShareEntry } from "../shareTree";
+  import { tablist } from "$lib/roving";
   import { t } from "$lib/i18n.svelte";
   import type { BrowseDownload, FilesSeg } from "../store.svelte";
-  import type { InboxEntry, PeerShareItem, ShareItem, TreeEntry } from "$lib/types";
+  import { formatFileSize, receivedFileMeta, shareUnavailable, shareUnavailableHint, shareWriteAllowed } from "$lib/types";
+  import type { InboxEntry, PeerDevice, PeerShareItem, ShareItem, TreeEntry } from "$lib/types";
 
   const seg = $derived(store.currentSeg());
   const inbox = $derived(store.getInbox());
   const invites = $derived(store.pendingInvites());
   const transfers = $derived(store.activeTransfers());
   const activeDownloads = $derived(store.activeBrowseDownloads());
+  /** 与底部「文件」页签共用同一个未处理数：待接收 + 进行中（推送与浏览下载）。 */
+  const inboxOpenCount = $derived(store.fileOpenCount());
   /** 「传输」页签数的是**两路**：会话里的推送 + 浏览里正在下的对端文件。 */
   const transferCount = $derived(transfers.length + activeDownloads.length);
   const inboxState = $derived(store.inboxState());
@@ -29,6 +37,10 @@
   const localLoading = $derived(sharesStore.isSharesLoading());
   const localError = $derived(sharesStore.getSharesError());
   const shareAccess = $derived(store.getShareAccess());
+  const browseDevices = $derived(devices.getDevices().filter((d) => d.connected));
+  const connectedDevices = $derived(devices.getDevices().filter((d) => d.connected));
+  const hasActiveBroadcast = $derived(localShares.some((s) => s.broadcastEnabled && !shareUnavailable(s)));
+  const noLiveBroadcast = $derived(hasActiveBroadcast && connectedDevices.length === 0);
 
   const SEGS: { id: FilesSeg; label: string }[] = [
     { id: "inbox", label: "收件" },
@@ -36,11 +48,11 @@
     { id: "browse", label: "浏览" },
   ];
 
-  /** 段角标：收件把「待接收」与进行中的传输一起数（它们都是没处理完的文件）；本机数共享项；浏览恒 0。 */
+  /** 段角标：收件数「待接收」与进行中的传输（不含已接收，已接收只在列表小标题显示）；本机数共享项；浏览数可浏览设备。 */
   function segCount(id: FilesSeg): number {
-    if (id === "inbox") return inbox.length + invites.length + transferCount;
+    if (id === "inbox") return inboxOpenCount;
     if (id === "local") return localShares.length;
-    return 0;
+    return browseDevices.length;
   }
 
   /** 本机段进入时拉一次清单与权限状态；从系统授权页回来时重读权限。 */
@@ -87,7 +99,12 @@
   async function setBroadcast(s: ShareItem, enabled: boolean): Promise<void> {
     try {
       await sharesStore.toggleBroadcast(s.id, enabled);
-      store.toast(enabled ? t("已开启广播") : t("已停止广播该共享项"), enabled ? "share" : "lock");
+      const label = enabled
+        ? (connectedDevices.length > 0
+          ? t("已开启广播 · 自动广播至 {names}", { names: connectedDevices.map(devices.deviceShortName).join(t("、")) })
+          : t("已开启广播 · 暂无长连接设备，请在设备列表建立连接"))
+        : t("已停止广播该共享项");
+      store.toast(label, enabled ? "share" : "lock");
     } catch (e) {
       store.failed(t("切换广播"), e);
     }
@@ -136,22 +153,29 @@
     return st;
   }
 
-  /** 展开 / 收起共享项根这一层；第一次展开时拉 `/tree`（失败也保持展开，把原话露出来）。 */
-  async function toggleLocalTree(s: ShareItem): Promise<void> {
-    if (!s.isDir) return;
-    const st = ensureLocalTree(s.id);
-    st.expanded = !st.expanded;
-    if (!st.expanded || st.loaded || st.loading) return;
+  /** 拉共享项根那一层；失败时保留错误边界（界面只显示「读取目录失败 + 重试」）。 */
+  async function loadLocalRoot(shareId: string): Promise<void> {
+    const st = ensureLocalTree(shareId);
+    if (st.loading) return;
     st.loading = true;
     st.error = null;
     try {
-      st.entries = await fetchLocalTree(s.id, "");
+      st.entries = await fetchLocalTree(shareId, "");
       st.loaded = true;
     } catch (e) {
       st.error = e instanceof Error ? e.message : String(e);
     } finally {
       st.loading = false;
     }
+  }
+
+  /** 展开 / 收起共享项根这一层；第一次展开时拉 `/tree`（失败也保持展开，显示可重试的失败行）。 */
+  async function toggleLocalTree(s: ShareItem): Promise<void> {
+    if (!s.isDir || shareUnavailable(s)) return;
+    const st = ensureLocalTree(s.id);
+    st.expanded = !st.expanded;
+    if (!st.expanded || st.loaded || st.loading) return;
+    await loadLocalRoot(s.id);
   }
 
   /** 删除后重拉共享项根那一层（展开状态与已加载标记保持不变）。 */
@@ -176,6 +200,44 @@
     if (s) store.openSheet({ kind: "shareActions", shareId: s.id });
   });
 
+  /** 收件长按：移动端没有右键，文件操作表就是这一行的上下文菜单。 */
+  let pressingInbox = $state<string | null>(null);
+  let pressedInbox: InboxEntry | null = null;
+  let inboxLongPressed = false;
+  const inboxPress = createLongPress(() => {
+    pressingInbox = null;
+    inboxLongPressed = true;
+    const f = pressedInbox;
+    pressedInbox = null;
+    if (f) store.openSheet({ kind: "fileActions", entry: f });
+  });
+
+  function startInboxPress(e: PointerEvent, f: InboxEntry): void {
+    pressingInbox = f.path;
+    pressedInbox = f;
+    inboxLongPressed = false;
+    inboxPress.start(e);
+  }
+
+  function endInboxPress(): void {
+    pressingInbox = null;
+    inboxPress.end();
+  }
+
+  /** 短按：直接用系统应用打开；长按才打开操作表（保存 / 复制 / 删除）。 */
+  async function openInbox(f: InboxEntry): Promise<void> {
+    if (inboxLongPressed) {
+      inboxLongPressed = false;
+      return;
+    }
+    if (inboxPress.consumed()) return;
+    try {
+      await api.openPath(f.path);
+    } catch (e) {
+      store.toast(t("打开失败：{error}", { error: e instanceof Error ? e.message : String(e) }));
+    }
+  }
+
   function startSharePress(e: PointerEvent, s: ShareItem): void {
     pressingShare = s.id;
     pressedShare = s;
@@ -190,6 +252,10 @@
   /** 短按共享项根：目录展开 / 收起，文件用系统应用打开。 */
   function activateLocalShare(s: ShareItem): void {
     if (sharePress.consumed()) return;
+    if (shareUnavailable(s)) {
+      store.toast(shareUnavailableHint(s));
+      return;
+    }
     if (s.isDir) {
       void toggleLocalTree(s);
       return;
@@ -205,37 +271,12 @@
     }
   }
 
-  /** 字节 → 短文本（与桌面端 `fmtBytes` 同口径：收件行里只要够短）。 */
-  function fmtBytes(n: number): string {
-    if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
-    if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-    if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
-    return `${n} B`;
-  }
-
-  /**
-   * 收件行的时间：原型那份是 mock 里写死的「今天 10:22」，真数据只给一个 epoch 毫秒，
-   * 所以按本地时区现算（今天 / 昨天给短时，更早给月-日）。
-   */
-  function shortTime(at: number): string {
-    const d = new Date(at);
-    const now = new Date();
-    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    if (d.toDateString() === now.toDateString()) return t("今天 {time}", { time: hm });
-    const yesterday = new Date(now);
-    yesterday.setDate(now.getDate() - 1);
-    if (d.toDateString() === yesterday.toDateString()) return t("昨天 {time}", { time: hm });
-    return t("{month}月{day}日", { month: d.getMonth() + 1, day: d.getDate() });
-  }
-
   /**
    * 收件行的副行。`from` 在本机自己下载的那些上是空串（后端只在推送落盘时写发送方目录名），
    * 空的那一段就地省掉 —— 原型里这一列永远有值，真数据不一定。
    */
   function inboxMeta(f: InboxEntry): string {
-    return [f.from, f.isDir ? t("文件夹") : fmtBytes(f.size), shortTime(f.modified)]
-      .filter((s) => s !== "")
-      .join(" · ");
+    return receivedFileMeta(f.from, f.isDir, f.size, f.modified);
   }
 
   /** 进度条宽度：后端给的是 0–100 的百分数，夹一道免得越界把条画穿。 */
@@ -252,9 +293,10 @@
 
   // 只有**长连接**设备能浏览（F-25）：对端的共享项只发给与它保持长连接的设备，没建链的
   // 设备根本没有可列的东西。判据与桌面端 `App.svelte` 那个 `browsers` 完全一样 ——
-  // 两端说同一句话：芯片/标签在不在，本身就是那一档状态（`connected` 已蕴含 `paired`）。
-  const browseDevices = $derived(devices.getDevices().filter((d) => d.connected));
+  // 两端说同一句话：设备选择器在不在，本身就是那一档状态（`connected` 已蕴含 `paired`）。
   const browsePeer = $derived(store.getBrowsePeer());
+  /** 选择器里展示的设备：`browsePeer` 还没落定时先借第一台，避免首帧没有摘要而跳一下。 */
+  const browseDevice = $derived(browseDevices.find((d) => d.id === browsePeer) ?? browseDevices[0] ?? null);
   const shares = $derived(store.browseSharesOf());
   const browseState = $derived(store.browseState());
 
@@ -276,47 +318,29 @@
 
   /** 共享项那一行的副行：目录给直接子项数，文件给大小；拿不到时退回中性说法（不报 0 B）。 */
   function shareMeta(s: PeerShareItem): string {
-    if (!s.isDir) return typeof s.size === "number" ? fmtBytes(s.size) : t("单个文件");
+    if (shareUnavailable(s)) return t("路径不可用，已暂停对外共享");
+    if (!s.isDir) return typeof s.size === "number" ? formatFileSize(s.size) : t("单个文件");
     return typeof s.itemCount === "number" ? t("{n} 项", { n: s.itemCount }) : t("文件夹");
   }
 
-  /**
-   * 共享项被点。还没展开过就去拉一层；拉回来是空的（或对端自己报了 0 个子项）就照原型
-   * 的 `browseNoop` 给同一句提示 —— 空目录在界面上与"点坏了"长得一样，得有句话。
-   */
-  function toggleShare(s: PeerShareItem): void {
-    const kids = store.browseChildrenOf(s.id);
-    if (kids === undefined) {
-      if (s.itemCount === 0) {
-        store.toast(t("这是一个空目录"));
-        return;
-      }
-      void store.toggleShare(s.id);
-      return;
-    }
-    if (kids.length === 0) {
-      store.toast(t("这是一个空目录"));
-      return;
-    }
-    void store.toggleShare(s.id);
-  }
-
-  /**
-   * 第二层点不动：store 的 `browseChildren` 以共享项 id 为键（一层就够移动端用），
-   * 往下再钻没有数据可拿，所以照原型 `browseNoop` 那一档给提示。
-   */
-  function nestedNoop(): void {
-    store.toast(t("这是一个空目录"));
-  }
-
-  /** 嵌套行的缩进：原型 `flattenNodes` 是按深度算的（12 + depth * 20），长度同样走 `--u`
-      缩放 —— 别写死 px，宽视口上整列都放大了，只有缩进不跟，层级看着会挤平。 */
+  /** 本机共享项根层状态行的缩进：按深度算（16 + depth * 20），长度走 `--u` 缩放。 */
   function indent(depth: number, base = 0): string {
-    return `padding-left:calc(${12 + base + depth * 20} * var(--u))`;
+    return `padding-left:calc(${16 + base + depth * 20} * var(--u))`;
   }
 </script>
 
-<div class="seg" role="tablist" aria-label={t("文件视图")}>
+{#snippet browseTriggerSummary(device: PeerDevice)}
+  <span class="device-tile"><Icon name="devices" /></span>
+  <span class="fmain">
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <span class="fname2" title={devices.deviceShortName(device)} onclick={(e) => handleNameTipClick(e, devices.deviceShortName(device))}>{devices.deviceShortName(device)}</span>
+    <span class="fmeta device-meta"><span class="num">{device.ip}:{device.port}</span></span>
+  </span>
+  <span class="device-count">{t("{total} 台", { total: browseDevices.length })}</span>
+{/snippet}
+
+<div class="seg" role="tablist" aria-label={t("文件视图")} use:tablist>
   {#each SEGS as s (s.id)}
     <button
       class="seg-item"
@@ -336,7 +360,7 @@
   <div class="body">
     {#if invites.length}
       <div class="sec">
-        <div class="sec-label"><span>{t("待接收")}</span><span class="num">{t("{n} 个", { n: invites.length })}</span></div>
+        <div class="sec-label"><span>{t("待接收")}</span></div>
         <div class="stack">
           {#each invites as inv (inv.msg.id)}
             <!-- 发送方名字取设备名：原型那条 mock 带了 `fromName`，真实的文件消息里只有 peerId。 -->
@@ -348,7 +372,9 @@
               <div class="pend-body">
                 <FileTile name={inv.msg.name} isDir={inv.msg.isDir} />
                 <span class="fmain">
-                  <span class="fname2">{inv.msg.name}</span>
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                  <span class="fname2" onclick={(e) => handleNameTipClick(e, inv.msg.name)}>{inv.msg.name}</span>
                   <span class="fmeta">{t("{size} · 保存到收件目录", { size: inv.msg.size || t("文件") })}</span>
                 </span>
               </div>
@@ -374,13 +400,15 @@
          每行的副行写明（发送至 / 接收自 / 下载自），空的时候整段不画。 -->
     {#if transferCount}
       <div class="sec">
-        <div class="sec-label"><span>{t("进行中")}</span><span class="num">{t("{n} 个", { n: transferCount })}</span></div>
+        <div class="sec-label"><span>{t("进行中")}</span></div>
         <div class="card list">
           {#each transfers as item (item.id)}
             <div class="trow">
               <div class="t-top">
                 <FileTile name={item.name} isDir={item.isDir} />
-                <span class="t-name">{item.name}</span>
+                <!-- svelte-ignore a11y_click_events_have_key_events -->
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <span class="t-name" onclick={(e) => handleNameTipClick(e, item.name)}>{item.name}</span>
                 <span class="t-pct num">{pctOf(item.pct)}%</span>
               </div>
               <div class="t-bar"><i style="width:{pctOf(item.pct)}%"></i></div>
@@ -392,7 +420,7 @@
                 </span>
                 <!-- 原型这里按状态给「取消」按钮或「已完成」；取消整批要 batchId（这条路上拿不到，
                      本阶段不做），而 activeTransfers 只给还在动的行，所以右边换 store 写好的状态文案。 -->
-                <span class="num">{item.status}</span>
+                <span>{item.status}</span>
               </div>
             </div>
           {/each}
@@ -402,7 +430,9 @@
             <div class="trow">
               <div class="t-top">
                 <FileTile name={d.name} isDir={false} />
-                <span class="t-name">{d.name}</span>
+                <!-- svelte-ignore a11y_click_events_have_key_events -->
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <span class="t-name" onclick={(e) => handleNameTipClick(e, d.name)}>{d.name}</span>
                 <span class="t-pct num">{d.total > 0 ? `${downloadPct(d)}%` : ""}</span>
               </div>
               <div class="t-bar" class:indet={d.total <= 0} class:paused={d.status === "paused"}>
@@ -410,10 +440,10 @@
               </div>
               <div class="t-meta">
                 <span>{t("下载自 {name}", { name: devices.peerShortName(d.peerId) })}</span>
-                <span class="num">
+                <span>
                   {d.status === "paused" ? t("已暂停") + " · " : ""}{d.total > 0
-                    ? `${fmtBytes(d.received)} / ${fmtBytes(d.total)}`
-                    : fmtBytes(d.received)}
+                    ? `${formatFileSize(d.received)} / ${formatFileSize(d.total)}`
+                    : formatFileSize(d.received)}
                 </span>
               </div>
             </div>
@@ -426,33 +456,41 @@
       <div class="sec-label"><span>{t("已接收文件")}</span><span class="num">{t("{n} 个", { n: inbox.length })}</span></div>
       <div class="card list">
         {#if inboxState.error}
-          <!-- 原型这一档没有异步（列表是 mock）；真数据在后端失败时要如实露出原话，不吞。 -->
-          <div class="empty">
-            <Icon name="x" />
-            <p>{t("读取收件目录失败")}</p>
-            <p class="es">{inboxState.error}</p>
-          </div>
+          <EmptyState framed={false} icon="warning" title={t("读取收件目录失败")}>
+            {#snippet children()}
+              <button class="btn btn-secondary btn-sm" type="button" onclick={() => void store.loadInbox()}>{t("重试")}</button>
+            {/snippet}
+          </EmptyState>
         {:else if inboxState.loading && !inbox.length}
-          <div class="empty"><Icon name="inbox" /><p>{t("正在读取收件目录…")}</p></div>
+          <EmptyState framed={false} loading title={t("正在读取收件目录…")} />
         {:else if !inbox.length}
-          <div class="empty">
-            <Icon name="inbox" />
-            <p>{t("还没有收到的文件")}</p>
-            <p class="es">{t("收到推送并同意后，文件会落到收件目录并出现在这里。")}</p>
-          </div>
+          <EmptyState
+            framed={false}
+            icon="inbox"
+            title={t("还没有收到的文件")}
+            sub={t("收到推送并同意后，文件会落到收件目录并出现在这里。")}
+          />
         {:else}
           {#each inbox as f (f.path)}
             <button
               class="frow"
+              class:is-pressing={pressingInbox === f.path}
               type="button"
-              onclick={() => store.openSheet({ kind: "fileActions", entry: f })}
+              onpointerdown={(e) => startInboxPress(e, f)}
+              onpointermove={(e) => inboxPress.move(e)}
+              onpointerup={endInboxPress}
+              onpointercancel={endInboxPress}
+              onpointerleave={endInboxPress}
+              oncontextmenu={(e) => e.preventDefault()}
+              onclick={() => void openInbox(f)}
             >
-              <FileTile name={f.name} isDir={f.isDir} />
+              <FileTile name={f.name} isDir={f.isDir} path={f.path} version={`${f.size}:${f.modified}`} />
               <span class="fmain">
-                <span class="fname2">{f.name}</span>
+                <!-- svelte-ignore a11y_click_events_have_key_events -->
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <span class="fname2" onclick={(e) => handleNameTipClick(e, f.name)}>{f.name}</span>
                 <span class="fmeta">{inboxMeta(f)}</span>
               </span>
-              <span class="fgo" aria-hidden="true"><Icon name="more" cls="ic-fill" /></span>
             </button>
           {/each}
         {/if}
@@ -509,34 +547,37 @@
     <div class="sec">
       <div class="sec-label">
         <span>{t("本机共享")}</span>
-        <span class="num">{t("{n} 项", { n: localShares.length })}</span>
+        {#if noLiveBroadcast}
+          <span class="sec-note" title={t("暂无长连接设备，请在设备列表建立连接")}>{t("暂无长连接设备，请在设备列表建立连接")}</span>
+        {/if}
       </div>
       <div class="card list">
         {#if localError}
-          <div class="empty">
-            <Icon name="x" />
-            <p>{t("读取共享项失败")}</p>
-            <p class="es">{localError}</p>
-          </div>
+          <EmptyState framed={false} icon="warning" title={t("读取共享项失败")}>
+            {#snippet children()}
+              <button class="btn btn-secondary btn-sm" type="button" onclick={() => void sharesStore.loadShares()}>{t("重试")}</button>
+            {/snippet}
+          </EmptyState>
         {:else if localLoading && !localShares.length}
-          <div class="empty"><Icon name="folder" /><p>{t("正在读取共享项…")}</p></div>
+          <EmptyState framed={false} loading title={t("正在读取共享项…")} />
         {:else if !localShares.length}
-          <div class="empty">
-            <Icon name="folder" />
-            <p>{t("还没有共享项")}</p>
-            <p class="es">
-              {t("点「添加共享项」选择手机上的文件或文件夹；打开广播后，已连接设备就能看到。")}
-            </p>
-          </div>
+          <EmptyState
+            framed={false}
+            icon="folder"
+            title={t("还没有共享项")}
+            sub={t("点「添加共享项」选择手机上的文件或文件夹；打开广播后，已连接设备就能看到。")}
+          />
         {:else}
           {#each localShares as s (s.id)}
             {@const st = localTree(s.id)}
-            <div class="litem">
+            {@const unavailable = shareUnavailable(s)}
+            {@const unavailableHint = unavailable ? shareUnavailableHint(s) : ""}
+            <div class="litem" class:is-unavailable={unavailable}>
               <div class="lrow" class:is-pressing={pressingShare === s.id}>
                 <button
                   class="lmain"
                   type="button"
-                  aria-expanded={s.isDir ? st.expanded : undefined}
+                  aria-expanded={s.isDir && !unavailable ? st.expanded : undefined}
                   oncontextmenu={(e) => e.preventDefault()}
                   onpointerdown={(e) => startSharePress(e, s)}
                   onpointermove={(e) => sharePress.move(e)}
@@ -546,46 +587,65 @@
                   onclick={() => activateLocalShare(s)}
                 >
                   <span class="chev" class:open={st.expanded} aria-hidden="true">
-                    {#if s.isDir}<Icon name="chev" />{/if}
+                    {#if s.isDir && !unavailable}<Icon name="chev" />{/if}
                   </span>
-                  <FileTile name={s.name} isDir={s.isDir} />
+                  {#if unavailable}
+                    <span class="ftile material is-unavailable"><Icon name="warning" /></span>
+                  {:else}
+                    <FileTile name={s.name} isDir={s.isDir} />
+                  {/if}
                   <span class="fmain">
-                    <span class="fname2">{s.name}</span>
+                    <!-- svelte-ignore a11y_click_events_have_key_events -->
+                    <!-- svelte-ignore a11y_no_static_element_interactions -->
+                    <span class="fname2" onclick={(e) => handleNameTipClick(e, s.name)}>{s.name}</span>
                     <span class="fmeta">
-                      {shareAccess && !shareAccess.granted ? t("权限未授予") : shareMeta(s)}
+                      {unavailable
+                        ? unavailableHint
+                        : shareAccess && !shareAccess.granted ? t("权限未授予") : shareMeta(s)}{#if !shareWriteAllowed(s)} · {t("只读")}{/if}
                     </span>
                     <span class="lpath" title={s.path}>{s.path}</span>
                   </span>
                 </button>
-                <label class="switch" aria-label={t("广播")}>
+                <label class="switch" title={unavailable ? unavailableHint : t("向设备广播")}>
                   <input
                     type="checkbox"
                     checked={s.broadcastEnabled}
+                    disabled={unavailable}
+                    aria-label={t("广播")}
                     onchange={(e) => void setBroadcast(s, e.currentTarget.checked)}
                   />
                   <span class="track"></span>
                 </label>
               </div>
-              {#if s.isDir && st.expanded}
-                <div class="ltree">
-                  {#if st.loading}
-                    <div class="node" style={indent(1, 27)}>
-                      <span class="fname2" style="color:var(--muted)">{t("加载中…")}</span>
-                    </div>
-                  {:else if st.error}
-                    <div class="node" style={indent(1, 27)}>
-                      <span class="fname2" style="color:var(--warn)">{st.error}</span>
-                    </div>
-                  {:else if st.entries.length === 0}
-                    <div class="node" style={indent(1, 27)}>
-                      <span class="fname2" style="color:var(--muted)">{t("空目录")}</span>
-                    </div>
-                  {:else}
-                    {#each st.entries as entry (entry.name)}
-                      <LocalTreeNode shareId={s.id} {entry} level={1} refreshSignal={treeRefresh} />
-                    {/each}
-                  {/if}
-                </div>
+              {#if s.isDir && !unavailable}
+                <TreeCollapse open={st.expanded}>
+                  <div class="ltree">
+                    {#if st.loading}
+                      <div class="noderow">
+                        <div class="node" style={indent(1, 27)}>
+                          <span class="fname2" style="color:var(--muted)">{t("加载中…")}</span>
+                        </div>
+                      </div>
+                    {:else if st.error}
+                      <div class="noderow">
+                        <div class="node tree-err" style={indent(1, 27)}>
+                          <span class="fname2">{t("读取目录失败")}</span>
+                          <button class="btn btn-ghost btn-sm" type="button" onclick={() => void loadLocalRoot(s.id)}>{t("重试")}</button>
+                        </div>
+                      </div>
+                    {:else if st.loaded && st.entries.length === 0}
+                      <div class="noderow">
+                        <div class="node" style={indent(1, 27)}>
+                          <span class="fname2" style="color:var(--muted)">{t("空目录")}</span>
+                        </div>
+                      </div>
+                    {:else if st.loaded}
+                      {#each st.entries as entry (entry.name)}
+                        <LocalTreeNode shareId={s.id} {entry} level={1} refreshSignal={treeRefresh} />
+                      {/each}
+                    {/if}
+                  </div>
+                </TreeCollapse>
               {/if}
             </div>
           {/each}
@@ -595,119 +655,70 @@
   </div>
 {:else if !browseDevices.length}
   <div class="body">
-    <div class="empty">
-      <Icon name="devices" />
-      <p>{t("没有处于长连接的设备")}</p>
-      <p class="es">{t("在「设备」页选一台已配对的 PC 点「连接」，建立长连接后就能浏览它共享的目录。")}</p>
-    </div>
+    <EmptyState
+      icon="devices"
+      title={t("没有处于长连接的设备")}
+      sub={t("在「设备」页选一台已配对的 PC 点「连接」，建立长连接后就能浏览它共享的目录。")}
+    />
   </div>
 {:else}
   <div class="body">
-    <div class="chips">
-      {#each browseDevices as d (d.id)}
-        <button
-          class="chip"
-          class:active={browsePeer === d.id}
-          type="button"
-          onclick={() => void store.selectBrowsePeer(d.id)}
-        >
-          <Icon name="devices" />{devices.deviceShortName(d)}
-        </button>
-      {/each}
-    </div>
+    {#if browseDevice}
+      <div class="device-pick">
+        {#if browseDevices.length > 1}
+          <button
+            class="device-trigger"
+            type="button"
+            aria-haspopup="dialog"
+            aria-label={t("切换浏览设备：{name}", { name: devices.deviceShortName(browseDevice) })}
+            onclick={() => store.openSheet({ kind: "browsePeer" })}
+          >
+            {@render browseTriggerSummary(browseDevice)}
+            <span class="device-caret" aria-hidden="true"><Icon name="chev" /></span>
+          </button>
+        {:else}
+          <div class="device-trigger is-static">
+            {@render browseTriggerSummary(browseDevice)}
+          </div>
+        {/if}
+      </div>
+    {/if}
     <div class="card list">
       {#if browseState.error}
-        <div class="empty">
-          <Icon name="x" />
-          <p>{t("读取共享项失败")}</p>
-          <p class="es">{browseState.error}</p>
-        </div>
-      {:else if browseState.loading || browsePeer === null}
-        <!-- 还没选中任何设备时也按"读取中"画：这一帧之后 `$effect` 就会替用户选第一台。 -->
-        <div class="empty"><Icon name="folder" /><p>{t("正在读取共享项…")}</p></div>
+        <EmptyState framed={false} icon="warning" title={t("读取共享项失败")}>
+          {#snippet children()}
+            <button class="btn btn-secondary btn-sm" type="button" onclick={() => void store.loadBrowseShares()}>{t("重试")}</button>
+          {/snippet}
+        </EmptyState>
+      {:else if browsePeer === null || (browseState.loading && !shares.length)}
+        <!-- 还没选中任何设备时也按"读取中"画：这一帧之后 `$effect` 就会替用户选第一台。
+             已列出共享项时刷新（上传/删除后）保持原树不动，只在数据回来后就地更新。 -->
+        <EmptyState framed={false} loading title={t("正在读取共享项…")} />
       {:else if !shares.length}
-        <div class="empty">
-          <Icon name="folder" />
-          <p>{t("对方还没有共享项")}</p>
-          <p class="es">{t("对方把目录拖入 OrbDrop 并开启广播后，就会出现在这里。")}</p>
-        </div>
-      {:else}
-        {#each shares as s (s.id)}
-          {@const kids = store.browseChildrenOf(s.id)}
-          {@const open = !!kids && kids.length > 0}
-          {@const dl = store.browseDownloadOf(s.id, "")}
-          <div class="noderow" class:has-dl={!s.isDir}>
-            <button
-              class="node"
-              class:open
-              type="button"
-              style={indent(0)}
-              aria-expanded={s.isDir ? open : undefined}
-              onclick={() =>
-                s.isDir
-                  ? toggleShare(s)
-                  : void store.activateBrowseEntry(s.id, "", s.name, s.size)}
-            >
-              <span class="ntile" class:folder={s.isDir}>
-                <Icon name={s.isDir ? "folder" : fileIcon(s.name, false)} />
-              </span>
-              <span class="fmain">
-                <span class="fname2">{s.name}</span>
-                <span class="fmeta">{shareMeta(s)}</span>
-              </span>
-              {#if s.isDir}
-                <span class="chev" aria-hidden="true"><Icon name="chev" /></span>
-              {/if}
-            </button>
-            {#if !s.isDir}
-              <DownloadRing
-                status={dl?.status ?? "idle"}
-                received={dl?.received ?? 0}
-                total={dl?.total ?? 0}
-                error={dl?.error ?? null}
-                name={s.name}
-                onToggle={() => void store.toggleBrowseDownload(s.id, "", s.name, s.size)}
-              />
-            {/if}
-          </div>
-          {#if kids && kids.length > 0}
-            {#each kids as c (c.name)}
-              {@const cdl = store.browseDownloadOf(s.id, c.name)}
-              <div class="noderow" class:has-dl={!c.isDir}>
-                <button
-                  class="node"
-                  type="button"
-                  style={indent(1)}
-                  onclick={() =>
-                    c.isDir
-                      ? nestedNoop()
-                      : void store.activateBrowseEntry(s.id, c.name, c.name, c.size)}
-                >
-                  <span class="ntile" class:folder={c.isDir}>
-                    <Icon name={c.isDir ? "folder" : fileIcon(c.name, false)} />
-                  </span>
-                  <span class="fmain">
-                    <span class="fname2">{c.name}</span>
-                    <span class="fmeta">{c.isDir ? "" : fmtBytes(c.size)}</span>
-                  </span>
-                  {#if c.isDir}
-                    <span class="chev" aria-hidden="true"><Icon name="chev" /></span>
-                  {/if}
-                </button>
-                {#if !c.isDir}
-                  <DownloadRing
-                    status={cdl?.status ?? "idle"}
-                    received={cdl?.received ?? 0}
-                    total={cdl?.total ?? 0}
-                    error={cdl?.error ?? null}
-                    name={c.name}
-                    onToggle={() => void store.toggleBrowseDownload(s.id, c.name, c.name, c.size)}
-                  />
-                {/if}
-              </div>
-            {/each}
-          {/if}
-        {/each}
+        <EmptyState
+          framed={false}
+          icon="folder"
+          title={t("对方还没有共享项")}
+          sub={t("对方把目录拖入 OrbDrop 并开启广播后，就会出现在这里。")}
+        />
+      {:else if browsePeer !== null}
+        {#key browsePeer}
+          {#each shares as s (s.id)}
+            <BrowseTreeNode
+              peerId={browsePeer}
+              shareId={s.id}
+              name={s.name}
+              isDir={s.isDir}
+              size={s.size}
+              path=""
+              level={0}
+              meta={shareMeta(s)}
+              unavailable={shareUnavailable(s)}
+              writeAllowed={shareWriteAllowed(s)}
+              refreshSignal={store.browseRefreshToken()}
+            />
+          {/each}
+        {/key}
       {/if}
     </div>
   </div>

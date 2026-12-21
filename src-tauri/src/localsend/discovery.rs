@@ -484,6 +484,11 @@ fn dispatch_datagram(
     if fingerprint.is_empty() || fingerprint == own_fingerprint {
         return;
     }
+    let announced_id = super::id_for_fingerprint(&fingerprint);
+    if state.is_blocked(&announced_id) {
+        debug!(%announced_id, "忽略已拉黑设备的 LocalSend 公告");
+        return;
+    }
     if info.port == 0 {
         debug!(peer = %source, "忽略端口为 0 的 LocalSend 公告");
         return;
@@ -540,8 +545,13 @@ fn dispatch_datagram(
                         let now = Instant::now();
                         // 身份以**握手证书**为准：第三方实现可能把设备 UUID 之类的值填在
                         // `fingerprint` 里（见 `super::announced_pin`），那个值不是证书指纹。
+                        let registered_id = super::id_for_fingerprint(&reg.fingerprint);
+                        if state.is_blocked(&registered_id) {
+                            debug!(%registered_id, "LocalSend register 身份已被拉黑，忽略登记");
+                            return;
+                        }
                         state.localsend.upsert(super::LocalSendPeer {
-                            id: super::id_for_fingerprint(&reg.fingerprint),
+                            id: registered_id,
                             fingerprint: reg.fingerprint,
                             alias: reg.info.alias,
                             device_model: reg.info.device_model,

@@ -3,6 +3,7 @@
   import * as store from "../store.svelte";
   import * as devices from "$lib/stores/devices.svelte";
   import { t } from "$lib/i18n.svelte";
+  import { onEnterSubmit } from "$lib/keyboard";
 
   // 移动端的「设备备注」底板 —— 与桌面端那一张（`App.svelte` 的 `remarkState` 对话框）同一件事、
   // 同一套规则：只写本机 `config.toml` 的 `deviceRemarks`，不发给对端、也不改对方的设备名。
@@ -51,7 +52,7 @@
   <p class="field-hint">{t("当前设备名：{name}", { name: rawName })}</p>
   <div class="field">
     <label for="remarkInput">{t("备注")}</label>
-    <input class="input" id="remarkInput" maxlength="24" placeholder={t("例如：客厅台式机")} bind:value={value} />
+    <input class="input" id="remarkInput" maxlength="24" placeholder={t("例如：客厅台式机")} enterkeyhint="done" bind:value={value} onkeydown={(e) => onEnterSubmit(e, () => void save(), !busy && !!d)} />
     <p class="field-hint">
       {t("设好之后设备页那一行显示成「备注(设备名)」，会话与标题只写备注本身；留空保存即清除。")}
     </p>

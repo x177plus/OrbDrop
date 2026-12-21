@@ -10,7 +10,7 @@
   --fg: #111922;
   --ink: #111922;
   --muted: #667384;
-  --dim: #98a4b3;
+  --dim: #687382;
 
   --border: #e3e9f0;
   --line: #e3e9f0;
@@ -51,6 +51,60 @@
   --sp-2-deep: #076743;
   --sp-3: #7a5af8;
   --sp-3-deep: #5b3fd0;
+
+  /* ── Typography ────────────────────────────────────────────────────────────
+     One UI family for every piece of interface text: titles, labels, body,
+     buttons and form controls. Use mono only for machine data (IP/port, path,
+     size, timestamp, counter, shortcut, pairing code). `display` and `body`
+     remain as semantic aliases so existing components do not need a mass
+     selector rewrite; they resolve to the same family on every platform. */
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, "PingFang SC", "HarmonyOS Sans SC",
+    "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", "Microsoft YaHei",
+    system-ui, sans-serif;
+  --font-display: var(--font-ui);
+  --font-body: var(--font-ui);
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code",
+    "JetBrains Mono", "Roboto Mono", Menlo, Consolas, monospace;
+
+  /* Four weights only. 500 = secondary emphasis, 600 = row titles/labels/buttons,
+     700 = page titles and strong numeric emphasis. */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+
+  /* Desktop type scale. Android scales the same roles in mobile.css. */
+  --fs-badge: 10px;
+  --fs-micro: 11px;
+  --fs-caption: 12px;
+  --fs-label: 12px;
+  --fs-body: 13px;
+  --fs-title: 14px;
+  --fs-heading: 16px;
+  --fs-page: 20px;
+  --fs-code-sm: 18px;
+  --fs-code: 26px;
+
+  /* Legacy aliases used by existing component styles. Keep them pointing at
+     roles; do not reintroduce raw px in feature CSS. */
+  --fs-xxs: var(--fs-caption);
+  --fs-xs: var(--fs-label);
+  --fs-sm: var(--fs-body);
+  --fs-md: var(--fs-title);
+  --fs-lg: var(--fs-heading);
+
+  --lh-tight: 1.2;
+  --lh-display: 1.12;
+  --lh-title: 1.5;
+  --lh-compact: 1.4;
+  --lh-body: 1.55;
+  --ls-none: 0;
+  --ls-tight: -0.01em;
+  --ls-tight-strong: -0.02em;
+  --ls-wide: 0.015em;
+  --ls-caps: 0.06em;
+  --ls-code: 0.14em;
 
   /* Shape / control / motion roles. UI code consumes roles, not ad-hoc px. */
   --radius-control: 8px;

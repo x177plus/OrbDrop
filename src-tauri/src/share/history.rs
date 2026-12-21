@@ -461,7 +461,7 @@ fn under(path: &str, prefix: &str) -> bool {
 }
 
 fn is_internal(path: &str) -> bool {
-    path.contains(".orbdrop-part") || path.contains(".orbdrop-old-")
+    crate::server::share_path_has_internal_temp_component(path)
 }
 
 fn norm(path: &str) -> String {

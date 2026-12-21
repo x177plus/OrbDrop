@@ -35,7 +35,6 @@
   "电池优化：{status}。系统那一层（自启动 / 后台活动）与通知横幅都在这里检查 —— 留在默认档时，应用在后台会被系统冻结：通知栏那条「OrbDrop 正在运行」还挂着，对端却已经看不到你了。": "Battery optimization: {status}. The system-level parts (autostart / background activity) and notification banners are checked here — while left at the default, the app is frozen in the background: the “OrbDrop is running” notification stays up, yet peers can no longer see you.",
   "当前版本 v{version}": "Current version v{version}",
   "下载完会打开系统安装器，需要你确认一次安装（非系统应用不能静默安装）。": "When the download finishes the system installer opens and you confirm the install once (apps outside the system can't install silently).",
-  "这是一个空目录": "This folder is empty",
   "文件视图": "File views",
   "待接收": "Pending",
   "{n} 个": {
@@ -105,7 +104,6 @@
   "替够不着彼此的设备和同群成员转发数据，会占用本机上行带宽。": "Forwards data for devices and group members that can't reach each other; uses this device's upload bandwidth.",
   "与局域网里的 LocalSend 设备互相发现、互传文件；设备不配对，普通文件仍需确认。": "Discovers and exchanges files with LocalSend devices on the LAN; devices are not paired, and ordinary files still need confirmation.",
   "还没有中转流量。": "No relay traffic yet.",
-  "关闭后对局域网隐身。": "When off, this device is invisible on the LAN.",
   "电池优化：{status}。留在默认档时系统会在后台冻结应用。": "Battery optimization: {status}. At the default setting the system freezes the app in the background.",
   "默认关闭。打开且本机在线时，会加入 UDP 53317 组播，与局域网里的 LocalSend 设备互相发现并收发消息/文件；离线时自动停止，关掉后不再监听。LocalSend 设备不配对、不进聊天群，只走一对一；文本和图片始终自动接收，普通文件仍需确认。": "Off by default. When on and this device is online, it joins the UDP 53317 multicast group to discover and exchange messages and files with LocalSend devices on the LAN; it stops automatically while offline and stops listening once turned off. LocalSend devices are never paired and never join chat groups — only one-to-one conversations; text and images are always accepted automatically, while ordinary files still need confirmation."
 }

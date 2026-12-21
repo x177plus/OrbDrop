@@ -1,16 +1,20 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
   import { peerTree } from '$lib/api';
   import { getPeerSharesState, loadPeerShares } from '$lib/stores/peers.svelte';
   import { peerDownloadActive, peerDownloadOf, peerDownloadPct, togglePeerDownloadPause } from '$lib/stores/peerDownloads.svelte';
   import { deviceShortName } from '$lib/stores/devices.svelte';
-  import { shareMeta } from '$lib/types';
+  import { shareMeta, shareUnavailable, shareWriteAllowed } from '$lib/types';
   import type { PeerDevice, PeerShareItem, TreeEntry } from '$lib/types';
   import { dragOut } from '$lib/dragOut';
   import TreeNode from './TreeNode.svelte';
   import Icon from '$lib/components/Icon.svelte';
+  import EmptyState from '$lib/components/EmptyState.svelte';
+  import FileIcon from '$lib/components/FileIcon.svelte';
   import { t } from '$lib/i18n.svelte';
+  import { isKeyboardClick } from '$lib/keyboard';
+  import { roving } from '$lib/roving';
 
   let {
     device,
@@ -40,7 +44,10 @@
   const shares = $derived(getPeerSharesState(device.id));
 
   $effect(() => {
-    if (refreshToken) void reloadShares();
+    // 只跟刷新序号走：reloadShares 会读/写 treeStates、refreshSignal，
+    // 若在 effect 里直接追踪，会把自身触发的树状态变化当成新依赖，刷新一次就自激成死循环。
+    const token = refreshToken;
+    if (token) untrack(() => void reloadShares());
   });
 
   function treeState(shareId: string): ShareTree {
@@ -127,6 +134,7 @@
   }
 
   async function toggleShare(share: PeerShareItem) {
+    if (shareUnavailable(share)) return;
     const st = treeState(share.id);
     if (share.isDir && !st.loaded && !st.loading) {
       await loadShareRoot(share.id);
@@ -146,49 +154,62 @@
   function openCtx(e: MouseEvent, share: PeerShareItem) {
     e.preventDefault();
     e.stopPropagation();
-    dispatchCtx(e, { shareId: share.id, path: '', isDir: share.isDir, size: share.size ?? 0, name: share.name });
+    dispatchCtx(e, { shareId: share.id, path: '', isDir: share.isDir, size: share.size ?? 0, name: share.name, writeAllowed: shareWriteAllowed(share) });
   }
 
-  function dispatchCtx(e: MouseEvent, item: { shareId: string; path: string; isDir: boolean; size: number; name: string }) {
+  function dispatchCtx(e: MouseEvent, item: { shareId: string; path: string; isDir: boolean; size: number; name: string; writeAllowed?: boolean }) {
     document.dispatchEvent(new CustomEvent('od:ctx', {
       detail: { x: e.clientX, y: e.clientY, kind: 'peer', peerId: device.id, ...item }
     }));
   }
 
-  /** 双击共享项根那一行：目录 = 展开/收起；文件 = 下载中暂停/继续，否则打开。 */
-  function shareDblClick(e: MouseEvent, share: PeerShareItem) {
+  /** 打开/展开共享项根行：目录展开或收起；文件下载中暂停/继续，否则打开。 */
+  function activateShareRoot(share: PeerShareItem) {
+    if (shareUnavailable(share)) {
+      onToast(t('路径不可用，已暂停对外共享'));
+      return;
+    }
     if (share.isDir) {
-      e.preventDefault();
-      e.stopPropagation();
       void toggleShare(share);
       return;
     }
     const dl = peerDownloadOf(device.id, share.id, '');
     if (dl && (dl.status === 'running' || dl.status === 'paused')) {
-      void toggleShareDownload(e, share);
+      void toggleShareDownload(share);
       return;
     }
-    e.preventDefault();
-    e.stopPropagation();
     document.dispatchEvent(new CustomEvent('od:open-peer', {
       detail: { peerId: device.id, shareId: share.id, path: '', name: share.name, isDir: false },
     }));
   }
 
-  /** 双击共享项根那一行（文件）：下载中 → 暂停，已暂停 → 继续。 */
-  async function toggleShareDownload(e: MouseEvent, share: PeerShareItem) {
-    if (share.isDir) return;
-    const dl = peerDownloadOf(device.id, share.id, '');
-    if (!dl || (dl.status !== 'running' && dl.status !== 'paused')) return;
+  /** 双击共享项根那一行：目录 = 展开/收起；文件 = 下载中暂停/继续，否则打开。 */
+  function shareDblClick(e: MouseEvent, share: PeerShareItem) {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.ua-rowchev')) return;
     e.preventDefault();
     e.stopPropagation();
+    activateShareRoot(share);
+  }
+
+  /** 键盘激活整行按钮（`detail === 0`）：鼠标单击仍留给双击手势。 */
+  function shareOpenClick(e: MouseEvent, share: PeerShareItem) {
+    if (!isKeyboardClick(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    activateShareRoot(share);
+  }
+
+  /** 文件共享项根：下载中 → 暂停，已暂停 → 继续。 */
+  async function toggleShareDownload(share: PeerShareItem) {
+    if (share.isDir || shareUnavailable(share)) return;
+    const dl = peerDownloadOf(device.id, share.id, '');
+    if (!dl || (dl.status !== 'running' && dl.status !== 'paused')) return;
     const result = await togglePeerDownloadPause(device.id, share.id, '');
     if (result === 'missing') onToast(t('这项已不在下载中'));
     else if (result === 'error') onToast(t('暂停 / 继续下载失败'));
   }
 
-  const ICON_FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
-  const ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h8l5 5v13H6V3Z"/></svg>';
 </script>
 
 {#if !headless}
@@ -220,35 +241,39 @@
 {/if}
 
 {#if shares.error}
-  <div class="empty">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>
-    </svg>
-    <p>{shares.error}</p>
-    <p class="e-sub">{t('对方只把开了广播的共享项发给长连接设备；确认双方仍在长连接状态后重试。')}</p>
-  </div>
+  <EmptyState
+    icon="warning"
+    title={t('读取共享项失败')}
+    sub={t('对方只把开了广播的共享项发给长连接设备；确认双方仍在长连接状态后重试。')}
+  >
+    {#snippet children()}
+      <button class="btn btn-secondary btn-sm" type="button" onclick={() => void reloadShares()}>{t('重试')}</button>
+    {/snippet}
+  </EmptyState>
 {:else if shares.loading && !shares.loaded}
-  <div class="empty"><p>{t('正在读取「{name}」的共享项…', { name: deviceName })}</p></div>
+  <EmptyState loading framed={false} title={t('正在读取「{name}」的共享项…', { name: deviceName })} />
 {:else if shares.items.length === 0}
-  <div class="empty">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v11Z"/>
-    </svg>
-    <p>{t('对方还没有向本机广播共享项')}</p>
-    <p class="e-sub">{t('对方在「本机」标签里打开某个共享项的广播开关后，这里会自动出现。')}</p>
-  </div>
+  <EmptyState
+    icon="folder"
+    title={t('对方还没有向本机广播共享项')}
+    sub={t('对方在「本机」标签里打开某个共享项的广播开关后，这里会自动出现。')}
+  />
 {:else}
-  <ul class="share-list">
+  <ul class="share-list" use:roving={{ mode: 'tree' }}>
     {#each shares.items as share (share.id)}
       {@const ts = treeState(share.id)}
+      {@const unavailable = shareUnavailable(share)}
       {@const dl = peerDownloadOf(device.id, share.id, '')}
-      {@const dlActive = !share.isDir && peerDownloadActive(dl)}
-      {@const dlPaused = !share.isDir && dl?.status === 'paused'}
+      {@const dlActive = !unavailable && !share.isDir && peerDownloadActive(dl)}
+      {@const dlPaused = !unavailable && !share.isDir && dl?.status === 'paused'}
       {@const dlPct = peerDownloadPct(dl)}
+      {@const metaText = unavailable ? t('路径不可用，已暂停对外共享') : shareMeta(share.isDir, share.itemCount, share.size)}
+      {@const metaIsSize = !unavailable && !share.isDir && typeof share.size === 'number'}
       <li
         class="share-item"
         class:folder={share.isDir}
         class:open={ts.expanded}
+        class:is-unavailable={unavailable}
         oncontextmenu={(e) => openCtx(e, share)}
       >
         <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -263,54 +288,62 @@
           data-od-path=""
           data-od-name={share.name}
           data-od-isdir={share.isDir ? 'true' : 'false'}
-          title={dlPaused
-            ? t('已暂停 · 双击继续「{name}」', { name: share.name })
-            : dl?.status === 'running'
-              ? t('双击暂停「{name}」', { name: share.name })
-              : share.isDir
-                ? t('双击展开「{name}」', { name: share.name })
-                : t('双击打开「{name}」', { name: share.name })}
+          title={unavailable
+            ? t('路径不可用，已暂停对外共享')
+            : dlPaused
+              ? t('已暂停 · 双击继续「{name}」', { name: share.name })
+              : dl?.status === 'running'
+                ? t('双击暂停「{name}」', { name: share.name })
+                : share.isDir
+                  ? t('双击展开「{name}」', { name: share.name })
+                  : t('双击打开「{name}」', { name: share.name })}
           ondblclick={(e) => shareDblClick(e, share)}
           use:dragOut={{ source: { peerId: device.id, shareId: share.id, path: '', name: share.name, isDir: share.isDir }, onMessage: onToast }}
         >
-          {#if share.isDir}
-            <button class="ua-rowchev" class:open={ts.expanded} type="button" onclick={() => toggleShare(share)} aria-label={t('展开')}>
+          {#if share.isDir && !unavailable}
+            <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+            <span class="ua-rowchev" class:open={ts.expanded} aria-hidden="true" onclick={(e) => { e.stopPropagation(); void toggleShare(share); }}>
               <Icon name="chev" />
-            </button>
+            </span>
           {/if}
-          <span class="f-icon">{@html share.isDir ? ICON_FOLDER : ICON_FILE}</span>
-          <div class="s-main">
-            <div class="s-name">{share.name}</div>
-            <div class="s-meta"><span class="num">{shareMeta(share.isDir, share.itemCount, share.size)}</span></div>
-          </div>
-          {#if !share.isDir}
-            <button
-              class="ua-iconbtn ua-file-more"
-              type="button"
-              aria-label={t('共享项操作')}
-              title={t('共享项操作')}
-              onclick={(e) => {
-                e.stopPropagation();
-                dispatchCtx(e, { shareId: share.id, path: '', isDir: share.isDir, size: share.size ?? 0, name: share.name });
-              }}
-            >
-              <Icon name="more" />
-            </button>
-          {/if}
+          <button
+            class="row-open"
+            type="button"
+            tabindex="-1"
+            data-roving-row
+            data-roving-level="0"
+            data-drag-handle
+            aria-expanded={share.isDir && !unavailable ? ts.expanded : undefined}
+            onclick={(e) => shareOpenClick(e, share)}
+          >
+            <span class="f-icon material" class:folder={share.isDir} class:is-unavailable={unavailable}>
+              {#if unavailable}<Icon name="warning" />{:else}<FileIcon name={share.name} isDir={share.isDir} size={20} />{/if}
+            </span>
+            <div class="s-main">
+              <div class="s-name">{share.name}</div>
+              <div class="s-meta">
+                <span class:num={metaIsSize}>{metaText}</span>
+                {#if !shareWriteAllowed(share)}<span class="ro-tag">{t('只读')}</span>{/if}
+              </div>
+            </div>
+          </button>
         </div>
 
-        {#if share.isDir}
-          <div class="tree">
+        {#if share.isDir && !unavailable}
+          <div class="tree" aria-hidden={!ts.expanded}>
             <div class="tree-inner">
               {#if ts.loading}
                 <div class="node"><span class="n-name" style="color:var(--muted)">{t('加载中…')}</span></div>
               {:else if ts.error}
-                <div class="node"><span class="n-name" style="color:var(--warn)">{ts.error}</span></div>
+                <div class="node tree-err">
+                  <span class="n-name">{t('读取目录失败')}</span>
+                  <button class="btn btn-ghost btn-sm" type="button" onclick={() => void loadShareRoot(share.id)}>{t('重试')}</button>
+                </div>
               {:else if ts.expanded && ts.entries.length === 0}
                 <div class="node"><span class="n-name" style="color:var(--muted)">{t('空目录')}</span></div>
               {:else if ts.expanded}
                 {#each ts.entries as entry (entry.name)}
-                  <TreeNode shareId={share.id} {entry} level={1} peerId={device.id} {refreshSignal} shareName={share.name} />
+                  <TreeNode shareId={share.id} {entry} level={1} peerId={device.id} {refreshSignal} shareName={share.name} writeAllowed={shareWriteAllowed(share)} />
                 {/each}
               {/if}
             </div>

@@ -48,7 +48,13 @@ fn hermetic_bc_exe() -> std::path::PathBuf {
 /// 未定义行为，这里让第一个到达的用例设、其余复用）。
 fn isolate_data_dir() {
     static INIT: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
-        let dir = std::env::temp_dir().join(format!("orbdrop_it_data_{}", std::process::id()));
+        // 目录名带随机后缀：只用 pid 时，上一次测试进程异常退出留下的
+        // credentials.dat 会在 pid 被系统复用后污染新一轮测试（表现为设备莫名"已配对"）。
+        let dir = std::env::temp_dir().join(format!(
+            "orbdrop_it_data_{}_{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&dir).expect("建临时数据目录");
         std::env::set_var("ORBDROP_DATA_DIR", &dir);
     });
@@ -945,7 +951,7 @@ fn free_ports(n: usize) -> Vec<u16> {
 /// 多设备推送（F-50）：一次选择、**一份清单**、每台各有一条邀请。
 ///
 /// 与单台推送的区别只有三件事，这里盯的正是它们：
-/// - **失败隔离**：一台离线就地失败（F-53，不排队），另外两台照走；
+/// - **失败隔离**：一台离线先排队（不再当场失败），另外两台照走；
 /// - **一份清单**：两台收到的邀请内容一字不差（不是各建一份，落盘路径也就一致）；
 /// - **整批的实时状态**：每台的成败/在途都落在同一批快照里，批次活到最后一台结束。
 ///
@@ -1026,23 +1032,23 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
     .expect("两台在线：整批该发出去");
     let batch_id = view.batch_id.clone();
 
-    // ── 每台各有独立状态：离线那台当场失败（F-53），其余两台在等 ──
+    // ── 每台各有独立状态：离线那台先排队（等它上线再发），其余两台在等 ──
     assert_eq!(
         (view.targets.len(), view.waiting, view.failed),
-        (3, 2, 1),
-        "3 台目标：2 台在等、1 台离线失败"
+        (3, 3, 0),
+        "3 台目标：2 台在等同意、1 台排队等上线"
     );
     let offline = view
         .targets
         .iter()
         .find(|t| t.peer_id == "device-mdd")
         .expect("离线那一行还在");
-    assert_eq!(offline.state, "failed");
+    assert_eq!(offline.state, "queued");
     assert!(
-        offline.error.as_deref().unwrap_or("").contains("不在网上"),
-        "失败原因要说清是离线：{:?}",
-        offline.error
+        offline.error.is_none() && !offline.invite_id.is_empty(),
+        "排队目标没有错误，且拿着之后要用的邀请号"
     );
+    let offline_invite = offline.invite_id.clone();
     let invite_b = view
         .targets
         .iter()
@@ -1102,8 +1108,8 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
             if shot.targets.iter().any(|t| t.state == "sending") {
                 assert_eq!(
                     (shot.done, shot.waiting, shot.failed),
-                    (0, 2, 1),
-                    "传的过程中：成功 0 · 等待 2 · 失败 1"
+                    (0, 3, 0),
+                    "传的过程中：成功 0 · 等待 2 · 失败 0（离线那台也算等待）"
                 );
                 assert!(shot.received > 0 && shot.total > 0, "聚合进度该往前走");
                 saw_sending = true;
@@ -1126,7 +1132,7 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
         state_a
             .push
             .batch_snapshot(&batch_id)
-            .map(|shot| (shot.done, shot.waiting, shot.failed) == (1, 1, 1))
+            .map(|shot| (shot.done, shot.waiting, shot.failed) == (1, 2, 0))
             .unwrap_or(false)
     })
     .await;
@@ -1160,11 +1166,13 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
     //    宽限期（对端的回执可能还在路上，链路回来之后的对账也要先找得到这批），
     //    这样"对面其实收完了、本机写着失败"才纠正得回来（`transfer::apply_push_states`）。
     //    可观察的契约于是是"全部落终态 + 批次到点才被清扫掉"。 ──
+    // 离线排队的那台：用户手动取消（否则它会一直等在队列里）。
+    transfer::cancel_push(&state_a, &offline_invite).expect("取消排队目标");
     wait_until("整批都落终态", || {
         state_a
             .push
             .batch_snapshot(&batch_id)
-            .map(|shot| shot.waiting == 0 && shot.done == 2)
+            .map(|shot| shot.waiting == 0 && shot.done == 2 && shot.failed == 1)
             .unwrap_or(false)
     })
     .await;
@@ -1178,11 +1186,11 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
         "按邀请号也找得到 —— 对账答案要落到这一行上"
     );
 
-    // ── 一台都派不出去 = 单台那条"就地失败"（F-53）：整体报错，界面弹提示、不建卡片 ──
+    // ── 设备都不存在（没有任何可排队/可派发的目标）→ 整体报错，界面弹提示、不建卡片 ──
     let err = transfer::push_paths(
         state_a.clone(),
         vec![src.to_string_lossy().to_string()],
-        vec!["device-mdd".into(), "device-missing".into()],
+        vec!["device-missing".into(), "device-missing-2".into()],
         None,
         None,
     )
@@ -1201,6 +1209,243 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
     let _ = std::fs::remove_dir_all(&src);
     let _ = std::fs::remove_dir_all(&save_b);
     let _ = std::fs::remove_dir_all(&save_c);
+}
+
+/// 离线文件推送：对端离线先排队；重启后从 `push_out` 恢复队列；对端上线且源未变 →
+/// 自动重发邀请并把文件送过去。
+#[tokio::test]
+async fn offline_file_push_queues_survives_restart_and_sends_when_peer_comes_online() {
+    let dir = std::env::temp_dir().join(format!("orbdrop_it_qpush_{}", uuid::Uuid::new_v4()));
+    let src_dir = dir.join("src");
+    let save_a = dir.join("save_a");
+    let save_b = dir.join("save_b");
+    for d in [&src_dir, &save_a, &save_b] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let file = src_dir.join("queued.txt");
+    std::fs::write(&file, b"hello queued").unwrap();
+
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let id_a = format!("device-qa-{suffix}");
+    let id_b = format!("device-qb-{suffix}");
+    let ports = free_ports(2);
+    let (port_a, port_b) = (ports[0], ports[1]);
+    let state_a = make_state(port_a, &id_a, "PC-QA", save_a.clone());
+    let state_b = make_state(port_b, &id_b, "PC-QB", save_b.clone());
+    state_b.config.lock().auto_accept_paired = true;
+    let token = format!("{suffix}{suffix}");
+    credential::set_peer(&id_b, &token).unwrap();
+    credential::set_peer(&id_a, &token).unwrap();
+    let port_a = orbdrop_lib::server::start_server_loopback(state_a.clone(), port_a)
+        .await
+        .expect("A server");
+    let port_b = orbdrop_lib::server::start_server_loopback(state_b.clone(), port_b)
+        .await
+        .expect("B server");
+    let peer = |id: &str, name: &str, port: u16, online: bool, paired: bool| PeerDevice {
+        id: id.into(),
+        name: name.into(),
+        ip: if online { "127.0.0.1".into() } else { String::new() },
+        port: if online { port } else { 0 },
+        online,
+        paired,
+        auto_connect: false,
+        paused: false,
+        relay: None,
+    };
+    state_a.add_peer_book(peer(&id_b, "PC-QB", 0, false, true));
+    state_b.add_peer_book(peer(&id_a, "PC-QA", port_a, true, true));
+
+    let view = transfer::push_paths(
+        state_a.clone(),
+        vec![file.to_string_lossy().to_string()],
+        vec![id_b.clone()],
+        None,
+        None,
+    )
+    .await
+    .expect("离线目标应排队，不该报错");
+    assert_eq!(
+        (view.targets.len(), view.waiting, view.failed, view.targets[0].state),
+        (1, 1, 0, "queued"),
+        "对端离线 → 目标进「等待发送」队列"
+    );
+    let batch_id = view.batch_id.clone();
+    let invite_id = view.targets[0].invite_id.clone();
+    assert!(state_a.push.job(&invite_id).is_some(), "排队任务留在 store 里");
+    assert_eq!(state_a.push.job_status(&invite_id).as_deref(), Some("queued"));
+
+    // 模拟重启：丢掉内存里的批次/任务，再从 push_out 恢复。
+    state_a.push.batches.lock().clear();
+    state_a.push.jobs.lock().clear();
+    let restored = orbdrop_lib::transfer::push_job::restore_outbound(&state_a);
+    assert!(restored >= 1, "上次没走完的排队任务要被捡回来");
+    let shot = state_a.push.batch_snapshot(&batch_id).expect("重启后批次还在");
+    assert_eq!(shot.targets[0].state, "queued");
+    assert_eq!(
+        state_a.push.job_status(&invite_id).as_deref(),
+        Some("queued"),
+        "恢复的 job 状态也是排队"
+    );
+
+    // 对端上线（地址已知 + online 从 false 翻到 true → 触发补发）。
+    state_a.upsert_peer(&PeerDevice {
+        id: id_b.clone(),
+        name: "PC-QB".into(),
+        ip: "127.0.0.1".into(),
+        port: port_b,
+        online: false,
+        paired: true,
+        auto_connect: false,
+        paused: false,
+        relay: None,
+    });
+    state_a.set_peer_online(&id_b, true);
+    let expected = save_b.join("PC-QA").join("queued.txt");
+    wait_until("对端上线后收到离线期间排队的文件", || {
+        std::fs::read(&expected)
+            .map(|b| b == b"hello queued")
+            .unwrap_or(false)
+    })
+    .await;
+    wait_until("发送方批次走到已送达", || {
+        state_a
+            .push
+            .batch_snapshot(&batch_id)
+            .map(|s| s.waiting == 0 && s.done == 1 && s.failed == 0)
+            .unwrap_or(false)
+    })
+    .await;
+
+    orbdrop_lib::server::stop_server(&state_a).await;
+    orbdrop_lib::server::stop_server(&state_b).await;
+    credential::remove_peer(&id_a).ok();
+    credential::remove_peer(&id_b).ok();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 排队期间源文件变了（监视没抓到的那条路：发邀请前还会再重建清单核对一次）→
+/// 对端上线也不发，直接把这一批取消并清掉任务。
+#[tokio::test]
+async fn offline_file_push_cancels_when_source_changes_before_peer_online() {
+    let dir = std::env::temp_dir().join(format!("orbdrop_it_qchange_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("changing.txt");
+    std::fs::write(&file, b"v1").unwrap();
+
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let id_a = format!("device-qc-{suffix}");
+    let id_b = format!("device-qd-{suffix}");
+    let port_a = free_port();
+    let dead_port = free_port();
+    let state_a = make_state(port_a, &id_a, "PC-QC", dir.join("save"));
+    state_a.add_peer_book(PeerDevice {
+        id: id_b.clone(),
+        name: "PC-QD".into(),
+        ip: String::new(),
+        port: 0,
+        online: false,
+        paired: true,
+        auto_connect: false,
+        paused: false,
+        relay: None,
+    });
+    let view = transfer::push_paths(
+        state_a.clone(),
+        vec![file.to_string_lossy().to_string()],
+        vec![id_b.clone()],
+        None,
+        None,
+    )
+    .await
+    .expect("离线目标应排队");
+    let batch_id = view.batch_id.clone();
+    let invite_id = view.targets[0].invite_id.clone();
+
+    // 卸掉实时监视，隔离出"对端上线时复核源"这道闸门（例如应用关掉期间源被改过）。
+    transfer::watch::unwatch(&state_a, &batch_id);
+    std::fs::write(&file, vec![b'x'; 256]).unwrap();
+
+    state_a.upsert_peer(&PeerDevice {
+        id: id_b.clone(),
+        name: "PC-QD".into(),
+        ip: "127.0.0.1".into(),
+        port: dead_port,
+        online: false,
+        paired: true,
+        auto_connect: false,
+        paused: false,
+        relay: None,
+    });
+    state_a.set_peer_online(&id_b, true);
+
+    wait_until("源变化后排队推送被取消", || {
+        state_a
+            .push
+            .batch_snapshot(&batch_id)
+            .map(|s| {
+                s.targets[0].state == "cancelled"
+                    && s.targets[0]
+                        .error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("源文件已变化"))
+            })
+            .unwrap_or(false)
+    })
+    .await;
+    assert!(state_a.push.job(&invite_id).is_none(), "取消后排队任务要清掉");
+    assert!(
+        !state_a.push.out.snapshot().0.iter().any(|j| j.id == invite_id),
+        "落盘的排队任务也清掉"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 对端标着在线、但邀请根本送不到（线路抖了一下）：普通推送应退回「等待发送」，
+/// 不再把这一台直接落成失败。
+#[tokio::test]
+async fn an_undelivered_invite_falls_back_to_the_offline_queue() {
+    let dir = std::env::temp_dir().join(format!("orbdrop_it_qretry_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("retry.txt");
+    std::fs::write(&file, b"retry me").unwrap();
+
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let id_a = format!("device-qe-{suffix}");
+    let id_b = format!("device-qf-{suffix}");
+    let state_a = make_state(free_port(), &id_a, "PC-QE", dir.join("save"));
+    state_a.add_peer_book(PeerDevice {
+        id: id_b.clone(),
+        name: "PC-QF".into(),
+        ip: "127.0.0.1".into(),
+        port: free_port(),
+        online: true,
+        paired: false,
+        auto_connect: false,
+        paused: false,
+        relay: None,
+    });
+    let view = transfer::push_paths(
+        state_a.clone(),
+        vec![file.to_string_lossy().to_string()],
+        vec![id_b.clone()],
+        None,
+        None,
+    )
+    .await
+    .expect("在线目标照常建批");
+    let batch_id = view.batch_id.clone();
+    wait_until("送不到邀请后目标退回排队", || {
+        state_a
+            .push
+            .batch_snapshot(&batch_id)
+            .map(|s| s.targets[0].state == "queued" && s.waiting == 1 && s.failed == 0)
+            .unwrap_or(false)
+    })
+    .await;
+    // 收掉队列任务与源监视，别让临时目录删掉后的监视事件悬着。
+    transfer::cancel_push(&state_a, &view.targets[0].invite_id).ok();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 多选推送（F-50）：选中的几项合并成**一条**推送 —— 对端只收到一张邀请卡、只同意一次，
@@ -2176,6 +2421,7 @@ fn button_tasks_without_a_tokio_runtime_do_not_panic() {
             root: None,
             callback: Some(("127.0.0.1".into(), 1)),
             responder: None,
+            accepted: false,
         });
     orbdrop_lib::transfer::accept_invite(state.clone(), "nort-invite", None, None).expect("accept");
 
@@ -2363,18 +2609,23 @@ async fn pairing_stops_at_paired_until_the_user_clicks_connect() {
         "对端自动重连必须被拒（本机保持断开）"
     );
 
-    // 4) 对端点"连接"（manual=1）：放行，并结束本机的暂停。
-    orbdrop_lib::ws::ensure_link_now(&state_a, "device-ab");
-    wait_until("对端点连接必须能连上", || {
+    // 4) 对端点"连接"：先走 /link/request 同意制；B 接受后暂停才撤销，A 随即拨号。
+    let request_id = orbdrop_lib::link::request(&state_a, "device-ab").expect("A 发起连接请求");
+    wait_until("A 的连接请求挂到 B 界面", || {
+        state_b.link.has_incoming(&request_id)
+    })
+    .await;
+    orbdrop_lib::link::accept(&state_b, &request_id).expect("B 接受连接请求");
+    wait_until("对端接受后必须能连上", || {
         state_a.ws.has_connection("device-ab") && state_b.ws.has_connection("device-aa")
     })
     .await;
     assert!(
         !state_b.ws.is_paused("device-aa"),
-        "对端显式请求连接 → 本机暂停结束"
+        "对端接受连接请求 → 本机暂停结束"
     );
 
-    // 5) manual 只算一次：上面 A 是"手动"拨上来的，B 再断开后不能因为 A 的循环
+    // 5) manual 只算一次：上面 A 是经同意后拨上来的，B 再断开后不能因为 A 的循环
     //    还在跑就替 B 撤销暂停（否则 B 的「断开」又被悄悄推翻）。
     state_b.ws.pause("device-aa");
     wait_until("断开 must drop", || {
@@ -2541,7 +2792,8 @@ async fn long_connection_is_restored_after_a_restart() {
 /// 又连上了"）。
 ///
 /// 所以这里验三件事：暂停**落盘**（`paused`）、重启后被读回并挡住对端的自动拨号
-/// （403），以及"对端的人真的点了「连接」"这条正路照旧通（`manual=1` 结束本机暂停）。
+/// （403），以及"对端的人真的点了「连接」"这条正路照旧通（经 `/link/request` 本机接受后
+/// 撤销暂停）。
 #[tokio::test]
 async fn a_disconnect_also_survives_a_restart_against_the_peers_memory() {
     let tag = &uuid::Uuid::new_v4().simple().to_string()[..8];
@@ -2666,8 +2918,13 @@ async fn a_disconnect_also_survives_a_restart_against_the_peers_memory() {
         "被拨号的一端不该顺手把「要这条链」写回来"
     );
 
-    // ---- 正路照旧：对端的人点「连接」→ `manual=1` → 本机的暂停结束 ----
-    orbdrop_lib::ws::ensure_link_now(&state_b, &id_a);
+    // ---- 正路照旧：对端的人点「连接」→ `/link/request` → 本机接受 → 恢复链路 ----
+    let request_id = orbdrop_lib::link::request(&state_b, &id_a).expect("B 发起连接请求");
+    wait_until("B 的连接请求挂到重启后的 A 界面", || {
+        state_a2.link.has_incoming(&request_id)
+    })
+    .await;
+    orbdrop_lib::link::accept(&state_a2, &request_id).expect("A 接受连接请求");
     wait_until("对端点「连接」→ 恢复链路", || {
         state_a2.ws.has_connection(&id_b) && state_b.ws.has_connection(&id_a)
     })
@@ -2801,7 +3058,7 @@ async fn auto_restore_connects_once_the_peer_shows_up() {
 /// 对端点过「断开」= **明确拒绝**：本机的自动重拨必须停手（不再每分钟去敲一次 ——
 /// 那永远敲不出连接），并把理由留给界面。
 ///
-/// 恢复有两条路：对端点「连接」拨过来，或本机点「连接」（`manual=1` 会替它结束暂停）。
+/// 恢复有两条路：对端点「连接」经 `/link/request` 获得本机接受，或本机点「连接」。
 #[tokio::test]
 async fn a_peer_that_said_disconnect_stops_the_retry_loop() {
     let tag = &uuid::Uuid::new_v4().simple().to_string()[..8];
@@ -2879,9 +3136,14 @@ async fn a_peer_that_said_disconnect_stops_the_retry_loop() {
         })
     );
 
-    // 恢复：本机点「连接」（`manual=1` 会替对端结束它自己的暂停）。
+    // 恢复：本机点「连接」→ `/link/request` 送到对端 → 对端接受后撤销它的暂停并拨通。
     state_a.ws.resume(&id_b);
-    orbdrop_lib::ws::ensure_link_now(&state_a, &id_b);
+    let request_id = orbdrop_lib::link::request(&state_a, &id_b).expect("A 发起连接请求");
+    wait_until("A 的连接请求挂到 B 界面", || {
+        state_b.link.has_incoming(&request_id)
+    })
+    .await;
+    orbdrop_lib::link::accept(&state_b, &request_id).expect("B 接受连接请求");
     wait_until("点连接必须能连回来", || {
         state_a.ws.has_connection(&id_b) && state_b.ws.has_connection(&id_a)
     })

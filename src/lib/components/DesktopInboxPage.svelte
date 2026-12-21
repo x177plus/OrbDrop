@@ -1,23 +1,31 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
+  import EmptyState from '$lib/components/EmptyState.svelte';
+  import FileIcon from '$lib/components/FileIcon.svelte';
   import * as chat from '$lib/stores/chat.svelte';
+  import { activePeerDownloads, peerDownloadPct } from '$lib/stores/peerDownloads.svelte';
   import { getDevices } from '$lib/stores/devices.svelte';
   import { getSettings, loadSettings } from '$lib/stores/settings.svelte';
-  import { fsList, openPath } from '$lib/api';
-  import type { ChatFileMsg, FsEntry } from '$lib/types';
+  import { listInbox, openPath } from '$lib/api';
+  import InboxTreeNode from './InboxTreeNode.svelte';
+  import { formatFileSize, type ChatFileMsg, type InboxEntry } from '$lib/types';
   import { t } from '$lib/i18n.svelte';
+  import { roving } from '$lib/roving';
 
   let {
     refresh = 0,
     onToast,
     onAcceptInvite,
     onRejectInvite,
+    onCounts,
   }: {
     refresh?: number;
     onToast: (msg: string) => void;
     onAcceptInvite: (inviteId: string) => void;
     onRejectInvite: (inviteId: string) => void;
+    /** 面板顶栏的文件摘要按段取数：收件段报「待接收 / 进行中 / 已接收」给 App。 */
+    onCounts?: (pending: number, active: number, received: number) => void;
   } = $props();
 
   interface PendingRow {
@@ -30,11 +38,13 @@
     id: string;
     name: string;
     isDir: boolean;
-    dir: 'in' | 'out';
+    dir: 'in' | 'out' | 'download';
     who: string;
     pct: number;
     received: number;
     total: number;
+    /** 对端下载还没拿到总大小：不显示百分比，进度条走不确定态。 */
+    indeterminate?: boolean;
     status: string;
   }
 
@@ -72,27 +82,41 @@
           pct: Math.min(100, Math.max(0, Math.round(item.pct))),
           received: item.received,
           total: item.bytes,
-          status: chat.fileStatusText(item, item.peerId),
+          status: chat.fileTransferStatusText(item),
         });
       }
+    }
+    // 浏览里点下来的对端文件：进度由 `browse://download` 事件推来（与移动端同一份口径）。
+    for (const d of activePeerDownloads()) {
+      out.push({
+        id: `peer:${d.key}`,
+        name: d.name || t('单个文件'),
+        isDir: false,
+        dir: 'download',
+        who: chat.deviceNameOf(d.peerId),
+        pct: peerDownloadPct(d),
+        received: d.received,
+        total: d.total,
+        indeterminate: d.total <= 0,
+        status:
+          d.total > 0
+            ? `${d.status === 'paused' ? `${t('已暂停')} · ` : ''}${formatFileSize(d.received)} / ${formatFileSize(d.total)}`
+            : d.status === 'paused'
+              ? `${t('已暂停')} · ${formatFileSize(d.received)}`
+              : formatFileSize(d.received),
+      });
     }
     return out;
   });
 
-  let received = $state<FsEntry[]>([]);
+  let received = $state<InboxEntry[]>([]);
   let receivedDir = $state('');
   let receivedLoading = $state(false);
   let receivedError = $state<string | null>(null);
 
-  function fmtBytes(n: number): string {
-    if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
-    if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-    if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
-    return `${n} B`;
-  }
-
   async function loadReceived(): Promise<void> {
-    receivedLoading = true;
+    // 初次加载才显示占位；刷新时保留现有树，否则展开状态会被整块卸载。
+    if (received.length === 0) receivedLoading = true;
     receivedError = null;
     try {
       if (!getSettings()) await loadSettings();
@@ -102,11 +126,7 @@
         received = [];
         return;
       }
-      const listing = await fsList(dir);
-      received = listing.entries
-        .slice()
-        .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name))
-        .slice(0, 12);
+      received = (await listInbox()).slice(0, 12);
     } catch (e) {
       received = [];
       const err = e as { message?: string } | Error;
@@ -122,16 +142,9 @@
   });
 
   $effect(() => {
-    if (refresh > 0) void loadReceived();
+    const token = refresh;
+    if (token) untrack(() => void loadReceived());
   });
-
-  async function openReceived(entry: FsEntry): Promise<void> {
-    try {
-      await openPath(entry.path);
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : String(e));
-    }
-  }
 
   async function openReceivedDir(): Promise<void> {
     if (!receivedDir) return;
@@ -143,6 +156,10 @@
   }
 
   const deviceCount = $derived(getDevices().length);
+
+  $effect(() => {
+    onCounts?.(pending.length, active.length, received.length);
+  });
 </script>
 
 <div class="ua-page ua-inbox">
@@ -150,7 +167,6 @@
     <section class="ua-section">
       <header class="ua-section-head">
         <span>{t('待接收')}</span>
-        <span class="num">{t('{n} 个', { n: pending.length })}</span>
       </header>
       <div class="ua-card ua-list">
         {#each pending as item (item.msg.id)}
@@ -178,20 +194,23 @@
     <section class="ua-section">
       <header class="ua-section-head">
         <span>{t('进行中')}</span>
-        <span class="num">{t('{n} 个', { n: active.length })}</span>
       </header>
       <div class="ua-card ua-list">
         {#each active as item (item.id)}
           <div class="ua-transfer">
-            <span class="ua-filetile"><Icon name={item.isDir ? 'folder' : 'file'} /></span>
+            <span class="ua-filetile material"><FileIcon name={item.name} isDir={item.isDir} size={20} /></span>
             <span class="ua-rowmain">
               <span class="ua-transfer-top">
                 <span class="ua-rowtitle">{item.name}</span>
-                <span class="ua-time num">{item.pct}%</span>
+                {#if !item.indeterminate}<span class="ua-time num">{item.pct}%</span>{/if}
               </span>
-              <span class="ua-progress"><i style="width:{item.pct}%"></i></span>
+              <span class="ua-progress" class:indet={item.indeterminate}><i style="width:{item.indeterminate ? 35 : item.pct}%"></i></span>
               <span class="ua-rowsub">
-                {item.dir === 'out' ? t('发送至 {name}', { name: item.who }) : t('接收自 {name}', { name: item.who })}
+                {item.dir === 'out'
+                  ? t('发送至 {name}', { name: item.who })
+                  : item.dir === 'download'
+                    ? t('下载自 {name}', { name: item.who })
+                    : t('接收自 {name}', { name: item.who })}
                 <span class="ua-dim"> · {item.status}</span>
               </span>
             </span>
@@ -206,47 +225,43 @@
       <span>{t('已接收文件')}</span>
       <span class="ua-head-actions">
         <span class="num">{t('{n} 个', { n: received.length })}</span>
+        {#if receivedDir}
+          <button
+            class="ua-btn ua-btn-ghost ua-btn-sm ua-inbox-open"
+            type="button"
+            title={t('下载目录：{dir}', { dir: receivedDir })}
+            onclick={() => void openReceivedDir()}
+          >
+            <Icon name="folder" />{t('打开目录')}
+          </button>
+        {/if}
       </span>
     </header>
 
     {#if receivedError}
-      <div class="ua-empty">
-        <Icon name="warning" />
-        <p>{receivedError}</p>
-        <p class="ua-empty-sub">{t('下载目录：{dir}', { dir: receivedDir || t('未设置') })}</p>
-      </div>
+      <EmptyState
+        icon="warning"
+        title={t('读取收件目录失败')}
+        sub={t('下载目录：{dir}', { dir: receivedDir || t('未设置') })}
+      >
+        {#snippet children()}
+          <button class="btn btn-secondary btn-sm" type="button" onclick={() => void loadReceived()}>{t('重试')}</button>
+        {/snippet}
+      </EmptyState>
     {:else if receivedLoading}
-      <div class="ua-empty"><p>{t('正在读取下载目录…')}</p></div>
+      <EmptyState loading framed={false} title={t('正在读取下载目录…')} />
     {:else if received.length}
-      <div class="ua-card ua-list">
+      <div class="ua-card ua-list" use:roving={{ mode: 'tree' }}>
         {#each received as entry (entry.path)}
-          <button class="ua-received" type="button" onclick={() => void openReceived(entry)}>
-            <span class="ua-filetile" class:folder={entry.isDir}>
-              <Icon name={entry.isDir ? 'folder' : 'file'} />
-            </span>
-            <span class="ua-rowmain">
-              <span class="ua-rowtitle">{entry.name}</span>
-              <span class="ua-rowsub">{entry.isDir ? t('文件夹') : fmtBytes(entry.size)}</span>
-            </span>
-            {#if entry.isDir}
-              <span class="ua-chev"><Icon name="chev" /></span>
-            {:else}
-              <span class="ua-iconbtn ua-inbox-more" aria-hidden="true"><Icon name="more" /></span>
-            {/if}
-          </button>
+          <InboxTreeNode {entry} sender={entry.from} refreshSignal={refresh} {onToast} />
         {/each}
       </div>
     {:else}
-      <div class="ua-empty">
-        <Icon name="inbox" />
-        <p>{t('还没有接收的文件')}</p>
-        <p class="ua-empty-sub">{receivedDir ? t('下载目录：{dir}', { dir: receivedDir }) : t('到设置里选择一个下载目录。')}</p>
-      </div>
-    {/if}
-    {#if receivedDir}
-      <div class="ua-inbox-foot">
-        <button class="ua-textbtn" type="button" onclick={() => void openReceivedDir()}>{t('打开目录')}</button>
-      </div>
+      <EmptyState
+        icon="inbox"
+        title={t('还没有接收的文件')}
+        sub={receivedDir ? t('下载目录：{dir}', { dir: receivedDir }) : t('到设置里选择一个下载目录。')}
+      />
     {/if}
   </section>
 

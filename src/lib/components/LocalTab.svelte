@@ -9,8 +9,13 @@
   import type { TreeEntry } from '$lib/types';
   import { fetchTree } from '$lib/api';
   import type { ShareItem } from '$lib/types';
+  import { shareUnavailable, shareUnavailableHint, shareWriteAllowed } from '$lib/types';
   import { t } from '$lib/i18n.svelte';
   import Icon from '$lib/components/Icon.svelte';
+  import EmptyState from '$lib/components/EmptyState.svelte';
+  import FileIcon from '$lib/components/FileIcon.svelte';
+  import { isKeyboardClick } from '$lib/keyboard';
+  import { roving } from '$lib/roving';
 
   let {
     onToast,
@@ -40,35 +45,57 @@
       refreshSignal += 1;
       void reloadShareRoot(d.shareId);
     };
+    // 「包含隐藏文件」切换后，已展开的根层与子目录都按新可见性重拉（隐藏项应立即出现/消失）。
+    const onShareOptionsChanged = (e: Event) => {
+      const d = (e as CustomEvent).detail as { shareId?: string } | undefined;
+      if (!d?.shareId) return;
+      refreshSignal += 1;
+      void reloadShareRoot(d.shareId);
+    };
     document.addEventListener('od:entry-deleted', onDeleted);
-    return () => document.removeEventListener('od:entry-deleted', onDeleted);
+    document.addEventListener('od:share-options-changed', onShareOptionsChanged);
+    return () => {
+      document.removeEventListener('od:entry-deleted', onDeleted);
+      document.removeEventListener('od:share-options-changed', onShareOptionsChanged);
+    };
   });
 
   let shares = $derived(getShares());
   let connectedDevices = $derived(getDevices().filter(d => d.connected));
   let totalShares = $derived(shares.length);
+  let hasActiveBroadcast = $derived(shares.some(s => s.broadcastEnabled && !shareUnavailable(s)));
+  let noLiveBroadcast = $derived(hasActiveBroadcast && connectedDevices.length === 0);
 
   function treeState(shareId: string): TreeState {
     return shareTreeStates[shareId] ?? EMPTY_TREE_STATE;
   }
 
-  async function toggleTree(shareId: string) {
-    let st = treeState(shareId);
-    if (st === EMPTY_TREE_STATE) {
+  function ensureTreeState(shareId: string): TreeState {
+    if (!shareTreeStates[shareId]) {
       shareTreeStates = { ...shareTreeStates, [shareId]: { ...EMPTY_TREE_STATE, entries: [] } };
-      st = shareTreeStates[shareId];
     }
-    if (!st.loaded && !st.loading) {
-      st.loading = true;
-      try {
-        st.entries = await fetchTree(getServerPort(), shareId, '');
-        st.loaded = true;
-      } catch (e: any) {
-        st.error = e?.message ?? t('加载失败');
-      } finally {
-        st.loading = false;
-      }
+    return shareTreeStates[shareId];
+  }
+
+  /** 拉共享项根那一层；失败时保留错误边界（界面只显示「读取目录失败 + 重试」）。 */
+  async function loadTreeRoot(shareId: string) {
+    const st = ensureTreeState(shareId);
+    if (st.loading) return;
+    st.loading = true;
+    st.error = null;
+    try {
+      st.entries = await fetchTree(getServerPort(), shareId, '');
+      st.loaded = true;
+    } catch (e: any) {
+      st.error = e?.message ?? t('加载失败');
+    } finally {
+      st.loading = false;
     }
+  }
+
+  async function toggleTree(shareId: string) {
+    const st = ensureTreeState(shareId);
+    if (!st.loaded && !st.loading) await loadTreeRoot(shareId);
     st.expanded = !st.expanded;
   }
 
@@ -89,13 +116,12 @@
     }
   }
 
-  /** 双击共享项根这一行：目录 = 展开/收起；文件 = 直接用系统默认程序打开（与设备页一致）。 */
-  function shareDblClick(e: MouseEvent, share: ShareItem) {
-    // 行里的按钮/开关自己双击有含义（切广播、展开），别把它们当成"打开这一行"。
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, label, input')) return;
-    e.preventDefault();
-    e.stopPropagation();
+  /** 打开/展开共享项根行：目录展开或收起；文件交给系统默认程序。 */
+  function activateShare(share: ShareItem) {
+    if (shareUnavailable(share)) {
+      onToast(shareUnavailableHint(share));
+      return;
+    }
     if (share.isDir) {
       void toggleTree(share.id);
       return;
@@ -103,6 +129,24 @@
     document.dispatchEvent(new CustomEvent('od:open-local', {
       detail: { shareId: share.id, path: '', name: share.name, isDir: false },
     }));
+  }
+
+  /** 双击共享项根这一行：目录 = 展开/收起；文件 = 直接用系统默认程序打开（与设备页一致）。 */
+  function shareDblClick(e: MouseEvent, share: ShareItem) {
+    // 行里的展开箭头/开关自己双击有含义，别把它们当成“打开这一行”。
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.ua-rowchev, label, input, .ua-share-actions')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    activateShare(share);
+  }
+
+  /** 键盘激活整行按钮（`detail === 0`）：鼠标单击仍留给双击手势。 */
+  function shareOpenClick(e: MouseEvent, share: ShareItem) {
+    if (!isKeyboardClick(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    activateShare(share);
   }
 
   async function handleBroadcastToggle(
@@ -115,7 +159,7 @@
       onToast(checked
         ? (connectedDevices.length > 0
           ? t('已开启广播 · 自动广播至 {names}', { names: connectedDevices.map(deviceShortName).join(t('、')) })
-          : t('已开启广播'))
+          : t('已开启广播 · 暂无长连接设备，请在设备列表建立连接'))
         : t('已停止广播该共享项'));
     } catch (e) {
       // `checked` 是单向属性：后端失败时 Svelte 不会自己把 DOM 拨回去，必须手动复位。
@@ -134,8 +178,6 @@
   }
 
   const ICON_CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>';
-  const ICON_FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
-  const ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h8l5 5v13H6V3Z"/></svg>';
 </script>
 
 <div class="ua-page ua-local">
@@ -149,53 +191,79 @@
   <section class="ua-section">
     <header class="ua-section-head">
       <span>{t('本机共享')}</span>
-      <span class="num">{t('{n} 项', { n: totalShares })}</span>
+      {#if noLiveBroadcast}
+        <span class="ua-section-note" title={t('暂无长连接设备，请在设备列表建立连接')}>{t('暂无长连接设备，请在设备列表建立连接')}</span>
+      {/if}
     </header>
 
     {#if totalShares === 0}
       <div class="ua-card">
-        <div class="ua-empty">
-          <Icon name="folder" />
-          <p>{t('还没有共享项')}</p>
-          <p class="ua-empty-sub">{t('拖入文件或文件夹到悬浮球即可添加共享项，并可选择广播至长连接设备。')}</p>
-        </div>
+        <EmptyState
+          icon="folder"
+          framed={false}
+          title={t('还没有共享项')}
+          sub={t('拖入文件或文件夹到悬浮球即可添加共享项，并可选择广播至长连接设备。')}
+        />
       </div>
     {:else}
-      <ul class="ua-card ua-list ua-share-list">
+      <ul class="ua-card ua-list ua-share-list" use:roving={{ mode: 'tree' }}>
         {#each shares as share (share.id)}
           {@const dir = share.isDir}
+          {@const unavailable = shareUnavailable(share)}
+          {@const unavailableHint = unavailable ? shareUnavailableHint(share) : ''}
           {@const ts = treeState(share.id)}
           <li
             class="share-item ua-share-item"
             class:folder={dir}
             class:open={ts.expanded}
+            class:is-unavailable={unavailable}
             data-id={share.id}
             oncontextmenu={(e) => openCtx(e, e.currentTarget, share)}
           >
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
               class="ua-share-row"
-              title={dir ? t('双击展开「{name}」', { name: share.name }) : t('双击打开「{name}」', { name: share.name })}
+              title={unavailable
+                ? `${unavailableHint} · ${share.path}`
+                : dir ? t('双击展开「{name}」', { name: share.name }) : t('双击打开「{name}」', { name: share.name })}
               ondblclick={(e) => shareDblClick(e, share)}
               use:dragOut={{ source: { shareId: share.id, path: '', name: share.name, isDir: dir }, onMessage: onToast }}
             >
-              {#if dir}
-                <button class="ua-rowchev" class:open={ts.expanded} type="button" onclick={() => toggleTree(share.id)} aria-label={t('展开')}>
+              {#if dir && !unavailable}
+                <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+                <span class="ua-rowchev" class:open={ts.expanded} aria-hidden="true" onclick={(e) => { e.stopPropagation(); void toggleTree(share.id); }}>
                   <Icon name="chev" />
-                </button>
+                </span>
               {/if}
-              <span class="ua-filetile" class:folder={dir}>
-                <Icon name={dir ? 'folder' : 'file'} />
-              </span>
-              <span class="ua-rowmain">
-                <span class="ua-rowtitle">{share.name}</span>
-                <span class="ua-rowsub num">{share.path}</span>
-              </span>
+              <button
+                class="row-open"
+                type="button"
+                tabindex="-1"
+                data-roving-row
+                data-roving-level="0"
+                data-drag-handle
+                aria-expanded={dir && !unavailable ? ts.expanded : undefined}
+                onclick={(e) => shareOpenClick(e, share)}
+              >
+                <span class="ua-filetile material" class:folder={dir} class:is-unavailable={unavailable}>
+                  {#if unavailable}<Icon name="warning" />{:else}<FileIcon name={share.name} isDir={dir} size={20} />{/if}
+                </span>
+                <span class="ua-rowmain">
+                  <span class="ua-rowtitle">
+                    <span class="ua-rowtitle-text">{share.name}</span>
+                    {#if !shareWriteAllowed(share)}<span class="ro-tag">{t('只读')}</span>{/if}
+                  </span>
+                  <span class="ua-rowsub" class:num={!unavailable}>{unavailable ? unavailableHint : share.path}</span>
+                </span>
+              </button>
               <span class="ua-share-actions">
-                <label class="switch" title={t('向设备广播')}>
+                <label class="switch" title={unavailable ? unavailableHint : t('向设备广播')}>
                   <input
                     type="checkbox"
+                    tabindex="-1"
                     checked={share.broadcastEnabled}
+                    disabled={unavailable}
+                    aria-label={t('广播')}
                     onchange={(e) => void handleBroadcastToggle(
                       share.id,
                       (e.currentTarget as HTMLInputElement).checked,
@@ -204,19 +272,19 @@
                   />
                   <span class="track"></span>
                 </label>
-                <button class="ua-iconbtn" type="button" aria-label={t('共享项操作')} title={t('共享项操作')} onclick={(e) => openCtx(e, e.currentTarget, share)}>
-                  <Icon name="more" />
-                </button>
               </span>
             </div>
 
-            {#if dir}
-              <div class="tree" class:open={ts.expanded}>
+            {#if dir && !unavailable}
+              <div class="tree" class:open={ts.expanded} aria-hidden={!ts.expanded}>
                 <div class="tree-inner">
                   {#if ts.loading}
                     <div class="node"><span class="n-name" style="color:var(--muted)">{t('加载中…')}</span></div>
                   {:else if ts.error}
-                    <div class="node"><span class="n-name" style="color:var(--warn)">{ts.error}</span></div>
+                    <div class="node tree-err">
+                      <span class="n-name">{t('读取目录失败')}</span>
+                      <button class="btn btn-ghost btn-sm" type="button" onclick={() => void loadTreeRoot(share.id)}>{t('重试')}</button>
+                    </div>
                   {:else if ts.expanded && ts.entries.length === 0}
                     <div class="node"><span class="n-name" style="color:var(--muted)">{t('空目录')}</span></div>
                   {:else if ts.expanded}

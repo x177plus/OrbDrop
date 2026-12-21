@@ -446,10 +446,20 @@ async function runSearch(query: string, network: boolean): Promise<void> {
     const pending = api.stickerSearchRemote(query, 0);
     const remote = await pending;
     if (seq !== searchSeq) return;
-    remoteCache.set(query, { at: Date.now(), items: remote.items });
+    // 失败（后端带回 warning、没有结果）不进缓存：网络或代理恢复后，同一个 query 还能重试。
+    if (remote.warnings.length === 0) {
+      remoteCache.set(query, { at: Date.now(), items: remote.items });
+    }
     suggestions = mergeResults(localItems, remote.items);
-  } catch {
-    // 联网补足失败：本地结果已经展示了，不把候选条清空。
+    // 本地本来就没结果、联网也失败：把后端给的原因露在条上；本地有结果时不打扰（§5.1）。
+    if (localItems.length === 0 && remote.items.length === 0 && remote.warnings.length > 0) {
+      searchError = remote.warnings[0];
+    }
+  } catch (e) {
+    // 联网补足失败：本地结果已经展示了，不把候选条清空；本地为空时才把原因露出来。
+    if (seq === searchSeq && localItems.length === 0) {
+      searchError = e instanceof Error ? e.message : String(e);
+    }
   } finally {
     if (seq === searchSeq) searching = false;
   }

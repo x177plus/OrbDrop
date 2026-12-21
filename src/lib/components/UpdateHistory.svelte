@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '$lib/i18n.svelte';
+  import ModalDialog from '$lib/components/ModalDialog.svelte';
   import type { ShareUpdateEntry } from '$lib/types';
 
   let {
@@ -47,21 +48,16 @@
 </script>
 
 {#if open}
-  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-  <div
-    class="overlay open history-overlay"
-    role="dialog"
-    aria-modal="true"
-    aria-label={t('更新记录：{name}', { name: title })}
-    tabindex="-1"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) onClose();
-    }}
+  <ModalDialog
+    id="historyDialog"
+    overlayClass="history-overlay"
+    dialogClass="history-dialog dialog-wide"
+    labelledBy="historyDialogTitle"
+    onClose={onClose}
   >
-    <div class="dialog history-dialog">
       <header class="history-head">
         <div>
-          <h3>{title}</h3>
+          <h3 id="historyDialogTitle">{title}</h3>
           <p class="history-sub">{subtitle || t('共享项根目录')}</p>
         </div>
         {#if onBack}
@@ -128,35 +124,18 @@
       <footer class="d-acts">
         <button class="btn btn-secondary" type="button" onclick={onClose}>{t('关闭')}</button>
       </footer>
-    </div>
-  </div>
+  </ModalDialog>
 {/if}
 
 <style>
-  /* 固定高度的卡片：外层遮罩不滚，只有中间的 `.history-list` 滚。高度同时受视口约束，
-     小窗口上也不会把卡片顶出遮罩（`min-height: 0` 是给 grid/flex 的自动最小尺寸兜底）。 */
-  .overlay.history-overlay {
-    overflow: hidden;
-  }
-  .history-dialog {
-    width: min(460px, calc(100% - 32px));
-    height: min(560px, calc(100% - 32px));
-    max-height: calc(100% - 32px);
-    min-height: 0;
-    padding: 18px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    overflow: hidden;
-  }
-  .history-dialog > :not(.history-list) {
-    flex: none;
-  }
+  /* 固定高度的卡片由全局样式里的 `.dialog.history-dialog` 负责（ModalDialog 渲染外框），
+     这里只画卡片内部。标题行右侧留出 ModalDialog 的关闭 X。 */
   .history-head {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
+    padding-right: 28px;
   }
   .history-head h3 {
     margin: 0;
@@ -208,7 +187,7 @@
   .history-card strong {
     color: var(--fg);
     font-size: var(--fs-sm);
-    font-weight: 600;
+    font-weight: var(--fw-semibold);
   }
   .history-label {
     font-size: var(--fs-xs);
@@ -225,11 +204,6 @@
     min-height: 0;
     overflow-y: auto;
     padding-right: 2px;
-  }
-  /* 固定卡片里没有列表时（加载中 / 空 / 出错），关闭键仍贴在卡片底部。
-     写成 `.dialog.history-dialog` 是为了压过全局 `.dialog .d-acts { margin-top: 18px }`。 */
-  .dialog.history-dialog .d-acts {
-    margin-top: auto;
   }
   .history-row {
     display: flex;
