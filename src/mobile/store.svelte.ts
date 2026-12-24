@@ -8,11 +8,13 @@
  *   这类"移动端才有的视图"，后者的数据来自后端命令。
  */
 import * as api from "$lib/api";
-import type { AndroidShareState, ChatFileMsg, InboxEntry, InstalledApp, LocalPick, PeerShareItem, PickedFile, TreeEntry } from "$lib/types";
+import type { AndroidShareState, ChatFileMsg, InboxEntry, InstalledApp, LocalPick, PeerShareItem, PickedFile, PushBatch } from "$lib/types";
 import * as chat from "$lib/stores/chat.svelte";
 import * as devices from "$lib/stores/devices.svelte";
-import { t } from "$lib/i18n.svelte";
-import type { IconName } from "./icons";
+ import { canSendAsImageMessage } from "$lib/composer";
+ import { invalidatePeerTree } from "$lib/treeCache";
+ import { t } from "$lib/i18n.svelte";
+import type { IconName } from "$lib/icons";
 
 // ── 导航 ────────────────────────────────────────────────────────────────────
 
@@ -40,7 +42,16 @@ export function currentSeg(): FilesSeg {
   return filesSeg;
 }
 
+/** 分段切换前通知外壳保存当前滚动区（分段切换会同步重建子树，滚动会被浏览器重置）。 */
+let beforeSegChange: (() => void) | null = null;
+
+export function setBeforeSegChange(fn: (() => void) | null): void {
+  beforeSegChange = fn;
+}
+
 export function setSeg(next: FilesSeg): void {
+  if (next === filesSeg) return;
+  beforeSegChange?.();
   filesSeg = next;
 }
 
@@ -70,7 +81,7 @@ export async function requestShareAccess(): Promise<void> {
   await api.requestAndroidShareAccess();
 }
 
-/** 会话子屏开着时返回它的键（键的合法性由共享 store 判定，见 `chat.activeThread`）。 */
+/** 会话页开着时返回它的键（键的合法性由共享 store 判定，见 `chat.activeThread`）。 */
 export function openChatKey(): string | null {
   return chat.activeThread()?.key ?? null;
 }
@@ -89,7 +100,7 @@ export function navigateChat(key: string): void {
   location.hash = `#/chat/${encodeURIComponent(key)}`;
 }
 
-/** 从会话子屏退回会话列表（安卓返回键与子屏左上角那颗都用它）。 */
+/** 从会话页退回会话列表（安卓返回键与 header 左侧那颗都用它）。 */
 export function navigateBackToList(): void {
   location.hash = `#/${tab}`;
 }
@@ -97,12 +108,10 @@ export function navigateBackToList(): void {
 /**
  * 打开与一台设备的会话（设备行的「发消息」、设备操作底板那一项、新建会话底板都走这一条）。
  *
- * **两件事必须一起做**：打开会话（共享 store 的 `openDeviceChat`，它把这条键摆到
- * `activeThread` 上）与拨 hash（会话子屏只在 `#/chat/<键>` 上挂，见 `navigateChat`）。
- * 只做前者的话路由还停在原地 —— 界面看着像"点了没反应"。
+ * 只拨 hash：会话页只在 `#/chat/<键>` 上挂，由 `MobileApp` 的 `sync` 在路由变化时统一
+ * `openConversation` —— 调用方与路由不再各初始化一次（避免重算未读起点 / 重复补拉）。
  */
 export function openChat(peerId: string): void {
-  chat.openDeviceChat(peerId);
   navigateChat(chat.deviceKey(peerId));
 }
 
@@ -168,9 +177,15 @@ function setBusy(text: string | null): void {
 let inbox = $state<InboxEntry[]>([]);
 let inboxLoading = $state(false);
 let inboxError = $state<string | null>(null);
+/** 收件目录内容变化（删除/刷新）的版本号：已展开的移动端收件树据此重拉自己那一层。 */
+let inboxRevision = $state(0);
 
 export function getInbox(): InboxEntry[] {
   return inbox;
+}
+
+export function getInboxRevision(): number {
+  return inboxRevision;
 }
 
 export function inboxState(): { loading: boolean; error: string | null } {
@@ -182,6 +197,7 @@ export async function loadInbox(): Promise<void> {
   inboxError = null;
   try {
     inbox = await api.listInbox();
+    inboxRevision += 1;
   } catch (e) {
     inboxError = e instanceof Error ? e.message : String(e);
   } finally {
@@ -190,7 +206,7 @@ export async function loadInbox(): Promise<void> {
 }
 
 export async function deleteInboxEntry(path: string): Promise<void> {
-  await api.deleteInboxFile(path);
+  await api.deleteInboxEntry(path);
   // 收件里删掉的这份副本，浏览页可能还记着「已下载」：把指向它的那些状态一并收掉，
   // 否则那一行还打着勾，点一下只会得到一句"文件不存在"。
   forgetBrowseDownloadsAt(path);
@@ -297,7 +313,7 @@ export function activeTransfers(): TransferRow[] {
         pct: item.pct,
         received: item.received,
         total: item.bytes,
-        status: chat.fileStatusText(item, item.peerId),
+        status: chat.fileTransferStatusText(item),
       });
     }
   }
@@ -464,23 +480,55 @@ interface PushItem {
 }
 
 /**
+ * 重发一条本机发出的文件消息：按**当前会话**的参与者重新推一次，旧的记录不动。
+ *
+ * 源路径可能已经变了（文件被移动/删除）—— 现问一次 `path_picks` 拿新的类型/大小，再交给
+ * 同一个 `sendFilesToConvo`；不存在时后端 `push_paths` 会拒绝并原样报错。
+ */
+export async function resendFileMessage(item: ChatFileMsg): Promise<void> {
+  const thread = chat.activeThread();
+  if (!thread || !chat.canResendFile(item)) return;
+  let picks;
+  try {
+    picks = await api.pathPicks([item.path]);
+  } catch (e) {
+    failed(t("重发"), e);
+    return;
+  }
+  const pick = picks[0];
+  if (!pick) {
+    toast(t("源文件不存在"), "x");
+    return;
+  }
+  await sendFilesToConvo(thread, [
+    {
+      path: item.path,
+      name: item.name,
+      size: pick.size,
+      isDir: pick.isDir,
+      rename: pick.name !== item.name,
+    },
+  ]);
+}
+
+/**
  * 把这几份东西推送到这条会话的每一台设备（一对一就是那一台）。
  *
  * 与桌面端 `App.svelte` 的 `chatSendFiles` → `pushPicked` 是同一套：收件人取自这条会话的
  * 参与者，群发那条会话把这批文件记进自己的记录（`chatBatchId`），群聊同样是"拿群成员当收件人
  * 跑一次多目标推送"、本机这条记录挂 `groupId`（群里发文件没有单独的后端命令）。
  *
- * 只发给**此刻在线**的那几台（与桌面端同一条判据）：推送不会排队，一台都够不着时当场说清楚，
- * 而不是让用户对着一张永远不动的进度条等。
+ * OrbDrop 设备离线也能推：后端先排队等它上线（源文件变了就取消）；LocalSend 仍需在线。
+ * 一台都推不了（全是离线 LocalSend / 设备不在表里）时当场说清楚。
  */
 async function sendFilesToConvo(thread: chat.ConvoThread, files: PushItem[]): Promise<void> {
   const peers = devices.devicesById(thread.participants);
-  const live = peers.filter((d) => d.online);
+  const live = peers.filter((d) => d.online || d.transport !== "localsend");
   if (live.length === 0) {
     toast(
       peers.length === 1
-        ? t("「{name}」不在网上，推送未发送", { name: devices.deviceShortName(peers[0]) })
-        : t("所选设备都不在网上，推送未发送"),
+        ? t("「{name}」不在网上，文件未发送", { name: devices.deviceShortName(peers[0]) })
+        : t("所选设备都不在网上，文件未发送"),
     );
     return;
   }
@@ -504,15 +552,120 @@ async function sendFilesToConvo(thread: chat.ConvoThread, files: PushItem[]): Pr
       thread.mode === "broadcast" ? thread.id : "",
       thread.mode === "group" ? thread.id : "",
     );
+    const allQueued = batch.targets.length > 0 && batch.targets.every((t) => t.state === "queued");
     toast(
-      live.length === 1
-        ? t("正在推送到「{name}」", { name: devices.deviceShortName(live[0]) })
-        : t("正在推送到 {n} 台设备", { n: live.length }),
+      allQueued
+        ? t("已加入等待发送")
+        : live.length === 1
+          ? t("正在发送到「{name}」", { name: devices.deviceShortName(live[0]) })
+          : t("正在发送到 {n} 台设备", { n: live.length }),
       "file",
     );
   } catch (e) {
-    failed(t("推送"), e);
+    failed(t("发送"), e);
   }
+}
+
+// ── 系统分享进来的图片 / 文件（相册、文件管理器「分享到 OrbDrop」）──────────────
+
+/**
+ * 把原生队列里待处理的分享 URI 取出来（`take_shared_files` 在后台线程拷进缓存），再打开选目标底板。
+ *
+ * `MainActivity` 只通知"有分享进来了"（`window.__orbdropShare`，见 `MobileApp.svelte`）；真正的
+ * 暂存放这里做：拷大文件/一批照片可能要几秒，先用常驻 busy 提示告诉大家"正在准备"，回来再开表。
+ * 空表 = 没有待处理的分享（同一通知重试了两次），什么都不做。
+ */
+export async function receiveSharedFiles(): Promise<void> {
+  setBusy(t("正在准备分享内容…"));
+  let files: PickedFile[];
+  try {
+    files = await api.takeSharedFiles();
+  } catch (e) {
+    failed(t("准备分享内容"), e);
+    return;
+  } finally {
+    setBusy(null);
+  }
+  if (files.length === 0) return;
+  const cur = currentSheet();
+  if (cur?.kind === "shareTarget") {
+    // 上一张分享底板还开着时又分享来一批：并进同一张表，别把前一批顶掉。
+    openSheet({ kind: "shareTarget", files: [...cur.files, ...files] });
+  } else {
+    openSheet({ kind: "shareTarget", files });
+  }
+}
+
+export interface SharedSendResult {
+  images: number;
+  files: number;
+  failed: number;
+  error: string | null;
+  /** 走文件推送的那几项是不是进了离线队列（等对端上线再发）。 */
+  queued: number;
+}
+
+/**
+ * 把系统分享进来的一批内容发给**指定的一台设备**（页面选完目标后调用）。
+ *
+ * 分流规则（与 `docs` / 产品约定一致）：
+ * - 后端认得的图片格式（png/jpg/jpeg/gif/webp/bmp/avif）且 ≤ 8 MB → 图片消息（`chat.sendSharedImagesToDevice`，
+ *   原字节、收件方直接看到，不需要点接收）；
+ * - 其余一律走文件推送 `push_paths`，并记进那台设备的一对一会话（原字节，带进度/续传/接收确认）。
+ *
+ * 逐项失败不挡其它项：返回已发送数、失败数与第一份错误，界面据此提示。图片的时间戳与文件记录
+ * 共用一条递增线，保证同一批里顺序稳定。
+ */
+export async function sendSharedToDevice(peerId: string, files: PickedFile[]): Promise<SharedSendResult> {
+  const images: PickedFile[] = [];
+  const others: PickedFile[] = [];
+  for (const f of files) {
+    if (!f.isDir && canSendAsImageMessage(f.name, f.size)) images.push(f);
+    else others.push(f);
+  }
+  let imagesSent = 0;
+  let filesSent = 0;
+  let queuedFiles = 0;
+  let failedCount = 0;
+  let error: string | null = null;
+  let stamp = Math.max(
+    Date.now(),
+    chat.itemsOf(chat.deviceKey(peerId)).reduce((max, it) => Math.max(max, it.at), 0) + 1,
+  );
+  if (images.length > 0) {
+    const res = await chat.sendSharedImagesToDevice(
+      peerId,
+      images.map((f) => ({ path: f.path, name: f.name, size: f.size })),
+      stamp,
+    );
+    imagesSent = res.sent;
+    failedCount += images.length - res.sent;
+    error ??= res.error;
+    stamp = res.nextAt;
+  }
+  if (others.length > 0) {
+    try {
+      const batch = await api.pushPaths(
+        others.map((f) => f.path),
+        [peerId],
+        stamp,
+      );
+      chat.noteOutgoingFiles(
+        [peerId],
+        others.map((f) => ({ path: f.path, name: f.name, isDir: f.isDir, size: f.size })),
+        batch,
+        "",
+        "",
+        stamp,
+      );
+      filesSent = others.length;
+      if (batch.targets.some((t) => t.state === "queued")) queuedFiles = others.length;
+    } catch (e) {
+      failedCount += others.length;
+      error ??= e instanceof Error ? e.message : String(e);
+    }
+  }
+  return { images: imagesSent, files: filesSent, failed: failedCount, error, queued: queuedFiles };
 }
 
 // ── 会话里那颗「＋」的第三项：发送应用（F-119）──────────────────────────────
@@ -567,11 +720,95 @@ let browsePeer = $state<string | null>(null);
 let browseShares = $state<PeerShareItem[]>([]);
 let browseLoading = $state(false);
 let browseError = $state<string | null>(null);
-/** 已展开的共享项 → 那一层的条目。键是共享项 id（对端共享项只有一层展开，不做无限深钻）。 */
-let browseChildren = $state<Record<string, TreeEntry[]>>({});
+let browseRefresh = $state(0);
+/** 正在等终局的「上传到对端共享项目录」批次；收到 `push://batch` 且结算后刷新已展开的树。 */
+const browseUploadBatches = new Set<string>();
+
+/** 已展开的远端子树的刷新信号（删除/上传完成后递增）。 */
+export function browseRefreshToken(): number {
+  return browseRefresh;
+}
+
+export function bumpBrowseRefresh(): void {
+	if (browsePeer) invalidatePeerTree(browsePeer);
+  browseRefresh += 1;
+}
+
+/** 移动端没有桌面右下角那叠推送卡：上传批次在这里收尾，顺便刷新对端树。 */
+export function noteBrowseUploadBatch(b: PushBatch): void {
+  if (!browseUploadBatches.has(b.batchId) || b.waiting > 0) return;
+  browseUploadBatches.delete(b.batchId);
+  browseRefresh += 1;
+  void loadBrowseShares();
+  if (b.failed > 0) toast(t("上传失败"), "x");
+  else toast(t("上传完成"), "file");
+}
+
+/**
+ * 从系统选择器挑文件/文件夹，上传到对端某个共享项目录。
+ *
+ * 安卓选择器给的是缓存副本路径；显示名用选择器给的 `name`（避免缓存去重后缀被写到对端）。
+ */
+export async function pickAndUploadToBrowse(
+  peerId: string,
+  shareId: string,
+  shareName: string,
+  path: string,
+  kind: "file" | "folder",
+): Promise<void> {
+  let files: PickedFile[];
+  setBusy(kind === "folder" ? t("正在准备文件夹…") : t("正在准备文件…"));
+  try {
+    files = await api.pickFiles(kind);
+  } catch (e) {
+    failed(kind === "folder" ? t("选择文件夹") : t("选择文件"), e);
+    return;
+  } finally {
+    setBusy(null);
+  }
+  if (files.length === 0) return;
+  const skipped = files.reduce((n, f) => n + (f.skipped || 0), 0);
+  if (skipped > 0) toast(t("准备文件夹时跳过了 {n} 项（读不到）", { n: skipped }));
+  try {
+    const batch = await api.uploadToShare(
+      peerId,
+      shareId,
+      path,
+      shareName,
+      files.map((f) => f.path),
+      files.map((f) => f.name),
+    );
+    if (batch.waiting === 0) {
+      bumpBrowseRefresh();
+      void loadBrowseShares();
+      if (batch.failed > 0) toast(t("上传失败"), "x");
+      else toast(t("上传完成"), "file");
+    } else {
+      browseUploadBatches.add(batch.batchId);
+      toast(t("正在上传…"), "file");
+    }
+  } catch (e) {
+    failed(t("上传"), e);
+  }
+}
+
+/** 删除对端共享项里的文件/目录，并让浏览树就地刷新（服务端同样会校验只读策略）。 */
+export async function deleteBrowseEntry(peerId: string, shareId: string, path: string): Promise<void> {
+  await api.deletePeerEntry(peerId, shareId, path);
+  bumpBrowseRefresh();
+  void loadBrowseShares();
+}
 
 export function getBrowsePeer(): string | null {
   return browsePeer;
+}
+
+/** 会话操作里的「查看该设备文件」：退出会话，切到文件页「浏览」段并选中这台设备。 */
+export function openBrowsePeer(peerId: string): void {
+  chat.backToList();
+  navigateTab("files");
+  setSeg("browse");
+  void selectBrowsePeer(peerId);
 }
 
 export function browseSharesOf(): PeerShareItem[] {
@@ -582,13 +819,13 @@ export function browseState(): { loading: boolean; error: string | null } {
   return { loading: browseLoading, error: browseError };
 }
 
-export function browseChildrenOf(shareId: string): TreeEntry[] | undefined {
-  return browseChildren[shareId];
-}
-
-/** 换一台设备：清掉上一个的展开状态，重新拉共享项。 */
+/** 换一台设备：重新拉共享项（树的展开/加载状态由各 `BrowseTreeNode` 自己持有，随组件重建清空）。 */
 export async function selectBrowsePeer(peerId: string): Promise<void> {
-  if (browsePeer !== peerId) browseChildren = {};
+  if (browsePeer !== peerId) {
+    if (browsePeer) invalidatePeerTree(browsePeer);
+    invalidatePeerTree(peerId);
+    browseShares = [];
+  }
   browsePeer = peerId;
   await loadBrowseShares();
 }
@@ -598,9 +835,9 @@ export async function selectBrowsePeer(peerId: string): Promise<void> {
  * 留着选中会让底下列着已经读不到的旧共享项 —— 设备都没了，那份数据不该再挂在那儿。
  */
 export function clearBrowsePeer(): void {
+  if (browsePeer) invalidatePeerTree(browsePeer);
   browsePeer = null;
   browseShares = [];
-  browseChildren = {};
   browseError = null;
   browseLoading = false;
 }
@@ -621,25 +858,6 @@ export async function loadBrowseShares(): Promise<void> {
     browseError = e instanceof Error ? e.message : String(e);
   } finally {
     if (browsePeer === peerId) browseLoading = false;
-  }
-}
-
-/** 展开/收起一个共享项；展开过就留着，收起再展开不重拉。 */
-export async function toggleShare(shareId: string): Promise<void> {
-  const peerId = browsePeer;
-  if (!peerId) return;
-  if (browseChildren[shareId]) {
-    const next = { ...browseChildren };
-    delete next[shareId];
-    browseChildren = next;
-    return;
-  }
-  try {
-    // `api.peerTree` 已经把后端的 `{ entries }` 拆开了，返回值就是那一层本身。
-    const entries = await api.peerTree(peerId, shareId, "");
-    browseChildren = { ...browseChildren, [shareId]: entries };
-  } catch (e) {
-    failed(t("列出共享项"), e);
   }
 }
 
@@ -673,18 +891,24 @@ function browseKey(peerId: string, shareId: string, path: string): string {
   return `${peerId}\u0000${shareId}\u0000${path}`;
 }
 
-/** 当前浏览的这台设备上，某个共享项（根或它的直接子项）的下载状态。 */
-export function browseDownloadOf(shareId: string, path: string): BrowseDownload | undefined {
-  const peerId = browsePeer;
-  if (!peerId) return undefined;
-  return browseDownloads[browseKey(peerId, shareId, path)];
-}
-
 /** 还在传输的行（进行中 + 已暂停；「传输」页签的角标与「进行中」表都读它）。 */
 export function activeBrowseDownloads(): BrowseDownload[] {
   return Object.values(browseDownloads).filter(
     (d) => d.status === "running" || d.status === "paused",
   );
+}
+
+/** 正在进行中的文件传输：会话推送 + 浏览里正在下载的对端文件。 */
+export function activeFileCount(): number {
+  return chat.activeTransferCount() + activeBrowseDownloads().length;
+}
+
+/**
+ * 「文件」页签与文件页「收件」标签共用的未处理数：待接收邀请 + 进行中的传输
+ * （会话推送 + 浏览里正在下载的对端文件）。两端同一口径，已接收文件不计数。
+ */
+export function fileOpenCount(): number {
+  return chat.pendingInviteCount() + activeFileCount();
 }
 
 /** 收件里删掉了一条副本：把浏览页那些指向同一落盘路径的「已下载」状态一并作废。 */
@@ -798,28 +1022,6 @@ async function setBrowsePaused(
 }
 
 /**
- * 点浏览里文件行右侧那一圈进度环：进行中 → 暂停，已暂停 → 继续，其余 → 开始下载
- * （已完成的环是勾，不响应这个动作；行本身仍然负责打开）。
- */
-export async function toggleBrowseDownload(
-  shareId: string,
-  path: string,
-  name: string,
-  size?: number | null,
-): Promise<void> {
-  const dl = browseDownloadOf(shareId, path);
-  if (dl?.status === "running") {
-    await setBrowsePaused(shareId, path, true);
-    return;
-  }
-  if (dl?.status === "paused") {
-    await setBrowsePaused(shareId, path, false);
-    return;
-  }
-  await activateBrowseEntry(shareId, path, name, size);
-}
-
-/**
  * 点浏览里的一项：没下载过就开下，暂停中就从暂停处继续，正在下就只说一声，已经下好就
  * 直接用系统应用打开。
  *
@@ -914,12 +1116,17 @@ export async function toggleConnection(peerId: string, connected: boolean): Prom
       // 真 requestId 由 `link://request_sent` 补上（后端不从这个返回里给 id，见 `connect_peer`）；
       // 这里只在事件还没到时先占一档，好让"在等谁同意"当场可见、可取消。
       if (!pendingLinkRequest()) setPendingLinkRequest("", peer ? devices.deviceShortName(peer) : t("设备"));
+      devices.hideConnectionHelp();
       toast(t("已把连接请求发给「{name}」：等它在自己的通知里点「接受」", { name }));
       return;
     }
     // 对端不在网上 / 链路本就在：后端直接拨号，与旧行为同一句（那儿还有"看得见却连不上"的解释）。
+    // 连不上时同时展开排查步骤（N-11），别只留一条几秒就消失的 toast。
+    if (tip) devices.showConnectionHelp();
+    else devices.hideConnectionHelp();
     toast(tip ?? t("正在与「{name}」建立长连接", { name }));
   } catch (e) {
+    if (!connected) devices.showConnectionHelp();
     failed(t(connected ? "断开" : "连接"), e);
   }
 }
@@ -1044,16 +1251,27 @@ export type Sheet =
   | { kind: "remarkDevice"; peerId: string }
   | { kind: "fileActions"; entry: InboxEntry }
   | { kind: "chatActions"; key: string }
+  | { kind: "chatSearch"; key: string }
   | { kind: "appPicker" }
-  | { kind: "convo" }
+  /** 浏览段换设备：底部选择面板（与桌面端浏览页的设备下拉同一套模型）。 */
+  | { kind: "browsePeer" }
+  /** 新建会话；`seed` = 从一对一会话的「再加几台」进来时预选的设备。 */
+  | { kind: "convo"; seed?: string[] }
   | { kind: "editRecipients"; key: string }
   | { kind: "keepAlive" }
+  | { kind: "blockedDevices" }
   | { kind: "update" }
   /** 安卓作为共享方：选真实路径 / 管理本机共享项 / 改显示名。 */
   | { kind: "sharePath" }
   | { kind: "shareActions"; shareId: string }
+  | { kind: "shareSettings"; shareId: string }
+  | { kind: "shareHistory"; peerId: string | null; shareId: string; path: string; name: string; isDir: boolean }
+  | { kind: "localAddresses" }
   | { kind: "shareEntryActions"; shareId: string; path: string; name: string; isDir: boolean; size: number }
+  | { kind: "browseEntryActions"; peerId: string; shareId: string; path: string; name: string; isDir: boolean; size: number; writeAllowed: boolean }
   | { kind: "renameShare"; shareId: string }
+  /** 系统分享（相册 / 文件管理器）进来的内容：选一台在线设备发送。 */
+  | { kind: "shareTarget"; files: PickedFile[] }
   /** 只由 `confirmAction` 创建：直接 `openSheet` 一个 confirm 不会有人结算 Promise。 */
   | { kind: "confirm"; prompt: ConfirmPrompt };
 
@@ -1336,18 +1554,27 @@ export async function cancelPendingLinkRequest(): Promise<void> {
 // 地址取首选内网地址（多网卡时后端已经挑好了，见 F-09）。
 
 let localAddr = $state<{ ip: string; port: number } | null>(null);
+let localAddrList = $state<{ ip: string; port: number }[]>([]);
 
 export function getLocalAddr(): { ip: string; port: number } | null {
   return localAddr;
+}
+
+/** 本机全部内网地址（含端口）；首选在前。设备页复制地址与多网卡选择用。 */
+export function getLocalAddrList(): { ip: string; port: number }[] {
+  return localAddrList;
 }
 
 export async function loadLocalAddr(): Promise<void> {
   try {
     const [port, addrs] = await Promise.all([api.getActualPort(), api.localAddresses()]);
     localAddr = { ip: addrs.primary ?? "", port };
+    const all = addrs.all.length ? addrs.all : addrs.primary ? [addrs.primary] : [];
+    localAddrList = all.map((ip) => ({ ip, port }));
   } catch (e) {
     // 取不到就不显示地址那一截（离线/无网卡时本就该只显示端口），不是错误。
     localAddr = null;
+    localAddrList = [];
     void e;
   }
 }

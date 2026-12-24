@@ -5,10 +5,15 @@
   import { t, setLanguagePreference, adoptLanguagePreference, normalizePreference, type Locale } from '$lib/i18n.svelte';
   import Hint from '$lib/components/Hint.svelte';
   import LanguageSelect from '$lib/components/LanguageSelect.svelte';
+  import { stickyHead } from '$lib/stickyHead';
   import UpdateNotes from '$lib/components/UpdateNotes.svelte';
   import Logo from '$lib/components/Logo.svelte';
+  import GitHubMark from '$lib/components/GitHubMark.svelte';
+  import Icon from '$lib/components/Icon.svelte';
   import ShortcutRecorder from '$lib/components/ShortcutRecorder.svelte';
+  import { PROJECT_GITHUB_URL, openProjectGitHub } from '$lib/project';
   import { getSettings, loadSettings, updateSettings } from '$lib/stores/settings.svelte';
+  import { getBlockedDevices, loadDevices } from '$lib/stores/devices.svelte';
     import {
     getLocalSendStatus,
     localSendStatusView,
@@ -18,6 +23,7 @@
   } from '$lib/stores/localsend.svelte';
   import { fileManagerLabel, isMac } from '$lib/stores/platform.svelte';
   import * as upd from '$lib/stores/update.svelte';
+  import * as fw from '$lib/stores/firewall.svelte';
   import { formatFileSize, updateStatusText } from '$lib/types';
   import type { AppSettings, OrbShape, RectPage, RelayTraffic } from '$lib/types';
   import Orb from '$lib/components/Orb.svelte';
@@ -63,12 +69,16 @@
 
   let {
     open = false,
+    embedded = false,
     onClose,
     onToast,
+    onOpenBlockedDevices,
   }: {
     open?: boolean;
+    embedded?: boolean;
     onClose: () => void;
     onToast: (msg: string) => void;
+    onOpenBlockedDevices: () => void;
   } = $props();
 
   // Local form state
@@ -93,6 +103,9 @@
   /** 界面语言（具体语言，没有「跟随系统」）。改它 = 立刻生效并落盘（不等「保存」）。 */
   let languagePref = $state<Locale>(normalizePreference(null));
   let autoStart = $state(true);
+  /** Windows 防火墙状态（N-06，仅 Windows 有）：状态与授权动作都归 `fw` store。 */
+  let firewall = $derived(fw.getFirewallStatus());
+  let firewallBusy = $derived(fw.isFirewallBusy());
   /**
    * 全局显隐快捷键（后端 `AppSettings.toggleShortcut`，F-03）：空串 = 禁用。
    *
@@ -100,6 +113,8 @@
    * 要「先注册成功再落盘、失败保留旧键」，见 `ShortcutRecorder` 与后端 `shortcut::set`。
    */
   let toggleShortcut = $state('');
+  /** 全局快捷键是否注册成功：由 `ShortcutRecorder` 回写，画在「全局快捷键」标题行右侧。 */
+  let shortcutActive = $state(false);
   /**
    * 新添加的目录/文件默认开播（后端 `AppSettings.autoBroadcastNew`，默认关）。
    * 只影响之后新登记的共享项，已在列表里的开关不受影响。
@@ -130,7 +145,9 @@
    * 设备列表多出 LocalSend 行。离线时自动停（socket 关掉、路由 503）。LocalSend 设备
    * 不配对、不进聊天群，只走 direct 会话：文本/图片可自动接收，普通文件仍要确认。
    */
-  let localsendEnabled = $state(false);
+  let localsendEnabled = $state(
+    getLocalSendStatus()?.enabled ?? getSettings()?.localsendEnabled ?? false,
+  );
   /** LocalSend 开关的命令还没返回（防连点）。 */
   let localSendBusy = $state(false);
   const localSendStatus = $derived(getLocalSendStatus());
@@ -178,6 +195,15 @@
   let moreBelow = $state(false);
 
   /**
+   * 设置页是按标签**条件渲染**的：从别的页切回来时组件是新建的，`orbShape` 等表单状态
+   * 会先取默认值，等 `reloadForm()` 那趟 IPC 回来才换成保存的那一档 —— 悬浮形态会先画
+   * 圆球再跳到真实选项。Store 里已经有设置时，这里同步灌一遍，首帧就落在真实选项上。
+   * 还没读完（首次启动）就保持默认，下面的 `reloadForm` 会补齐。
+   */
+  const cachedSettings = getSettings();
+  if (cachedSettings) applySettings(cachedSettings);
+
+  /**
    * 判断滚动区还能不能继续往下滚。阈值 2px 是给缩放 / 圆整误差留的余量：
    * `scrollTop + clientHeight === scrollHeight` 在 125% DPI 下偶尔会差 0.x px，
    * 严格相等会让渐隐在真正的底部一闪一闪。
@@ -190,6 +216,7 @@
   /** 「清空全部凭据」的二次确认：点一下变成确认条，再点才真删。 */
   let wipeArmed = $state(false);
   let wiping = $state(false);
+  const blocked = $derived(getBlockedDevices());
   /** 「检查更新」这颗按钮按住期间（后端在跑，事件会先把状态推过来）。 */
   let checking = $state(false);
 
@@ -225,6 +252,16 @@
     } catch (e: any) {
       console.error('Update install failed:', e);
       onToast(t('更新失败：{error}', { error: String(e) }));
+    }
+  }
+
+  /** 用系统默认浏览器打开项目 GitHub 仓库；失败弹 toast（例如系统没有可用的浏览器关联）。 */
+  async function openRepo() {
+    try {
+      await openProjectGitHub();
+    } catch (e) {
+      console.error('Open GitHub repo failed:', e);
+      onToast(t('打开 GitHub 仓库失败：{error}', { error: String(e) }));
     }
   }
 
@@ -304,9 +341,9 @@
   }
 
   /**
-   * 打开面板时重读一次：面板常驻 DOM，不能只在 `onMount` 读 —— 那样第二次打开看到的
-   * 还是上一次的值（含"上次改了、后端又被别处改了"这种分叉）。这里不碰 LocalSend 开关：
-   * 它是立即生效的，不参与这套表单。
+   * 打开面板时重读一次：设置页可能被标签切换重建，也可能一直挂着；只在 `onMount` 读的
+   * 话，再次打开看到的还是上一次的值（含"上次改了、后端又被别处改了"这种分叉）。
+   * 这里不碰 LocalSend 开关：它是立即生效的，不参与这套表单。
    */
   async function reloadForm() {
     await loadSettings();
@@ -322,12 +359,15 @@
     // 订阅一次自更新状态（重复调用没有副作用）：设置面板是唯一能看到"有新版 / 下载进度"的地方。
     void upd.watchUpdate();
     void refreshLocalSendStatus();
+    // Windows 防火墙状态（N-06）：面板每次挂载都重查一次（规则可能被系统/用户改动）。
+    void fw.refreshFirewallStatus();
   });
 
   // 每次打开都重新灌一次（`open` 由面板外壳控制）。
   $effect(() => {
     if (!open) return;
     void reloadForm();
+    void loadDevices().catch(console.error);
   });
 
   /**
@@ -499,6 +539,16 @@
     }
   }
 
+  /** 设置页里补加防火墙放行规则（点击后弹 UAC；取消会把原因 toast 出来）。 */
+  async function allowFirewallFromSettings(): Promise<void> {
+    try {
+      await fw.allowFirewall();
+      onToast(t('已添加 Windows 防火墙放行规则'));
+    } catch (e) {
+      onToast(t('添加防火墙规则失败：{error}', { error: e instanceof Error ? e.message : String(e) }));
+    }
+  }
+
   /** 文本输入提交：失焦 / 回车 / 关闭面板都走这里。 */
   function commitTextEdits(): void {
     if (!textDirty) return;
@@ -516,18 +566,11 @@
   }
 </script>
 
-<section class="sheet" class:open aria-label={t('设置')}>
+<section class="sheet" class:embedded class:open aria-label={t('设置')}>
   <header class="sheet-head">
     <span class="panel-brand" style="margin-right:auto">
       <Logo size={20} />{t('设置')}
     </span>
-    {#if saveState === 'error'}
-      <span class="autosave-status is-error" role="status">
-        <button class="autosave-retry" type="button" onclick={scheduleSave}>
-          {t('保存失败 · 点此重试')}
-        </button>
-      </span>
-    {/if}
     <button class="icon-btn" onclick={close} aria-label={t('关闭设置')}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
         <path d="M6 6l12 12M18 6 6 18"/>
@@ -535,14 +578,30 @@
     </button>
   </header>
   <div class="sheet-body" bind:this={bodyEl} onscroll={updateMoreBelow}>
+    {#if saveState === 'error'}
+      <div class="ua-set-error" role="status">
+        <span>{t('保存失败')}</span>
+        <button class="btn btn-secondary btn-sm" type="button" onclick={scheduleSave}>{t('重试')}</button>
+      </div>
+    {/if}
+    <div class="ua-set-sec">
+    <div class="ua-set-head" use:stickyHead>{t('语言')}</div>
+    <div class="ua-set-card lang-card">
     <div class="field">
       <label for="language">{t('界面语言')}<Hint>
         {t('界面正文、托盘菜单与通知栏会立刻切换。首次启动使用系统语言，系统语言不在支持列表里时使用英语。')}
       </Hint></label>
+      <span class="ua-field-desc">{t('切换后立即生效，界面与通知同步')}</span>
       <LanguageSelect id="language" value={languagePref} ariaLabel={t('界面语言')} onChange={changeLanguage} />
     </div>
+    </div>
+    </div>
+    <div class="ua-set-sec">
+    <div class="ua-set-head" use:stickyHead>{t('本机')}</div>
+    <div class="ua-set-card">
     <div class="field">
-      <label for="deviceName">{t('设备名称')}</label>
+      <label for="deviceName">{t('本机名称')}</label>
+      <span class="ua-field-desc">{t('局域网设备列表里显示的名字')}</span>
       <input
         class="input"
         id="deviceName"
@@ -555,89 +614,8 @@
       />
     </div>
     <div class="field">
-      <label for="downloadDir">{t('下载目录')}<Hint>
-        {t('手动「下载到本地」和对端「推送」接收都默认存这里（选了「每次选择位置」时，接收需要同意的推送会先让你挑一个目录，挑的那个就是这次接收的根）；推送默认落在 发送方名 目录下（可由下面那颗开关关掉），按你选中的那些项各自的名字展开（不会和下载的文件混在一层）。')}
-      </Hint></label>
-      <div class="path-input">
-        <input class="input" id="downloadDir" value={downloadDir} readonly />
-        <button class="btn btn-secondary btn-sm" onclick={pickDownloadDir}>{t('选择')}</button>
-      </div>
-    </div>
-    <!-- svelte-ignore a11y_label_has_associated_control -->
-    <div class="field">
-      <label>{t('推送按发送方分目录')}<Hint>
-        {t('打开（默认）：对端推来的东西落在 发送方名 那一层下面 —— 下载目录\\某某的电脑\\…。三件事跟着来：两台设备推同名文件不会互相顶掉；一批东西能按来源整体看、整体清；接收需要同意的推送时，那颗目录框只授权对方在根里 新建一个自己的目录，碰不到根里已经有的东西。')}<br />
-        {t('关掉：推送和手动下载的文件落在同一层。同名的照旧自动改名 xxx (1).ext；代价是别人推来的 D\\… 会并进你本来就有的 下载目录\\D（已配对设备的推送对同名文件是校验通过后原子替换），「每次选择位置」下挑的那个目录也就等于直接让对方往那一层写文件名。')}
-      </Hint></label>
-      <div style="display:flex; align-items:center; justify-content:space-between;">
-        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('接收推送时放进以发送方命名的子目录')}</span>
-        <label class="switch">
-          <input
-            type="checkbox"
-            checked={deviceSubdir}
-            data-device-subdir
-            onchange={(e: Event) => {
-              deviceSubdir = (e.currentTarget as HTMLInputElement).checked;
-              scheduleSave();
-            }}
-          />
-          <span class="track"></span>
-        </label>
-      </div>
-    </div>
-    <!-- svelte-ignore a11y_label_has_associated_control -->
-    <div class="field">
-      <label>{t('已配对设备自动接收')}<Hint>
-        {t('已配对且当前有长连接的设备推来的文件始终直接接收，不弹「接收」。这颗开关只管已配对但当前没有长连接的设备：开启后它们也免确认、直接保存到下载目录（此时下面的「保存位置」对这条不生效）；关闭（默认）时它们仍要你点「接收」，再按「保存位置」决定放到哪里。未配对设备始终需要你确认。')}
-      </Hint></label>
-      <div style="display:flex; align-items:center; justify-content:space-between;">
-        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('无长连接的已配对设备也免确认，直接落下载目录')}</span>
-        <label class="switch">
-          <input
-            type="checkbox"
-            checked={autoAcceptPaired}
-            data-auto-accept-paired
-            onchange={(e: Event) => {
-              autoAcceptPaired = (e.currentTarget as HTMLInputElement).checked;
-              scheduleSave();
-            }}
-          />
-          <span class="track"></span>
-        </label>
-      </div>
-    </div>
-    <!-- svelte-ignore a11y_label_has_associated_control -->
-    <div class="field">
-      <label id="dlModeLabel">{t('保存位置')}</label>
-      <div class="radio-group">
-        <label class="radio">
-          <input
-            type="radio"
-            name="dlMode"
-            checked={downloadMode === 'Direct'}
-            onchange={() => {
-              downloadMode = 'Direct';
-              scheduleSave();
-            }}
-          />
-          <span class="r-label">{t('直接保存到下载目录')}<span class="r-sub">{t('手动下载直接存；推送在你点接收后也直接存，不再问位置。')}</span></span>
-        </label>
-        <label class="radio">
-          <input
-            type="radio"
-            name="dlMode"
-            checked={downloadMode === 'AskEachTime'}
-            onchange={() => {
-              downloadMode = 'AskEachTime';
-              scheduleSave();
-            }}
-          />
-          <span class="r-label">{t('每次选择位置')}<span class="r-sub">{t('手动下载、以及你点接收后的推送，都先选保存位置。')}</span></span>
-        </label>
-      </div>
-    </div>
-    <div class="field">
-      <label for="port">{t('服务端口')}<Hint>{t('被占用时自动 +1 探测，实际端口显示在底部状态栏。')}</Hint></label>
+      <label for="port">{t('监听端口')}<Hint>{t('被占用时自动 +1 探测，实际端口显示在设备页。')}</Hint></label>
+      <span class="ua-field-desc">{t('默认 3890；被占用时自动探测 3891–3899')}</span>
       <input
         class="input num"
         id="port"
@@ -650,43 +628,41 @@
         }}
       />
     </div>
-    <div class="field">
-      <label for="transferWorkers">{t('传输并发数')}<Hint>
-        {t('一次接收同时跑几路传输（一块 / 一个文件算一路）。局域网上 4 就够把千兆喂饱，调到 8 以上只会把连接、句柄与磁盘队列都堆起来，反而互相拖。取值 1–8，超出范围会在保存时夹住。')}
-      </Hint></label>
-      <input
-        class="input num"
-        id="transferWorkers"
-        type="number"
-        min="1"
-        max="8"
-        bind:value={transferWorkers}
-        oninput={() => (textDirty = true)}
-        onchange={commitTextEdits}
-        onkeydown={(e: KeyboardEvent) => {
-          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
-        }}
-      />
+    {#if firewall?.supported}
+      <div class="field">
+        <div class="field-main">
+          <label>{t('Windows 防火墙')}<Hint>
+            {t('按当前程序路径放行入站连接，不依赖端口号；端口变化后无需重新设置。添加规则需要 Windows 管理员授权（仅专用/域网络）。')}
+          </Hint></label>
+          <span class="ua-field-desc">
+            {#if firewall.allowed}
+              {t('已放行（按程序路径）')}
+            {:else if firewall.error}
+              {t('检查失败：{error}', { error: firewall.error })}
+            {:else}
+              {t('尚未放行，其他设备可能无法连接本机')}
+            {/if}
+          </span>
+        </div>
+        <div class="field-side">
+          {#if firewall.allowed}
+            <span class="field-meta">{t('已允许')}</span>
+          {:else}
+            <button
+              class="btn btn-secondary btn-sm"
+              type="button"
+              disabled={firewallBusy}
+              onclick={() => void allowFirewallFromSettings()}
+            >{firewallBusy ? t('等待授权…') : t('允许访问')}</button>
+          {/if}
+        </div>
+      </div>
+    {/if}
     </div>
-    <div class="field">
-      <label for="transferBlockMb">{t('分块大小（MB）')}<Hint>
-        {t('大文件按它切片、片与片之间并行。4MB 在千兆下约 33ms 一块 —— 取消 / 失败的可感知延迟就在这个尺度，同时「一块要重传」的代价也不大。取值 1–32，超出范围会在保存时夹住；再大就不是并行，而是「一次传半个文件」。')}
-      </Hint></label>
-      <input
-        class="input num"
-        id="transferBlockMb"
-        type="number"
-        min="1"
-        max="32"
-        bind:value={transferBlockMb}
-        oninput={() => (textDirty = true)}
-        onchange={commitTextEdits}
-        onkeydown={(e: KeyboardEvent) => {
-          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
-        }}
-      />
     </div>
-    <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="ua-set-sec">
+    <div class="ua-set-head" use:stickyHead>{t('外观与交互 · 桌面')}</div>
+    <div class="ua-set-card">
     <div class="field">
       <label id="orbShapeLabel">{t('悬浮形态')}<Hint>
         {t('收起后常驻屏幕上的那件东西长什么样。缩略图就是实物外观（角标、分页点都在），里面的设备名、地址与角标数字是示意数据。')}<br />
@@ -733,7 +709,7 @@
               scheduleSave();
             }}
           />
-          <span class="so-frame" style="--s:0.78; --w:236px; --h:144px; --ox:30px; --oy:5px" inert>
+          <span class="so-frame" style="--s:0.78; --w:236px; --h:144px; --ox:30px; --oy:12.5px" inert>
             <span class="so-scale">
               <RectOrb
                 pages={PREVIEW_PAGES}
@@ -772,11 +748,17 @@
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
     <div class="field">
-      <label>{t('全局快捷键')}<Hint>
-        {t('按下可展开或收起主面板。Windows / Linux 默认 Alt + `，macOS 默认 Control + Option + `；这些组合刻意避开输入法、微信截图、VS Code 终端等常用键。点击后按下新的组合键。')}
-      </Hint></label>
+      <div class="field-head">
+        <label>{t('全局快捷键')}<Hint>
+          {t('按下可展开或收起主面板。Windows / Linux 默认 Alt + `，macOS 默认 Control + Option + `；这些组合刻意避开输入法、微信截图、VS Code 终端等常用键。点击后按下新的组合键。Ctrl + F（macOS 为 ⌘ + F）保留给搜索当前页面，Ctrl + K（macOS 为 ⌘ + K）保留给搜索会话与聊天记录，都不能设为全局显隐快捷键。')}
+        </Hint></label>
+        {#if shortcutActive}
+          <span class="field-meta">{t('已生效')}</span>
+        {/if}
+      </div>
       <ShortcutRecorder
         {open}
+        bind:active={shortcutActive}
         value={toggleShortcut}
         onChanged={(s) => (toggleShortcut = s.toggleShortcut ?? '')}
         onToast={onToast}
@@ -784,12 +766,14 @@
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
     <div class="field">
-      <label>{t('开机自启')}</label>
-      <div style="display:flex; align-items:center; justify-content:space-between;">
+      <label for="setAutoStart">{t('开机自启')}</label>
+      <div class="field-toggle">
         <span style="font-size:var(--fs-sm); color:var(--muted);">{t('登录后自动启动 OrbDrop')}</span>
         <label class="switch">
           <input
+            id="setAutoStart"
             type="checkbox"
+            aria-label={t('开机自启')}
             checked={autoStart}
             data-autostart
             onchange={(e: Event) => {
@@ -802,16 +786,156 @@
       </div>
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
+    </div>
+    </div>
+    <div class="ua-set-sec">
+    <div class="ua-set-head" use:stickyHead>{t('文件')}</div>
+    <div class="ua-set-card">
+    <div class="field field-inline">
+      <label for="downloadDir">{t('下载目录')}<Hint>
+        {t('手动「下载到本地」和对端发来的文件都默认存这里（选了「每次选择位置」时，接收需要同意的文件会先让你挑一个目录，挑的那个就是这次接收的根）；接收到的文件默认落在 发送方名 目录下（可由下面那颗开关关掉），按你选中的那些项各自的名字展开（不会和下载的文件混在一层）。')}
+      </Hint></label>
+      <div class="path-input">
+        <input class="input" id="downloadDir" value={downloadDir} readonly />
+        <button class="btn btn-secondary btn-sm" onclick={pickDownloadDir}>{t('选择')}</button>
+      </div>
+    </div>
+    <!-- svelte-ignore a11y_label_has_associated_control -->
     <div class="field">
-      <label>{t('添加后自动共享')}<Hint>
+      <label for="setDeviceSubdir">{t('文件按发送方分目录')}<Hint>
+        {t('打开（默认）：对端发来的文件落在 发送方名 那一层下面 —— 下载目录\\某某的电脑\\…。三件事跟着来：两台设备发同名文件不会互相顶掉；一批文件能按来源整体看、整体清；接收需要同意的文件时，那颗目录框只授权对方在根里 新建一个自己的目录，碰不到根里已经有的东西。')}<br />
+        {t('关掉：接收文件和手动下载的文件落在同一层。同名的照旧自动改名 xxx (1).ext；代价是别人发来的 D\\… 会并进你本来就有的 下载目录\\D（已配对设备发来的同名文件是校验通过后原子替换），「每次选择位置」下挑的那个目录也就等于直接让对方往那一层写文件名。')}
+      </Hint></label>
+      <div class="field-toggle">
+        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('接收文件时放进以发送方命名的子目录')}</span>
+        <label class="switch">
+          <input
+            id="setDeviceSubdir"
+            type="checkbox"
+            aria-label={t('文件按发送方分目录')}
+            checked={deviceSubdir}
+            data-device-subdir
+            onchange={(e: Event) => {
+              deviceSubdir = (e.currentTarget as HTMLInputElement).checked;
+              scheduleSave();
+            }}
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+    </div>
+    <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="field">
+      <label for="setAutoAcceptPaired">{t('已配对设备自动接收')}<Hint>
+        {t('已配对且当前有长连接的设备发来的文件始终直接接收，不弹「接收」。这颗开关只管已配对但当前没有长连接的设备：开启后它们也免确认、直接保存到下载目录（此时下面的「保存位置」对这条不生效）；关闭（默认）时它们仍要你点「接收」，再按「保存位置」决定放到哪里。未配对设备始终需要你确认。')}
+      </Hint></label>
+      <div class="field-toggle">
+        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('无长连接的已配对设备也免确认，直接落下载目录')}</span>
+        <label class="switch">
+          <input
+            id="setAutoAcceptPaired"
+            type="checkbox"
+            aria-label={t('已配对设备自动接收')}
+            checked={autoAcceptPaired}
+            data-auto-accept-paired
+            onchange={(e: Event) => {
+              autoAcceptPaired = (e.currentTarget as HTMLInputElement).checked;
+              scheduleSave();
+            }}
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+    </div>
+    <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="field">
+      <label id="dlModeLabel">{t('保存位置')}</label>
+      <div class="radio-group">
+        <label class="radio">
+          <input
+            type="radio"
+            name="dlMode"
+            checked={downloadMode === 'Direct'}
+            onchange={() => {
+              downloadMode = 'Direct';
+              scheduleSave();
+            }}
+          />
+          <span class="r-label">{t('直接保存到下载目录')}<span class="r-sub">{t('手动下载直接存；接收文件在你点接收后也直接存，不再问位置。')}</span></span>
+        </label>
+        <label class="radio">
+          <input
+            type="radio"
+            name="dlMode"
+            checked={downloadMode === 'AskEachTime'}
+            onchange={() => {
+              downloadMode = 'AskEachTime';
+              scheduleSave();
+            }}
+          />
+          <span class="r-label">{t('每次选择位置')}<span class="r-sub">{t('手动下载、以及你点接收后的文件，都先选保存位置。')}</span></span>
+        </label>
+      </div>
+    </div>
+    </div>
+    </div>
+    <div class="ua-set-sec">
+    <div class="ua-set-head" use:stickyHead>{t('传输')}</div>
+    <div class="ua-set-card">
+    <div class="field">
+      <label for="transferWorkers">{t('传输并发数')}<Hint>
+        {t('一次接收同时跑几路传输（一块 / 一个文件算一路）。局域网上 4 就够把千兆喂饱，调到 8 以上只会把连接、句柄与磁盘队列都堆起来，反而互相拖。取值 1–8，超出范围会在保存时夹住。')}
+      </Hint></label>
+      <input
+        class="input num"
+        id="transferWorkers"
+        type="number"
+        min="1"
+        max="8"
+        bind:value={transferWorkers}
+        oninput={() => (textDirty = true)}
+        onchange={commitTextEdits}
+        onkeydown={(e: KeyboardEvent) => {
+          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+        }}
+      />
+    </div>
+    <div class="field">
+      <label for="transferBlockMb">{t('分块大小（MB）')}<Hint>
+        {t('大文件按它切片、片与片之间并行。4MB 在千兆下约 33ms 一块 —— 取消 / 失败的可感知延迟就在这个尺度，同时「一块要重传」的代价也不大。取值 1–32，超出范围会在保存时夹住；再大就不是并行，而是「一次传半个文件」。')}
+      </Hint></label>
+      <input
+        class="input num"
+        id="transferBlockMb"
+        type="number"
+        min="1"
+        max="32"
+        bind:value={transferBlockMb}
+        oninput={() => (textDirty = true)}
+        onchange={commitTextEdits}
+        onkeydown={(e: KeyboardEvent) => {
+          if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+        }}
+      />
+    </div>
+    <!-- svelte-ignore a11y_label_has_associated_control -->
+    </div>
+    </div>
+    <div class="ua-set-sec">
+    <div class="ua-set-head" use:stickyHead>{t('运行')}</div>
+    <div class="ua-set-card">
+    <div class="field">
+      <label for="setAutoBroadcast">{t('添加后自动共享')}<Hint>
         {t('打开时：新添加的目录 / 文件自动打开广播开关，当场就对长连接设备可见（与每一项自己那个开关是同一个东西，加完随时可以单独关掉）。')}<br />
         {t('默认关闭，只作用于之后添加的：已在列表里的共享项开关一个都不动 —— 手动改过的不会被这里翻回来。')}
       </Hint></label>
-      <div style="display:flex; align-items:center; justify-content:space-between;">
+      <div class="field-toggle">
         <span style="font-size:var(--fs-sm); color:var(--muted);">{t('新添加的目录/文件自动开启共享')}</span>
         <label class="switch">
           <input
+            id="setAutoBroadcast"
             type="checkbox"
+            aria-label={t('添加后自动共享')}
             checked={autoBroadcastNew}
             data-autobroadcast
             onchange={(e: Event) => {
@@ -825,16 +949,18 @@
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
     <div class="field">
-      <label>{t('联网补足表情')}<Hint>
+      <label for="setStickerSuggest">{t('联网补足表情')}<Hint>
         {t('本地 ChineseBQB 始终可用：在输入框上方先显示本地候选，点一张就按普通图片消息直接发送，不等网络。')}<br />
         {t('打开后，本地候选先显示，斗图啦 HTML 搜索的结果随后追加在后面；不设数量上限（只读公开页面，可能受对方反爬影响；某些查询没有结果）。')}<br />
         {t('默认关闭；关着时不会把输入发给任何站点，本地候选照常显示。首次使用会下载一次本地索引（约 3.3 MB，7 天缓存），与这颗开关无关。')}
       </Hint></label>
-      <div style="display:flex; align-items:center; justify-content:space-between;">
+      <div class="field-toggle">
         <span style="font-size:var(--fs-sm); color:var(--muted);">{t('本地候选之后追加联网结果')}</span>
         <label class="switch">
           <input
+            id="setStickerSuggest"
             type="checkbox"
+            aria-label={t('联网补足表情')}
             checked={stickerSuggestEnabled}
             data-sticker-suggest
             onchange={(e: Event) => {
@@ -850,18 +976,25 @@
       </div>
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
+    </div>
+    </div>
+    <div class="ua-set-sec">
+    <div class="ua-set-head" use:stickyHead>{t('中转')}</div>
+    <div class="ua-set-card">
     <div class="field">
-      <label>{t('允许中转')}<Hint>
+      <label for="setRelay">{t('允许中转')}<Hint>
         {t('打开后本机替别人做事，两条路都在这一个开关里：')}<br />
         {t('① 替其它设备盲转字节：两台设备在同一张 Wi-Fi 上互相连不上时（有些 AP 会把客户端之间的流量隔开），本机连着 A 也连着 B，就替它们搬字节 —— 能直连就直连，数据端到端加密，本机只搬字节、看不到内容。不限已配对设备：开着就允许，同网段里能到达本机的任意设备都可以借（强制保留的只有"到对方给的那个地址核实目标身份"这一关，少了它本机就成了给任意局域网地址开隧道的工具）。')}<br />
         {t('② 替群聊中转消息：群里两个成员互相够不着时（跨网段、只有本机跟它们都连得上），本机替它们把消息转一份，最多 3 跳，同一份转过一次就不再转（不来回绕圈）。')}<br />
         {t('默认打开：两条路都占本机上行带宽 —— 这笔开销该不该出由你定，首次启动就是开的，不想出这笔开销就关掉；对端之间直连得了时，这个开关开不开都一样。关闭会立刻收掉本机正在替别人转的每一条。')}
       </Hint></label>
-      <div style="display:flex; align-items:center; justify-content:space-between;">
+      <div class="field-toggle">
         <span style="font-size:var(--fs-sm); color:var(--muted);">{t('本机替够不着彼此的其它设备搬字节、替够不着的同群成员转消息；会占用本机上行带宽')}</span>
         <label class="switch">
           <input
+            id="setRelay"
             type="checkbox"
+            aria-label={t('允许中转')}
             checked={relay}
             data-relay
             onchange={(e: Event) => {
@@ -874,16 +1007,27 @@
       </div>
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
-    <div class="field">
-      <label>{t('支持 LocalSend 协议')}<Hint>
-        {t('默认关闭。打开且本机在线时，会加入 UDP 53317 组播，与局域网里的 LocalSend 设备互相发现并收发消息/文件；本机离线时自动停止，关掉后不再监听。')}<br />
-        {t('LocalSend 设备不配对、不进聊天群，只走一对一；文本和图片始终自动接收并显示在会话里，普通文件仍要你确认。')}
-      </Hint></label>
-      <div style="display:flex; align-items:center; justify-content:space-between;">
-        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('与局域网里的 LocalSend 设备互相发现、收发消息与文件（UDP 53317）')}</span>
+    <div class="field field-split">
+      <div class="field-main">
+        <label for="setLocalSend">{t('支持 LocalSend 协议')}<Hint>
+          {t('默认关闭。打开且本机在线时，会加入 UDP 53317 组播，与局域网里的 LocalSend 设备互相发现并收发消息/文件；本机离线时自动停止，关掉后不再监听。')}<br />
+          {t('LocalSend 设备不配对、不进聊天群，只走一对一；文本和图片始终自动接收并显示在会话里，普通文件仍要你确认。')}
+        </Hint></label>
+        <p class="field-note" title={t('开启后立即生效。53317 被占用时先回落主端口，端口空出后自动接管；不会因此自动关闭。')}>
+          {t('开启后立即生效。53317 被占用时先回落主端口，端口空出后自动接管；不会因此自动关闭。')}
+        </p>
+        {#if localSendView}
+          <p class="field-note" style="color:{localSendTone(localSendView.tone)};">
+            {localSendView.text}
+          </p>
+        {/if}
+      </div>
+      <div class="field-side">
         <label class="switch">
           <input
+            id="setLocalSend"
             type="checkbox"
+            aria-label={t('支持 LocalSend 协议')}
             checked={localsendEnabled}
             disabled={localSendBusy}
             data-localsend
@@ -892,25 +1036,14 @@
           />
           <span class="track"></span>
         </label>
+        {#if localSendView?.retry}
+          <button
+            class="btn btn-ghost btn-sm"
+            disabled={localSendBusy}
+            onclick={() => void retryLocalSend()}
+          >{t('重试')}</button>
+        {/if}
       </div>
-      <p style="margin:4px 0 0; font-size:var(--fs-sm); color:var(--muted);">
-        {t('开启后立即生效。53317 被占用时先回落主端口，端口空出后自动接管；不会因此自动关闭。')}
-      </p>
-      {#if localSendView}
-        <div style="display:flex; align-items:flex-start; gap:8px; margin-top:4px;">
-          <span style="font-size:var(--fs-sm); color:{localSendTone(localSendView.tone)};">
-            {localSendView.text}
-          </span>
-          {#if localSendView.retry}
-            <button
-              class="btn btn-ghost btn-sm"
-              style="flex:none;"
-              disabled={localSendBusy}
-              onclick={() => void retryLocalSend()}
-            >{t('重试')}</button>
-          {/if}
-        </div>
-      {/if}
     </div>
     <!-- 中转流量（F-106 / S-09）：替别人搬了多少 —— 只读的累计记录，不随保存写。 -->
     <div class="field">
@@ -920,7 +1053,7 @@
         {t('连接数只数盲转的连接（消息中转不算一条连接）。它是落了盘的记录（`config.toml` 的 `relayBytesTotal` / `relayConnsTotal`），重启接着算。')}
       </Hint></label>
       {#if traffic && (traffic.bytes > 0 || traffic.connections > 0)}
-        <span style="font-size:var(--fs-sm); color:var(--muted);">
+        <span class="ua-field-desc">
           {#if traffic.connections > 0}
             {t('累计 {size} · {n} 条连接', { size: formatFileSize(traffic.bytes), n: traffic.connections })}
           {:else}
@@ -928,20 +1061,32 @@
           {/if}
         </span>
       {:else}
-        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('还没有替别人中转 —— 有设备借本机中转之后才会有')}</span>
+        <span class="ua-field-desc">{t('还没有替别人中转 —— 有设备借本机中转之后才会有')}</span>
       {/if}
     </div>
     <!-- 版本与更新：与上面那些设置项不同，它**不走** `update_settings`、也不参与 `save()` ——
          它是"看 + 点"的一格（与下面「配对凭据」同一个性质），状态由后端推。 -->
-    <div class="field">
-      <label>{t('版本与更新')}<Hint>
-        {t('更新包先试 GitHub、连不上或太慢（几 KB/s）自动切 Gitee，两条都是同一个包。')}<br />
-        {t('装之前会校验 sha256 与开发者签名：签名对不上的一律拒装（发布仓被换包也装不进来）。')}<br />
-        {t('桌面端是单文件 exe：更新时用新版本覆盖当前这个文件并自动重启，更新完依旧只有一个 exe（设置、日志、传输记录都在数据目录里，不受影响）。')}<br />
-        {t('安卓端下的是 APK，装的时候系统会弹一次确认 —— 非系统应用不能静默安装。')}
-      </Hint></label>
-      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('当前 v{version}', { version: update?.current ?? '…' })}</span>
+    </div>
+    </div>
+    <div class="ua-set-sec">
+    <div class="ua-set-head" use:stickyHead>{t('版本与更新')}</div>
+    <div class="ua-set-card">
+    <div class="field field-update">
+      <div class="field-main">
+        <label>{t('当前版本')}<Hint>
+          {t('更新包先试 GitHub、连不上或太慢（几 KB/s）自动切 Gitee，两条都是同一个包。')}<br />
+          {t('装之前会校验 sha256 与开发者签名：签名对不上的一律拒装（发布仓被换包也装不进来）。')}<br />
+          {t('桌面端是单文件 exe：更新时用新版本覆盖当前这个文件并自动重启，更新完依旧只有一个 exe（设置、日志、传输记录都在数据目录里，不受影响）。')}<br />
+          {t('安卓端下的是 APK，装的时候系统会弹一次确认 —— 非系统应用不能静默安装。')}
+        </Hint></label>
+        <span class="field-update-meta">
+          <span class="num">v{update?.current ?? '…'}</span>
+          {#if update && ['checking', 'uptodate', 'verifying', 'applying'].includes(update.phase)}
+            <span>{updateStatusText(update)}</span>
+          {/if}
+        </span>
+      </div>
+      <div class="field-side">
         <button
           class="btn btn-secondary btn-sm"
           onclick={checkUpdateNow}
@@ -973,7 +1118,7 @@
           <div style="height:100%; width:{updatePct}%; background:var(--accent); transition:width .15s linear;"></div>
         </div>
       {/if}
-      {#if update && updateStatusText(update)}
+      {#if update && (update.phase === 'downloading' || update.phase === 'error') && updateStatusText(update)}
         <span
           style="font-size:var(--fs-sm); color:{update.phase === 'error' ? 'var(--danger)' : 'var(--muted)'};"
         >
@@ -981,22 +1126,63 @@
         </span>
       {/if}
     </div>
+    <!-- 项目仓库：与版本同一张卡（都是"看 + 点"的一格）。按钮只画 GitHub 商标，
+         地址放在副标题里；`open_url` 的权限（`opener:default`）已在 capabilities/default.json 里。 -->
+    <div class="field field-split">
+      <div class="field-main">
+        <label>{t('GitHub 仓库')}<Hint>
+          {t('在浏览器里打开本项目的 GitHub 仓库（源码、发行版与问题反馈）：{url}', { url: PROJECT_GITHUB_URL })}
+        </Hint></label>
+        <p class="field-note">{PROJECT_GITHUB_URL}</p>
+      </div>
+      <button
+        class="btn btn-secondary btn-sm"
+        type="button"
+        aria-label={t('打开 GitHub 仓库')}
+        title={t('打开 GitHub 仓库')}
+        onclick={openRepo}
+      >
+        <GitHubMark size={16} />
+      </button>
+    </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
-    <div class="field">
+    </div>
+    </div>
+    {#if blocked.length > 0}
+    <div class="ua-set-sec ua-set-sec-gap">
+    <div class="ua-set-card">
+      <button class="field ua-set-link" type="button" onclick={onOpenBlockedDevices}>
+        <span class="ua-set-link-label">{t('已拉黑设备')}</span>
+        <span class="ua-set-link-side">
+          <span class="ua-set-link-meta">{t('{n} 台', { n: blocked.length })}</span>
+          <span class="ua-set-link-chev" aria-hidden="true"><Icon name="chev" /></span>
+        </span>
+      </button>
+    </div>
+    </div>
+    {/if}
+    <div class="ua-set-sec">
+    <div class="ua-set-head" use:stickyHead>{t('危险操作')}</div>
+    <div class="ua-set-card">
+    <div class="field field-inline">
       <label>{t('配对凭据')}<Hint>
         {t('全部设备的 token 存在本机数据目录的一个文件里（仅遮挡、非加密）。这里是唯一的删除入口：清空后所有设备回到「未配对」需重新配对，已写进 Beyond Compare 的 WebDAV profile 也一并清掉。')}
       </Hint></label>
       {#if wipeArmed}
-        <div style="display:flex; align-items:center; gap:8px;">
-          <span style="font-size:var(--fs-sm); color:var(--muted);">{t('确认清空？所有设备需重新配对')}</span>
+        <div class="field-side">
+          <span class="grow" style="font-size:var(--fs-sm); color:var(--muted);">{t('清空后所有设备需配对')}</span>
           <button class="btn btn-ghost btn-sm" onclick={() => (wipeArmed = false)} disabled={wiping}>{t('取消')}</button>
-          <button class="btn btn-primary btn-sm" onclick={wipeNow} disabled={wiping}>
+          <button class="btn btn-danger btn-sm" onclick={wipeNow} disabled={wiping}>
             {wiping ? t('清空中…') : t('确认清空')}
           </button>
         </div>
       {:else}
-        <button class="btn btn-secondary btn-sm" onclick={() => (wipeArmed = true)}>{t('清空全部凭据')}</button>
+        <div class="field-side">
+          <button class="btn btn-danger btn-sm" onclick={() => (wipeArmed = true)}>{t('清空全部凭据')}</button>
+        </div>
       {/if}
+    </div>
+    </div>
     </div>
   </div>
   {#if moreBelow}

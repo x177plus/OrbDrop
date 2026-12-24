@@ -1,0 +1,5 @@
+# 生成器按 LF 写出、tokens:check / legacy:check / check:compat 也按 LF 比较。
+# 只约束这三份样式表，避免在 Windows 上被 autocrlf 检出成 CRLF 后误报，也不做全仓转码。
+src/mobile/mobile.css text eol=lf
+src/styles/main.css text eol=lf
+static/legacy-gap.css text eol=lf

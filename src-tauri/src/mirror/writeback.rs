@@ -927,13 +927,8 @@ fn local_changed_raw(entry: &Entry, local: &Path) -> bool {
 mod tests {
     use super::*;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "orbdrop_writeback_{tag}_{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("writeback_{tag}"))
     }
 
     fn placed(path: &Path) -> PlacedItem {
@@ -947,13 +942,13 @@ mod tests {
         }
     }
 
-    fn roots() -> (PathBuf, PathBuf, PathBuf) {
+    fn roots() -> (PathBuf, PathBuf, PathBuf, crate::test_support::TestDir) {
         let data = temp_dir("data");
         let mirror = data.join("mirror");
         let pending = data.join("writeback").join("pending");
         std::fs::create_dir_all(&mirror).unwrap();
         std::fs::create_dir_all(&pending).unwrap();
-        (data.join("writeback"), mirror, pending)
+        (data.join("writeback"), mirror, pending, data)
     }
 
     fn file_in(root: &Path, peer: &str, share: &str, name: &str) -> PathBuf {
@@ -995,7 +990,7 @@ mod tests {
 
     #[test]
     fn a_recorded_copy_round_trips_until_forgotten() {
-        let (journal, mirror, pending) = roots();
+        let (journal, mirror, pending, _guard) = roots();
         let local = file_in(&mirror, "peer", "share", "a.txt");
 
         record_at(&journal, &mirror, &pending, "peer", "share", "dir/a.txt", &placed(&local));
@@ -1017,7 +1012,7 @@ mod tests {
     /// 单文件共享项的根（`path == ""`）也登记；显示名与待写回副本的名字都取工作副本文件名。
     #[test]
     fn single_file_share_root_is_registered_and_named_after_the_copy() {
-        let (journal, mirror, pending) = roots();
+        let (journal, mirror, pending, _guard) = roots();
         let local = file_in(&mirror, "peer", "share", "report.pdf");
 
         record_at(&journal, &mirror, &pending, "peer", "share", "", &placed(&local));
@@ -1041,7 +1036,7 @@ mod tests {
     /// 重新上传，等于让删除"复活"。
     #[test]
     fn forgetting_a_directory_drops_descendant_registrations() {
-        let (journal, mirror, pending) = roots();
+        let (journal, mirror, pending, _guard) = roots();
         let dir = mirror.join("peer").join("share").join("dir").join("sub");
         std::fs::create_dir_all(&dir).unwrap();
         let a = mirror.join("peer").join("share").join("dir").join("a.txt");
@@ -1069,7 +1064,7 @@ mod tests {
     /// 登记表是本地文件：即便被改出一条指向镜像根之外的路径，也不能把任意文件当副本写回。
     #[test]
     fn a_copy_outside_the_trusted_roots_is_not_trusted() {
-        let (journal, mirror, pending) = roots();
+        let (journal, mirror, pending, _guard) = roots();
         let outside = temp_dir("outside_file");
         let local = outside.join("secret.txt");
         std::fs::write(&local, b"secret").unwrap();
@@ -1087,7 +1082,7 @@ mod tests {
     /// 同一个本地路径被另一项复用时，旧登记必须让位；否则写回会把别人的内容传上去。
     #[test]
     fn recording_a_new_item_at_the_same_local_path_replaces_the_old_record() {
-        let (journal, mirror, pending) = roots();
+        let (journal, mirror, pending, _guard) = roots();
         let local = file_in(&mirror, "peer", "share", "a.txt");
 
         record_at(&journal, &mirror, &pending, "peer", "share", "old.txt", &placed(&local));
@@ -1101,9 +1096,10 @@ mod tests {
 
     #[test]
     fn listing_returns_verifiable_copies_and_startup_prune_drops_missing_files() {
-        let (journal, mirror, pending) = roots();
+        let (journal, mirror, pending, _guard) = roots();
         let good = file_in(&mirror, "peer", "share", "good.txt");
-        let outside = temp_dir("list_outside").join("outside.txt");
+        let outside_dir = temp_dir("list_outside");
+        let outside = outside_dir.join("outside.txt");
         std::fs::write(&outside, b"no").unwrap();
 
         record_at(&journal, &mirror, &pending, "peer", "share", "good.txt", &placed(&good));
@@ -1126,7 +1122,7 @@ mod tests {
 
     #[test]
     fn local_edits_are_detected_and_cleared_only_by_settling() {
-        let (journal, mirror, pending) = roots();
+        let (journal, mirror, pending, _guard) = roots();
         let local = file_in(&mirror, "peer", "share", "a.txt");
 
         record_at(&journal, &mirror, &pending, "peer", "share", "a.txt", &placed(&local));
@@ -1160,7 +1156,7 @@ mod tests {
 
     #[test]
     fn exported_pending_copy_survives_mirror_deletion_and_uploads_after_settle() {
-        let (journal, mirror, pending) = roots();
+        let (journal, mirror, pending, _guard) = roots();
         let local = file_in(&mirror, "peer", "share", "a.txt");
         record_at(&journal, &mirror, &pending, "peer", "share", "a.txt", &placed(&local));
         std::fs::write(&local, b"edited").unwrap();
@@ -1238,7 +1234,7 @@ mod tests {
 
     #[test]
     fn sanitized_collisions_get_distinct_stable_paths() {
-        let (journal, mirror, pending) = roots();
+        let (journal, mirror, pending, _guard) = roots();
         let work = mirror.join("peer").join("share").join("work");
         std::fs::create_dir_all(&work).unwrap();
         let first =

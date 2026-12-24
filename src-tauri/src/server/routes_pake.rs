@@ -95,6 +95,10 @@ pub async fn pake_start_handler(
     if req.peer_name.len() > 128 {
         return Err((StatusCode::BAD_REQUEST, "peerName 过长".into()));
     }
+    if state.is_blocked(&req.peer_id) {
+        warn!(peer = %req.peer_id, "PAKE start 被拒：设备已被拉黑");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
     if req.pa.len() > 512 {
         return Err((StatusCode::BAD_REQUEST, "PAKE 报文过长".into()));
     }
@@ -201,6 +205,10 @@ pub async fn pake_finish_handler(
         StatusCode::UNAUTHORIZED,
         "配对会话不存在或已过期".to_string(),
     ))?;
+    if state.is_blocked(&pending.peer.id) {
+        warn!(peer = %pending.peer.id, "PAKE finish 被拒：设备已被拉黑");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
 
     let confirm = B64
         .decode(&req.confirm)
@@ -274,7 +282,7 @@ mod tests {
     /// 指纹就是本线程的 `local_fingerprint()`；测试断言的是协议路径，不是两把不同证书。
     #[tokio::test]
     async fn pake_pairs_over_tls_and_rejects_a_wrong_code() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_pake_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("pake");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),

@@ -485,11 +485,8 @@ fn archive_raw(src: &Path, raw: &[u8], vault: &Path, label: &str, out: &mut Migr
 mod tests {
     use super::*;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_envelope_{tag}_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("envelope_{tag}"))
     }
 
     #[test]

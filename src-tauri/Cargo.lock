@@ -3164,7 +3164,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "orbdrop"
-version = "0.3.7"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3225,6 +3225,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "webview2-com",
  "windows 0.61.3",
  "windows-core 0.61.2",
  "winreg 0.52.0",

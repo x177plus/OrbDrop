@@ -18,13 +18,21 @@ pub struct ChangeEvent {
     pub is_dir: bool,
 }
 
-/// Start watching a directory for changes (called when a share is added).
-/// The watcher is registered in AppState.watchers keyed by share_id.
+/// 开始监视一个共享项：内容变化走 `notify`，共享根本身存在/消失走一条 2s 的轻巡检。
+/// 巡检**不删除共享项**：路径不可用时只通知界面「不存在 / 暂停对外共享」，用户可以把
+/// 目录或文件重新创建回来，巡检会把内容监视和对外共享一起恢复。
 pub fn watch_share(state: &Arc<AppState>, share_id: &str, path: std::path::PathBuf) {
+    let available = std::fs::metadata(&path).is_ok();
+    if available {
+        spawn_content_watcher(state, share_id, path.clone());
+    }
+    spawn_availability_monitor(state.clone(), share_id.to_string(), path, available);
+}
+
+/// 建内容变更监视器（不启动可用性巡检；恢复时由巡检单独调用）。
+fn spawn_content_watcher(state: &Arc<AppState>, share_id: &str, base: std::path::PathBuf) -> bool {
     let state_clone = state.clone();
     let sid = share_id.to_string();
-    let base = path.clone();
-
     let (tx, rx) = mpsc::unbounded_channel::<notify::Event>();
 
     // Callback: push raw notify events into the mpsc channel.
@@ -38,19 +46,19 @@ pub fn watch_share(state: &Arc<AppState>, share_id: &str, path: std::path::PathB
         Ok(w) => w,
         Err(e) => {
             warn!(%sid, "failed to create watcher: {e}");
-            return;
+            return false;
         }
     };
 
     if let Err(e) = watcher.watch(&base, RecursiveMode::Recursive) {
         warn!(%sid, "failed to watch {base:?}: {e}");
-        return;
+        return false;
     }
 
     state.watchers.lock().insert(sid.clone(), watcher);
 
     // 记事件 → 攒批 → 安静窗口到点统一发（见 `debounce_loop`）。
-    let broadcaster = state_clone.clone();
+    let broadcaster = state_clone;
     tokio::spawn(async move {
         let sid_for_log = sid.clone();
         let sid_for_broadcast = sid.clone();
@@ -68,6 +76,61 @@ pub fn watch_share(state: &Arc<AppState>, share_id: &str, path: std::path::PathB
         })
         .await;
         tracing::debug!(share = %sid_for_log, "变更监听循环退出");
+    });
+    true
+}
+
+/// 共享根可用性巡检：每 2s 看一次，只在“可用 ↔ 不存在/不可读”翻面时动一次。
+///
+/// 不可用时 `unwatch_share` 停掉内容监视，并让对端重拉 `/shares`（那边会过滤掉这一项）；
+/// 恢复时重新建内容监视、再通知一次。共享项本身始终留在本机配置里。
+fn spawn_availability_monitor(
+    state: Arc<AppState>,
+    share_id: String,
+    path: std::path::PathBuf,
+    mut available: bool,
+) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+        loop {
+            tick.tick().await;
+            let still_shared = {
+                let config = state.config.lock();
+                config.shares.iter().any(|s| s.id == share_id)
+            };
+            if !still_shared {
+                return;
+            }
+            let now_available = std::fs::metadata(&path).is_ok();
+            if now_available == available {
+                continue;
+            }
+            available = now_available;
+            if available {
+                spawn_content_watcher(&state, &share_id, path.clone());
+            } else {
+                unwatch_share(&state, &share_id);
+            }
+            crate::notify_shares_changed(&state);
+            let name = {
+                let config = state.config.lock();
+                config
+                    .shares
+                    .iter()
+                    .find(|s| s.id == share_id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default()
+            };
+            ws::emit_ui(
+                &state,
+                ws::events::ui::SHARES_AVAILABILITY,
+                &serde_json::json!({
+                    "shareId": share_id.clone(),
+                    "name": name,
+                    "available": available,
+                }),
+            );
+        }
     });
 }
 
@@ -145,9 +208,14 @@ fn collect_events(
         let Some(rel) = pathdiff::diff_paths(&path, base) else {
             continue;
         };
+        let rel_text = rel.to_string_lossy().replace('\\', "/");
+        // PUT/覆盖/镜像内部临时文件不算用户可见变更，不广播也不记历史。
+        if crate::server::share_path_has_internal_temp_component(&rel_text) {
+            continue;
+        }
         let ev = ChangeEvent {
             share_id: sid.to_string(),
-            path: rel.to_string_lossy().replace('\\', "/"),
+            path: rel_text,
             kind: kind.to_string(),
             is_dir: std::fs::symlink_metadata(&path)
                 .map(|meta| meta.is_dir())
@@ -177,36 +245,43 @@ fn change_kind(kind: &EventKind) -> Option<&'static str> {
     }
 }
 
-/// 把一批变更发给**此刻处于长连接**的对端。
+/// 把一批变更发给**此刻处于长连接、且在共享范围内**的对端。
 ///
 /// 一批是"同一个共享项、同一个 300ms 窗口"，发出去的是**一条**（窗口内的"最近的样子"，
 /// 理由见下面那段注 —— 逐条发会把对端与本机一起压住）。
 ///
-/// 与 `/shares` 的可见性判定同一套规则（开播开关 + 当前连接），因此对端连接/断开时
+/// 与 `/shares` / `/tree` 的可见性判定同一套规则（开播开关 + 当前连接 + 按设备范围），
+/// 且**隐藏文件按设备过滤**：共享项对该设备没开「包含隐藏文件」时，隐藏路径的变更事件
+/// 根本不发（否则文件名 `.env` 会从 WebSocket 里漏出去）。对端连接/断开、共享方改范围时，
 /// 变更通知范围立刻跟着变。
 fn broadcast(state: &Arc<AppState>, sid: &str, batch: Vec<ChangeEvent>) {
-    let enabled = {
+    let share = {
         let config = state.config.lock();
-        config
-            .shares
-            .iter()
-            .find(|s| s.id == sid)
-            .map(|s| s.broadcast_enabled)
-            .unwrap_or(false)
+        config.shares.iter().find(|s| s.id == sid).cloned()
     };
-    if !enabled {
+    let Some(share) = share else { return };
+    if !share.broadcast_enabled {
         return;
     }
     for target in state.ws.connected_peers() {
+        let Some(access) = share.peer_access_for(&target) else {
+            continue; // 不在共享范围里的设备：连这个共享项的存在都不该收到
+        };
         // **一批只发一条**：一批 = 同一个共享项、同一个 300ms 窗口（见 `QUIET_WINDOW`）内的变更，
         // 而窗口里可能有几百条 —— 实测一台机器在共享目录里跑多通道 Gradle 构建时，本机这边
         // 峰值收到 1300 条/秒（对端逐条发、本机逐条记 + 逐条刷界面）。逐条发等于把本机的文件
         // 变动量原样压到网络上，而接收端把它们当的是**同一件事**：它只认 `share_id`
         // （`PeerTab` 的 `share://changed` 处理只读它，前端收到就去重拉那一层）。
         //
-        // 留**最后一条**：与 `MAX_PENDING` 超出时丢最老的那套口径一致 —— 报的仍是"最近的样子"。
-        // 旧接收端收到的是更粗的通知，但"该刷新的那一下"一条都没少（它本来也是重拉整层）。
-        let Some(ev) = batch.last() else { continue };
+        // 留该设备**可见的**最后一条：与 `MAX_PENDING` 超出时丢最老的那套口径一致 ——
+        // 报的仍是"最近的样子"；隐藏文件未授权时整条事件对这台设备不存在。
+        let Some(ev) = batch
+            .iter()
+            .rev()
+            .find(|ev| crate::server::share_rel_path_visible(&ev.path, access.include_hidden))
+        else {
+            continue;
+        };
         ws::send_to_peer(
             state,
             &target,
@@ -273,9 +348,9 @@ mod tests {
     /// 报的是窗口内**最后一条**（"最近的样子"，与 `MAX_PENDING` 丢最老同一套口径）。
     #[tokio::test]
     async fn a_burst_goes_out_as_a_single_frame() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_burst_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("burst");
         std::fs::create_dir_all(&dir).unwrap();
-        let mut share = crate::config::ShareItem::new(dir.clone());
+        let mut share = crate::config::ShareItem::new(dir.pathbuf());
         share.broadcast_enabled = true;
         let sid = share.id.clone();
         let mut config = crate::config::test_config();
@@ -391,6 +466,81 @@ mod tests {
             .await
             .expect("循环要能收工")
             .unwrap();
+    }
+
+    /// 指定设备范围 + 按设备隐藏过滤：范围外设备什么变更都收不到；没开「含隐藏」的设备
+    /// 收不到隐藏文件事件（否则 `.env` 之类的文件名会从 WS 漏出去），同批里取它可见的最后一条。
+    #[tokio::test]
+    async fn broadcast_respects_scope_and_per_device_hidden_filter() {
+        let dir = crate::test_support::TestDir::new("scope");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut share = crate::config::ShareItem::new(dir.pathbuf());
+        share.broadcast_enabled = true;
+        share.peer_access = Some(vec![
+            crate::config::SharePeerGrant {
+                peer_id: "peer-plain".into(),
+                allow_write_back: true,
+                include_hidden: false,
+            },
+            crate::config::SharePeerGrant {
+                peer_id: "peer-hidden".into(),
+                allow_write_back: true,
+                include_hidden: true,
+            },
+        ]);
+        let sid = share.id.clone();
+        let mut config = crate::config::test_config();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+        let (tx_plain, mut rx_plain) = mpsc::channel(16);
+        let (tx_hidden, mut rx_hidden) = mpsc::channel(16);
+        let (tx_out, mut rx_out) = mpsc::channel(16);
+        state.ws.register("peer-plain", tx_plain);
+        state.ws.register("peer-hidden", tx_hidden);
+        state.ws.register("peer-out", tx_out);
+
+        let batch = vec![
+            ChangeEvent {
+                share_id: sid.clone(),
+                path: "visible.txt".into(),
+                kind: "modified".into(),
+                is_dir: false,
+            },
+            ChangeEvent {
+                share_id: sid.clone(),
+                path: ".env".into(),
+                kind: "modified".into(),
+                is_dir: false,
+            },
+        ];
+        broadcast(&state, &sid, batch);
+
+        match rx_hidden.try_recv().expect("开了含隐藏的设备收到一条") {
+            WsEvent::ShareChanged { path, .. } => assert_eq!(path, ".env", "取它可见的最后一条"),
+            other => panic!("期望 ShareChanged，得到 {}", other.type_name()),
+        }
+        match rx_plain.try_recv().expect("没开含隐藏的设备也能收到可见文件") {
+            WsEvent::ShareChanged { path, .. } => {
+                assert_eq!(path, "visible.txt", "隐藏文件那条必须被跳过")
+            }
+            other => panic!("期望 ShareChanged，得到 {}", other.type_name()),
+        }
+        assert!(rx_out.try_recv().is_err(), "不在共享范围里的设备不该收到任何变更");
+
+        // 只有隐藏文件变化：没开含隐藏的设备一条都不该收到。
+        broadcast(
+            &state,
+            &sid,
+            vec![ChangeEvent {
+                share_id: sid.clone(),
+                path: "sub/.secret".into(),
+                kind: "modified".into(),
+                is_dir: false,
+            }],
+        );
+        assert!(rx_plain.try_recv().is_err(), "隐藏路径不能漏给没授权的设备");
+        assert!(rx_hidden.try_recv().is_ok(), "有权限的设备照旧收到");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 窗口内堆太多时丢最老的（留下"最近的样子"），不无界增长。

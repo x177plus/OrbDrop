@@ -258,7 +258,7 @@
   .st-title {
     font-family: var(--font-display);
     font-size: calc(13 * var(--st-u, 1px));
-    font-weight: 650;
+    font-weight: var(--fw-semibold);
   }
   .st-count {
     flex: none;
@@ -372,7 +372,7 @@
     margin: 0;
     padding: 0 calc(10 * var(--st-u, 1px)) calc(8 * var(--st-u, 1px));
     font-size: calc(10 * var(--st-u, 1px));
-    line-height: 1.45;
+    line-height: var(--lh-compact);
     color: var(--muted);
   }
   .st-error { color: var(--danger); }

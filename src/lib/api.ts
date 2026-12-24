@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { ShareItem, AppSettings, PeerDevice, PeerShareItem, TreeEntry, PushInvite, PushBatch, BcTarget, BcStatus, DragOutSource, DragTicket, FsDrive, FsListing, LocalPick, PickerFavorite, PickedFile, InstalledApp, ChatFileMsg, ChatQuote, ChatSnapshot, InboxEntry, SavedFile, RelayTraffic, UpdateState, KeepAliveState, OpenedPage, NotifyState, LocalSendStatus, ShortcutStatus, AndroidShareState, AndroidShareRoot, AndroidShareListing, ShareUpdateEntry, StickerItem, StickerSearch, StickerSync, StickerFetch, StickerAddInput } from './types';
+import type { ShareItem, SharePeerGrant, AppSettings, PeerDevice, PeerShareItem, TreeEntry, PushInvite, PushBatch, BcTarget, BcStatus, DragOutSource, DragTicket, FsDrive, FsListing, LocalPick, PickerFavorite, PickedFile, InstalledApp, ChatFileMsg, ChatQuote, ChatSnapshot, ChatExportResult, InboxEntry, InboxChild, SavedFile, RelayTraffic, UpdateState, KeepAliveState, OpenedPage, NotifyState, LocalSendStatus, ShortcutStatus, FirewallStatus, AndroidShareState, AndroidShareRoot, AndroidShareListing, ShareUpdateEntry, StickerItem, StickerSearch, StickerSync, StickerFetch, StickerAddInput, BlockedPeer } from './types';
 import type { ScreenMetrics, ScreenRect } from './orbLayout';
 
 // Share management
@@ -29,9 +29,32 @@ export function renameShare(shareId: string, name: string): Promise<void> {
   return invoke('rename_share', { shareId, name });
 }
 
+/** 按给定 id 顺序重排本机共享项（拖拽排序）；对端顺序跟随共享方数组顺序。 */
+export function reorderShares(shareIds: string[]): Promise<void> {
+  return invoke('reorder_shares', { shareIds });
+}
+
 export function toggleBroadcast(shareId: string, enabled: boolean): Promise<void> {
   return invoke('toggle_broadcast', {
     req: { shareId, enabled },
+  });
+}
+
+/**
+ * 整份保存共享项的「共享范围 + 权限」（共享设置弹窗每一下改动走这一条）。
+ *
+ * `peerAccess === null` = 所有设备（用 `allowWriteBack` / `includeHidden` 统一权限）；
+ * 数组 = 仅指定设备（每台自带两项权限，`[]` = 一台都没选）。未广播时也能保存，
+ * 下次开启广播才生效。
+ */
+export function setShareAccess(
+  shareId: string,
+  peerAccess: SharePeerGrant[] | null,
+  allowWriteBack: boolean,
+  includeHidden: boolean,
+): Promise<void> {
+  return invoke('set_share_access', {
+    req: { shareId, peerAccess, allowWriteBack, includeHidden },
   });
 }
 
@@ -120,6 +143,24 @@ export function beginShortcutCapture(): Promise<void> {
 /** 录制结束：`shortcut = null` 取消并恢复旧键；空串 = 明确禁用。 */
 export function endShortcutCapture(shortcut: string | null): Promise<AppSettings> {
   return invoke('end_shortcut_capture', { shortcut });
+}
+
+// Windows 防火墙放行（N-06）：首次运行提示 + 设置页状态/补加。
+// 规则按程序路径绑定，不依赖端口号；非 Windows 平台 `supported = false`。
+
+/** 查询当前 exe 的防火墙放行状态（内部会跑一次 PowerShell，后端放在阻塞线程）。 */
+export function firewallStatus(): Promise<FirewallStatus> {
+  return invoke('firewall_status');
+}
+
+/** 用户点「允许访问」：经 UAC 提权按程序路径添加入站规则；取消授权会 reject。 */
+export function firewallAllow(): Promise<FirewallStatus> {
+  return invoke('firewall_allow');
+}
+
+/** 首次运行提示点「稍后」：按当前 exe 路径记住，不再自动弹（设置页仍可补加）。 */
+export function firewallDismiss(): Promise<FirewallStatus> {
+  return invoke('firewall_dismiss');
 }
 
 // 自更新（桌面端 + 安卓端共用同一套后端逻辑，见 `src-tauri/src/update/`）。
@@ -221,8 +262,19 @@ export function setDeviceRemark(peerId: string, remark: string): Promise<string 
   return invoke('set_device_remark', { peerId, remark });
 }
 
-export function getPeerToken(peerId: string): Promise<string | null> {
-  return invoke('get_peer_token', { peerId });
+/** 拉黑一台设备（F-71）：撤销本机凭据、断开链路并从设备表移除，之后其请求一律拒绝。 */
+export function blockPeer(peerId: string): Promise<void> {
+  return invoke('block_peer', { peerId });
+}
+
+/** 解除拉黑（F-71）：从拒绝名单移除；重新发现后仍需重新配对。 */
+export function unblockPeer(peerId: string): Promise<void> {
+  return invoke('unblock_peer', { peerId });
+}
+
+/** 本机已拉黑的设备列表（设置页底部管理入口）。 */
+export function listBlockedDevices(): Promise<BlockedPeer[]> {
+  return invoke('list_blocked_devices');
 }
 
 /** 一键清空本机全部配对凭据（含 BC 里写下的 WebDAV profile），返回清掉的设备数。 */
@@ -471,6 +523,17 @@ export function pickFiles(kind: 'image' | 'file' | 'folder'): Promise<PickedFile
 }
 
 /**
+ * 安卓：取出系统分享（相册图片 / 文件管理器文件）送进来的 URI 并原样拷成应用缓存里的暂存文件。
+ *
+ * 由 `MainActivity` 的 `window.__orbdropShare` 通知后调用（见 `MobileApp.svelte` / `store.receiveSharedFiles`）。
+ * 返回形状与 `pickFiles` 相同：`path` 已是本机真实路径，字节直拷未压缩（相册原图保留原样）。
+ * 没有待处理的分享时回空数组。
+ */
+export function takeSharedFiles(): Promise<PickedFile[]> {
+  return invoke('take_shared_files');
+}
+
+/**
  * 安卓：底板打开 / 关闭时切换**窗口底色**（最上面状态栏露出来的那一层）。
  *
  * WebView 按系统栏 inset 缩过边，页面里的 `.scrim` 只能盖到 WebView 边界，盖不到状态栏；
@@ -609,6 +672,22 @@ export function chatMarkRead(peerIds: string[]): Promise<ChatSnapshot> {
 /** 清空与一台设备的聊天记录（会话菜单里的「清空聊天记录」）。 */
 export function chatClear(peerId: string): Promise<ChatSnapshot> {
   return invoke('chat_clear', { peerId });
+}
+
+/**
+ * 导出一个会话的本地聊天记录（JSON / HTML，不含图片与文件本体）。
+ *
+ * `path` = 保存对话框选定的目标（桌面端）；空/null = 后端写到应用临时导出区，移动端随后
+ * 交给 `saveFileToPhone` 复制进系统共享存储。`format` 由扩展名或保存框过滤器决定。
+ */
+export function chatExport(
+  mode: 'direct' | 'broadcast' | 'group',
+  id: string,
+  path: string | null,
+  format: 'json' | 'html',
+  lang: string,
+): Promise<ChatExportResult> {
+  return invoke('chat_export', { mode, id, path, format, lang });
 }
 
 /**
@@ -934,15 +1013,20 @@ export function copyText(text: string): Promise<void> {
   return invoke('copy_text', { text });
 }
 
-// 收件目录（移动端专属：手机上没有一个文件夹可翻，后端只在那边的构建里注册这两条）
-/** 列收件目录：本机下载的直接项 + 每个「发送方目录」里的直接项（只两层，不递归）。 */
+// 收件索引（桌面/移动共用）：只列 OrbDrop 实际收下的顶层项，不是下载目录镜像。
+/** 列收件索引：只返回顶层文件/目录，子文件在展开时实时读盘。 */
 export function listInbox(): Promise<InboxEntry[]> {
   return invoke('list_inbox');
 }
 
-/** 删掉收件目录里的一项**文件**（后端会挡住下载目录之外的路径与目录本身）。 */
-export function deleteInboxFile(path: string): Promise<void> {
-  return invoke('delete_inbox_file', { path });
+/** 移动端收件树：列某个收件子文件夹的一层子项。 */
+export function listInboxChildren(path: string): Promise<InboxChild[]> {
+  return invoke('list_inbox_children', { path });
+}
+
+/** 删掉收件目录里的一项文件或文件夹（后端会挡住下载目录之外的路径与根目录本身）。 */
+export function deleteInboxEntry(path: string): Promise<void> {
+  return invoke('delete_inbox_entry', { path });
 }
 
 // 安卓作为共享方（移动端专属）：按需申请「所有文件访问」，从共享存储里选真实路径。

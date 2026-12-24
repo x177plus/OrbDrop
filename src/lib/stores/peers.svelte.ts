@@ -38,6 +38,19 @@ function patch(peerId: string, next: Partial<PeerSharesState>) {
  * 地址与 token 都在后端（`api.peerShares`）：到对端那一跳是 TLS + 自签证书，
  * WebView 不会认我们的证书，也不该认。
  */
+const lastAttempt: Record<string, number> = {};
+
+/** 设备行摘要用：已加载则 30 秒内不重复请求；未加载且不在加载中才拉一次。 */
+export function ensurePeerShares(peerId: string): void {
+  const st = states[peerId] ?? EMPTY;
+  if (st.loading) return;
+  const now = Date.now();
+  if (st.loaded && now - (lastAttempt[peerId] ?? 0) < 30_000) return;
+  if (!st.loaded && now - (lastAttempt[peerId] ?? 0) < 5_000) return;
+  lastAttempt[peerId] = now;
+  void loadPeerShares(peerId);
+}
+
 export async function loadPeerShares(peerId: string): Promise<void> {
   const peer = deviceById(peerId);
   if (!peer) {

@@ -54,6 +54,8 @@ pub async fn run_inbound_session(
     crate::chat::flush_read_receipt(&state, &peer_id);
     // 也是"对端现在收得到"这个证据：排队等它的消息该发出去了（够不着时发的那些）。
     crate::chat::flush_queued(&state, &peer_id);
+    // 排队等它上线的文件推送同理：对端在线、源没变就重新发邀请。
+    crate::transfer::flush_queued_pushes(&state, &peer_id);
     // 同理，推送那边也补一次账：回执（完成/拒绝）可能丢在断链的那一刻，而对端其实早就
     // 收完了 —— 链路刚建立就是问它的最好时机（见 `transfer::reconcile`）。
     crate::transfer::reconcile(&state, &peer_id);
@@ -261,6 +263,7 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
                 root: None,
                 callback,
                 responder: None,
+                accepted: false,
             };
             if let Err(reason) = transfer::push_job::validate_invite(&invite) {
                 warn!(%invite_id, %reason, "WS 推送邀请被拒：清单超出上限");
@@ -274,7 +277,24 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
                 );
                 return InboundResult::Accepted;
             }
-            state.push.insert_invite(invite);
+            match state.push.insert_invite(invite) {
+                transfer::push_job::InsertInviteResult::Inserted => {}
+                transfer::push_job::InsertInviteResult::Duplicate => {
+                    // 同一 invite_id 重投：保留现有卡片/接收状态，不重复弹卡或重开下载。
+                    return InboundResult::Accepted;
+                }
+                transfer::push_job::InsertInviteResult::Rejected => {
+                    let _ = state.ws.send(
+                        peer_id,
+                        WsEvent::PushResponse {
+                            invite_id: invite_id.clone(),
+                            accepted: false,
+                            reason: Some("本机接收队列已满，暂时不能接收新的文件".into()),
+                        },
+                    );
+                    return InboundResult::Accepted;
+                }
+            }
             emit_ui(
                 state,
                 ui::PUSH_INVITE,
@@ -314,7 +334,7 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
             use transfer::push_job::{batch_set, PushStatus, TargetState};
             // 对端给了原因就用它的：「对方拒绝」与「本机收不下（地址未知之类）」是两件事，
             // 卡片上那句话该说准（老对端不带 reason → 回到原来那句）。
-            let why = reason.unwrap_or_else(|| "对方拒绝了这次推送".into());
+            let why = reason.unwrap_or_else(|| "对方拒绝了这次发送".into());
             if accepted {
                 state.push.update_status(&invite_id, PushStatus::Accepted);
             } else {
@@ -482,6 +502,10 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
             from_name,
             quote,
         } => {
+            if let Err(why) = crate::chat::validate_chat_text(&id, &text, &from_name) {
+                warn!(%id, %peer_id, why, "WS 会话消息被丢弃：超过大小上限或格式不合法");
+                return InboundResult::Accepted;
+            }
             // 名字：载荷里那个自报的名字算**核实过**的（这条连接是 token 换来的身份）→
             // 直接更新设备行（`note_peer_name`：对端改名跟着走），再从表里取。表里那份是权威
             // （本机备注 F-101 走的是另一个字段）。以前这里没有 `from_name`，取到的一直是
@@ -520,6 +544,14 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
             from_name,
             quote,
         } => {
+            if id.trim().is_empty()
+                || id.len() > crate::chat::MAX_ID_BYTES
+                || name.chars().count() > 512
+                || from_name.chars().count() > crate::chat::MAX_NAME_CHARS
+            {
+                warn!(%id, %peer_id, "WS 图片消息被丢弃：格式不合法或超长");
+                return InboundResult::Accepted;
+            }
             // 与 `ChatText` 同一个口径：载荷里的名字算核实过的（token 换来的身份）→ 直接更新。
             state.note_peer_name(peer_id, &from_name);
             let sender = crate::group::display_name(state, peer_id, &from_name);
@@ -726,15 +758,10 @@ mod tests {
         // `config.toml` 旁边（见 `state.rs`），而只用唯一文件名、共用一个临时目录时，
         // 这些文件仍会在用例之间串（实测：一个用例留下 `dev-hw` 的旧会话，另一个用例
         // 读到的首条消息就是旧名字）。
-        let dir = std::env::temp_dir().join(format!(
-            "orbdrop_ws_{tag}_{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).expect("建测试数据目录");
-        Arc::new(AppState::new(
-            crate::config::Config::default(),
-            dir.join("config.toml"),
-        ))
+        let dir = crate::test_support::TestDir::new(&format!("ws_{tag}"));
+        let state = AppState::new(crate::config::Config::default(), dir.join("config.toml"));
+        state.hold_test_dir(dir);
+        Arc::new(state)
     }
 
     /// 缺失 `token` 查询参数的握手默认是空串；凭据库里哪怕真有一条空 token 的历史记录，

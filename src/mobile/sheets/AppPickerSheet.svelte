@@ -3,10 +3,11 @@
   import { formatFileSize } from "$lib/types";
   import * as chat from "$lib/stores/chat.svelte";
   import AppIcon from "../components/AppIcon.svelte";
-  import Icon from "../Icon.svelte";
+  import EmptyState from "$lib/components/EmptyState.svelte";
   import Sheet from "../components/Sheet.svelte";
   import * as store from "../store.svelte";
   import { t } from "$lib/i18n.svelte";
+  import { matchesSearch } from "$lib/search";
 
   /**
    * 会话里那颗「＋」→「应用」（F-119）：这张表列的是**这台设备上已安装的应用**，点一行就把
@@ -43,7 +44,7 @@
     const q = query.trim().toLowerCase();
     if (!q) return all;
     return all.filter(
-      (a) => a.label.toLowerCase().includes(q) || a.packageName.toLowerCase().includes(q),
+      (a) => matchesSearch(a.label, q) || a.packageName.toLowerCase().includes(q),
     );
   });
 
@@ -66,17 +67,22 @@
   onClose={onClose}
 >
   {#if apps === null && loadState.loading}
-    <div class="empty"><Icon name="zip" /><p>{t("正在读取应用列表…")}</p></div>
+    <EmptyState loading title={t("正在读取应用列表…")} />
   {:else if apps === null && loadState.error}
     <!-- 读不到就把话说出来（原生那一跳的原文），不留一个空表让人以为"这台设备上没有应用"。 -->
-    <div class="empty">
-      <Icon name="zip" />
-      <p>{t("读不到应用列表")}</p>
-      <p class="es">{loadState.error}</p>
-    </div>
+    <EmptyState icon="zip" title={t("读不到应用列表")} sub={loadState.error} />
   {:else}
     <div class="field">
-      <input class="input" type="search" placeholder={t("搜索应用名或包名")} bind:value={query} />
+      <input
+        class="input app-search"
+        type="search"
+        placeholder={t("搜索应用名或包名")}
+        aria-label={t("搜索应用名或包名")}
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        bind:value={query}
+      />
     </div>
     <!-- 重读失败但旧表还在：把话说在表头上，不假装这一份就是最新的。 -->
     {#if loadState.error && apps !== null}
@@ -85,11 +91,12 @@
 
     {#if (apps ?? []).length === 0}
       <div class="card list">
-        <div class="empty">
-          <Icon name="zip" />
-          <p>{t("没有可发送的应用")}</p>
-          <p class="es">{t("这台设备上没有带桌面图标的应用可发（应用列表只列得到有入口的那些）。")}</p>
-        </div>
+        <EmptyState
+          framed={false}
+          icon="zip"
+          title={t("没有可发送的应用")}
+          sub={t("这台设备上没有带桌面图标的应用可发（应用列表只列得到有入口的那些）。")}
+        />
       </div>
     {:else}
       <div class="sec-label flush">
@@ -99,7 +106,7 @@
       </div>
       {#if shown.length === 0}
         <div class="card list">
-          <div class="empty"><p>{t("没有匹配「{query}」的应用", { query: query.trim() })}</p></div>
+          <EmptyState framed={false} title={t("没有匹配「{query}」的应用", { query: query.trim() })} />
         </div>
       {:else}
         <div class="card list">
@@ -109,9 +116,9 @@
               <span class="fmain">
                 <span class="fname2">{app.label || app.packageName}</span>
                 <!-- 版本名可能为空（有的应用就是不写）：那就只写版本号，不摆一个空括号。 -->
-                <span class="fmeta num">
-                  {app.versionName ? `${app.versionName}(${app.versionCode})` : `${app.versionCode}`} ·
-                  {formatFileSize(app.size)}{app.hasSplits ? ` · ${t("拆包")}` : ""}
+                <span class="fmeta">
+                  <span class="num">{app.versionName ? `${app.versionName}(${app.versionCode})` : `${app.versionCode}`}</span> ·
+                  <span class="num">{formatFileSize(app.size)}</span>{app.hasSplits ? ` · ${t("拆包")}` : ""}
                 </span>
               </span>
             </button>

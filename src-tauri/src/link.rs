@@ -32,6 +32,9 @@ use crate::ws::events::ui;
 /// 一条请求在**对端屏幕上**停多久：到点自动作废（发起方那边同时收手）。
 pub const REQUEST_TTL: Duration = Duration::from_secs(60);
 
+/// 本机同时最多挂多少条「请求连接」通知（正常用户同时只有一两条，挡脚本刷屏）。
+const MAX_INCOMING_LINKS: usize = 32;
+
 /// 发起方等回执的时限：比 `REQUEST_TTL` 多留一点余量，让"对方没点、自动作废"这条正常
 /// 路径能走到回执，而不是本机先断在网上。
 const HTTP_TIMEOUT: Duration = Duration::from_secs(75);
@@ -85,8 +88,15 @@ impl LinkStore {
         Self::default()
     }
 
-    pub fn insert_incoming(&self, req: PendingLinkRequest) {
-        self.incoming.lock().push(req);
+    pub fn insert_incoming(&self, req: PendingLinkRequest) -> bool {
+        let mut list = self.incoming.lock();
+        if list.len() >= MAX_INCOMING_LINKS
+            || list.iter().any(|r| r.request_id == req.request_id)
+        {
+            return false;
+        }
+        list.push(req);
+        true
     }
 
     /// 摘走一条进来的请求（用户决定 / 超时 / 对方撤回都从这里出去）：谁先摘到谁说了算。
@@ -94,6 +104,15 @@ impl LinkStore {
         let mut list = self.incoming.lock();
         let pos = list.iter().position(|r| r.request_id == request_id)?;
         Some(list.remove(pos))
+    }
+
+    /// 摘走某台设备挂着的全部连接请求（拉黑时清理用）。
+    pub fn take_incoming_for_peer(&self, peer_id: &str) -> Vec<PendingLinkRequest> {
+        let mut list = self.incoming.lock();
+        let (hit, rest): (Vec<_>, Vec<_>) =
+            list.drain(..).partition(|r| r.peer_id == peer_id);
+        *list = rest;
+        hit
     }
 
     pub fn insert_outgoing(&self, request_id: String, peer_id: String) {
@@ -124,10 +143,13 @@ impl LinkStore {
 // ---------------------------------------------------------------------------
 
 /// 接收方：挂上一条请求（`POST /link/request` 里调），等用户决定。
-pub fn note_incoming(state: &Arc<AppState>, req: PendingLinkRequest) {
+pub fn note_incoming(state: &Arc<AppState>, req: PendingLinkRequest) -> bool {
     let request_id = req.request_id.clone();
-    state.link.insert_incoming(req);
+    if !state.link.insert_incoming(req) {
+        return false;
+    }
     schedule_timeout(state, request_id);
+    true
 }
 
 /// 接收方：用户点了「接受」→ 结束本机可能有的「断开」暂停，放行这一次拨号。
@@ -144,8 +166,8 @@ pub fn accept(state: &Arc<AppState>, request_id: &str) -> Result<String, String>
         return Err(format!("「{peer}」已离开，连接请求未生效"));
     }
     // **对端点过「断开」时，接受就是它的撤销**：于是它这一次拨号不该再被 403 挡住。
-    // 落盘的意图也一起写上（只清内存的话，本机下次启动又会拒绝它 —— 与
-    // `server::events_ws_handler` 里 `manual=1` 那条路同一个理由）。
+    // 落盘的意图也一起写上（只清内存的话，本机下次启动又会拒绝它；`events_ws_handler`
+    // 不再接受裸 `manual=1` 绕过确认，这一段是暂停后能恢复的唯一路径）。
     state.ws.resume(&req.peer_id);
     state.set_link_intent(&req.peer_id, LinkIntent::Wanted);
     state.emit_devices_changed();
@@ -156,6 +178,21 @@ pub fn accept(state: &Arc<AppState>, request_id: &str) -> Result<String, String>
 /// 接收方：用户点了「拒绝」—— 给发起方一个明确的"不"，本机什么都不写。
 pub fn reject(state: &AppState, request_id: &str) {
     close_incoming(state, request_id, "对方拒绝了连接请求");
+}
+
+/// 拉黑一台设备时，把它挂在本机界面上的连接请求一起撤掉（F-71）。
+pub fn cancel_incoming_for_peer(state: &AppState, peer_id: &str, reason: &str) {
+    for mut req in state.link.take_incoming_for_peer(peer_id) {
+        req.decide(Err(reason.to_string()));
+        ws::emit_ui(
+            state,
+            ui::LINK_REQUEST_CLOSED,
+            &serde_json::json!({
+                "requestId": req.request_id,
+                "reason": reason,
+            }),
+        );
+    }
 }
 
 /// 接收方：一条进来的请求作废（超时 / 发起方撤回）：回执一个原因，并把本机界面上那条

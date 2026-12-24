@@ -200,7 +200,7 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     font-size: calc(11 * var(--sp-u));
-    font-weight: 600;
+    font-weight: var(--fw-semibold);
   }
   .spv-src {
     flex: none;

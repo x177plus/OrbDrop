@@ -17,16 +17,29 @@ html.lgap .appbar > * + * { margin-left: calc(12 * var(--u)); }
 html.lgap .ab-acts > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .tab-item > * + * { margin-top: calc(3 * var(--u)); }
 html.lgap .autosave-bar > * + * { margin-left: calc(10 * var(--u)); }
+html.lgap .dev-head-name, .sec-title > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .device-tools, .sec-tools > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .btn > * + * { margin-left: calc(7 * var(--u)); }
-html.lgap .empty > * + * { margin-top: calc(8 * var(--u)); }
+html.lgap .btn-row > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .chip > * + * { margin-left: calc(6 * var(--u)); }
-html.lgap .convo > * + * { margin-left: calc(12 * var(--u)); }
-html.lgap .cv-top > * + * { margin-left: calc(6 * var(--u)); }
-html.lgap .cv-mode > * + * { margin-left: calc(3 * var(--u)); }
-html.lgap .chatbar > * + * { margin-left: calc(8 * var(--u)); }
-html.lgap .cb-line > * + * { margin-left: calc(6 * var(--u)); }
-html.lgap .cb-sub > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .convo > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .cv-side > * + * { margin-top: calc(4 * var(--u)); }
+html.lgap .cv-chip > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .cv-bottom > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .ab-chatline > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .ab-chatsub > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .ab-chatacts > * + * { margin-left: calc(2 * var(--u)); }
+html.lgap .recip > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .recip-mode > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .recip-chips > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .recip-chip > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .recip-add > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .chat-sync > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .chat-ledger > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .chat-unread-jump > * + * { margin-left: calc(6 * var(--u)); }
 html.lgap .chatlog > * + * { margin-top: calc(10 * var(--u)); }
+html.lgap .chat-day > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .chat-unread > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .chat-quote > * + * { margin-left: calc(6 * var(--u)); }
 html.lgap .who > * + * { margin-left: calc(5 * var(--u)); }
 html.lgap .fbub > * + * { margin-left: calc(10 * var(--u)); }
@@ -35,37 +48,74 @@ html.lgap .inv-acts > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .rc-list { margin: calc(-1 * (calc(6 * var(--u)))) 0 0 calc(-1 * (calc(6 * var(--u)))); }
 html.lgap .rc-list > * { margin: calc(6 * var(--u)) 0 0 calc(6 * var(--u)); }
 html.lgap .rc-dev > * + * { margin-left: calc(5 * var(--u)); }
+html.lgap .chat-to-latest.has-new > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .compose > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .chat-quote-draft > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .attach-cell > * + * { margin-top: calc(8 * var(--u)); }
-html.lgap .msgpop-btn > * + * { margin-left: calc(7 * var(--u)); }
-html.lgap .seg > * + * { margin-left: calc(4 * var(--u)); }
-html.lgap .seg-item > * + * { margin-left: calc(6 * var(--u)); }
-html.lgap .pend-top > * + * { margin-left: calc(8 * var(--u)); }
-html.lgap .pend-chip > * + * { margin-left: calc(4 * var(--u)); }
-html.lgap .pend-body > * + * { margin-left: calc(11 * var(--u)); }
-html.lgap .pend-acts > * + * { margin-left: calc(8 * var(--u)); }
-html.lgap .frow > * + * { margin-left: calc(12 * var(--u)); }
+html.lgap .msgpop-btn > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .seg > * + * { margin-left: calc(2 * var(--u)); }
+html.lgap .seg-item > * + * { margin-left: calc(5 * var(--u)); }
+html.lgap .pend > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .frow > * + * { margin-left: calc(11 * var(--u)); }
 html.lgap .lrow > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .lmain > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .lname-row > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .lrow-actions > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .hist-head-back > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .hist-meta { margin: calc(-1 * (calc(5 * var(--u)))) 0 0 calc(-1 * (calc(5 * var(--u)))); }
+html.lgap .hist-meta > * { margin: calc(5 * var(--u)) 0 0 calc(5 * var(--u)); }
 html.lgap .perm-acts { margin: calc(-1 * (calc(8 * var(--u)))) 0 0 calc(-1 * (calc(8 * var(--u)))); }
 html.lgap .perm-acts > * { margin: calc(8 * var(--u)) 0 0 calc(8 * var(--u)); }
-html.lgap .t-top > * + * { margin-left: calc(10 * var(--u)); }
+html.lgap .trow > * + * { margin-left: calc(10 * var(--u)); }
+html.lgap .t-top > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .chips > * + * { margin-left: calc(8 * var(--u)); }
-html.lgap .node > * + * { margin-left: calc(11 * var(--u)); }
-html.lgap .dcard > * + * { margin-left: calc(12 * var(--u)); }
-html.lgap .dnrow > * + * { margin-left: calc(6 * var(--u)); }
-html.lgap .drow > * + * { margin-left: calc(12 * var(--u)); }
-html.lgap .state-chip > * + * { margin-left: calc(5 * var(--u)); }
+html.lgap .device-trigger > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .device-meta > * + * { margin-left: calc(5 * var(--u)); }
+html.lgap .bpick > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .node > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .node .fmain > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .node .fmeta > * + * { margin-left: calc(7 * var(--u)); }
+html.lgap .dcard > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .dname-row > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .dmeta > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .daddr-line > * + * { margin-left: calc(3 * var(--u)); }
+html.lgap .d-share-summary > * + * { margin-left: calc(3 * var(--u)); }
+html.lgap .drow > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .state-chip > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .dacts > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .srow-link-side > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .blocked-row > * + * { margin-left: calc(10 * var(--u)); }
+html.lgap .sver-meta > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .sver-side > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .shelp-row > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .danger-actions { margin: calc(-1 * (calc(8 * var(--u)))) 0 0 calc(-1 * (calc(8 * var(--u)))); }
+html.lgap .danger-actions > * { margin: calc(8 * var(--u)) 0 0 calc(8 * var(--u)); }
 html.lgap .lang-menu > * + * { margin-top: calc(2 * var(--u)); }
 html.lgap .radio > * + * { margin-left: calc(11 * var(--u)); }
 html.lgap .sheet-head > * + * { margin-left: calc(12 * var(--u)); }
+html.lgap .sheet-body.convo-body > * + * { margin-top: calc(10 * var(--u)); }
 html.lgap .sheet-foot > * + * { margin-left: calc(10 * var(--u)); }
+html.lgap .sheet-body.ms-settings-body > * + * { margin-top: calc(11 * var(--u)); }
+html.lgap .ms-share-sub > * + * { margin-left: calc(7 * var(--u)); }
+html.lgap .ms-live > * + * { margin-left: calc(5 * var(--u)); }
+html.lgap .ms-seg > * + * { margin-left: calc(3 * var(--u)); }
+html.lgap .ms-paused > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .ms-list > * + * { margin-top: 1px; }
+html.lgap .ms-device > * + * { margin-left: calc(7 * var(--u)); }
+html.lgap .ms-dev-status > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .ms-chips > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .ms-chip > * + * { margin-left: calc(3 * var(--u)); }
+html.lgap .ms-risk > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .opt > * + * { margin-left: calc(11 * var(--u)); }
-html.lgap .mode > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .conn-help > * + * { margin-top: calc(8 * var(--u)); }
+html.lgap .conn-help-title > * + * { margin-left: calc(7 * var(--u)); }
+html.lgap .conn-help-steps > * + * { margin-top: calc(4 * var(--u)); }
+html.lgap .mode-row > * + * { margin-left: calc(6 * var(--u)); }
+html.lgap .mode-seg > * + * { margin-left: calc(3 * var(--u)); }
+html.lgap .mode-opt > * + * { margin-left: calc(6 * var(--u)); }
 html.lgap .pick > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .pair-code .code-digits > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .pair-enter-row > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .toasts > * + * { margin-top: calc(8 * var(--u)); }
 html.lgap .toast > * + * { margin-left: calc(8 * var(--u)); }
 
@@ -75,25 +125,65 @@ html.lgap .toast > * + * { margin-left: calc(8 * var(--u)); }
  * 的默认外边距，得让兜底表的间距生效）。
  */
 html.lgap .autosave-bar .btn { margin-left: auto; }
-html.lgap .chatlog > .empty { margin: auto; }
+html.lgap .convo-body .pick-list { margin: 0 calc(-4 * var(--u)); }
 html.lgap .chat-quote-draft { margin: calc(8 * var(--u)) calc(12 * var(--u)) 0; }
-html.lgap .msgpop-btn + .msgpop-btn { margin-left: calc(4 * var(--u)); }
-html.lgap .mode input { margin: calc(3 * var(--u)) 0 0; }
+html.lgap .node .fmeta .t-time,
+.node .fmeta .t-date { margin-left: calc(5 * var(--u)); }
+html.lgap .node .fmeta { margin-left: auto; }
+html.lgap .node.tree-err .btn { margin-left: auto; }
+html.lgap .node .fmeta .t-time,
+.node .fmeta .t-date { margin-left: calc(5 * var(--u)); }
+html.lgap .node .fmeta { margin-left: auto; }
+html.lgap .node.tree-err .btn { margin-left: auto; }
+html.lgap .node .fmeta .t-time,
+.node .fmeta .t-date { margin-left: calc(5 * var(--u)); }
+html.lgap .node.tree-err .btn { margin-left: auto; }
+html.lgap .dcard .local-switch { margin-left: calc(2 * var(--u)); }
+html.lgap .convo-body .pick-list { margin: 0 calc(-4 * var(--u)); }
+html.lgap .ms-list-scoped { margin: 0 calc(-2 * var(--u)); }
 
 
 /*
  * 下面这些要人工核对（生成器只能照搬，判断得人来做）：
- *   · 第 192 行 `.autosave-bar` 下的 `.autosave-bar .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
- *   · 第 196 行 `.sec-label`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 233 行 `.empty` 下的 `.empty p` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 341 行 `.chatlog` 下的 `.chatlog > .empty` 自带 `margin: auto`（设计值，下面会原样再声明一遍保住它）
- *   · 第 365 行 `.chat-quote` 下的 `.chat-quote-draft` 自带 `margin: calc(8 * var(--u)) calc(12 * var(--u)) 0`（设计值，下面会原样再声明一遍保住它）
- *   · 第 472 行 `.rc-list`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 691 行 `.msgpop-btn` 下的 `.msgpop-btn + .msgpop-btn` 自带 `margin-left: calc(4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 759 行 `.perm-acts`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 788 行 `.t-meta`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 854 行 `.srow-top`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 912 行 `.radio` 下的 `.radio input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 994 行 `.mode` 下的 `.mode input` 自带 `margin: calc(3 * var(--u)) 0 0`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1007 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 219 行 `.autosave-bar` 下的 `.autosave-bar .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 228 行 `.sec-label`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 444 行 `.convo` 下的 `.convo-body .pick-list` 自带 `margin: 0 calc(-4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 633 行 `.chat-quote` 下的 `.chat-quote-draft` 自带 `margin: calc(8 * var(--u)) calc(12 * var(--u)) 0`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 742 行 `.rc-list`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 1052 行 `.lrow` 下的 `.lrow-ghost` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1057 行 `.lname-row` 下的 `.lname-row .ro-tag` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1170 行 `.hist-meta`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 1183 行 `.perm-acts`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 1327 行 `.node` 下的 `.node .fmeta .t-time,
+.node .fmeta .t-date` 自带 `margin-left: calc(5 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1327 行 `.node` 下的 `.node .fmeta` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1327 行 `.node` 下的 `.node .fmeta .t-time,
+.node .fmeta .t-date` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1327 行 `.node` 下的 `.node.root .fmeta` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1327 行 `.node` 下的 `.node.tree-err .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1354 行 `.node .fmain` 下的 `.node .fmeta .t-time,
+.node .fmeta .t-date` 自带 `margin-left: calc(5 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1354 行 `.node .fmain` 下的 `.node .fmeta` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1354 行 `.node .fmain` 下的 `.node .fmeta .t-time,
+.node .fmeta .t-date` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1354 行 `.node .fmain` 下的 `.node.root .fmeta` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1354 行 `.node .fmain` 下的 `.node.tree-err .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1356 行 `.node .fmeta` 下的 `.node .fmeta .t-time,
+.node .fmeta .t-date` 自带 `margin-left: calc(5 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1356 行 `.node .fmeta` 下的 `.node .fmeta .t-time,
+.node .fmeta .t-date` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1356 行 `.node .fmeta` 下的 `.node.root .fmeta` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1356 行 `.node .fmeta` 下的 `.node.tree-err .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1373 行 `.dcard` 下的 `.dcard .local-switch` 自带 `margin-left: calc(2 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1514 行 `.srow-top`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1559 行 `.danger-actions`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 1622 行 `.radio` 下的 `.radio input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1693 行 `.sheet-body.convo-body` 下的 `.convo-body .pick-list` 自带 `margin: 0 calc(-4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1725 行 `.ms-label`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1736 行 `.ms-list` 下的 `.ms-list-scoped` 自带 `margin: 0 calc(-2 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1767 行 `.ms-summary`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1789 行 `.conn-help` 下的 `.conn-help-steps` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1792 行 `.conn-help-head`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1812 行 `.mode-opt` 下的 `.mode-opt input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1870 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
  */

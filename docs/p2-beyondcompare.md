@@ -113,7 +113,7 @@
 3. `PROPFIND Depth: 0`，路径**不带**尾斜杠（判断目标是文件还是目录）。
 4. `PROPFIND Depth: 1`，路径**带**尾斜杠（列一层）。请求体固定索要这些属性：
    `creationdate, displayname, getcontentlanguage, getcontentlength, getcontenttype, getetag, getlastmodified, lockdiscovery, resourcetype, supportedlock`
-   （返回其中子集即可，BC 不挑；`lockdiscovery`/`supportedlock` 可以不给。）
+   （`lockdiscovery` 与 `supportedlock` 现已随 class 2 一起返回；其余按现有实现返回。）
 5. 目录的 `GET` **不能回 405**：BC 会用它探目录，405 会让它直接判定"加载失败"。
 6. 目录是**惰性**逐层 PROPFIND，不需要递归 listing；`Depth: infinity` 可以按 1 处理。
 
@@ -134,7 +134,8 @@
   - `status()/set_left()/compare_with_left()`：槽可写判据（父键在不在）、放入左侧（覆盖）、与左侧比对（左边读槽的**原文**）。
 - 配置：`Config.bc_exe_path`（留空=自动探测）。**左侧槽不在配置里**：它只有一处存储 —— BC 自己的 `Saved*Left`（见 2.3）。
 - Tauri 命令：`bc_status` / `bc_set_left` / `bc_compare_with_left`。
-- DAV 端点：`src-tauri/src/server/routes_dav.rs`，命名空间 `/dav/<shareId>/<相对路径>`，方法 `OPTIONS/GET/HEAD/PUT/DELETE/MKCOL/MOVE/COPY/PROPFIND/PROPPATCH`，可见性复用 `Caller::sees_share`（不可见与不存在都回 404），路径逃逸防护走"逐级向上 canonicalize"（PUT/MKCOL 的目标可以还不存在）。
+- DAV 端点：`src-tauri/src/server/routes_dav.rs`，命名空间 `/dav/<shareId>/<相对路径>`，方法 `OPTIONS/GET/HEAD/PUT/DELETE/MKCOL/MOVE/COPY/PROPFIND/PROPPATCH/LOCK/UNLOCK`，可见性复用 `Caller::sees_share`（不可见与不存在都回 404），路径逃逸防护走"逐级向上 canonicalize"（PUT/MKCOL 的目标可以还不存在）。
+- WebDAV class 2 写锁（RFC 4918）：独占写锁，支持文件锁与 `Depth: 0 / infinity` 目录锁、`Timeout`（默认 3600 秒，上限 7 天，`Infinite` 收成默认值）、空正文 + `If` 刷新、`Lock-Token` 头 `UNLOCK`；`PUT/DELETE/MKCOL/MOVE/COPY` 按覆盖范围校验 `If`/`Lock-Token` 里的锁令牌（缺失回 423）；`LOCK` 不存在的路径按 RFC 创建空占位文件并回 201；`PROPFIND` 返回 `supportedlock` 与 `lockdiscovery`；`MOVE` 后锁随资源移动、`DELETE` 后子树锁清除；锁只活在本进程内存里（重启失效，按超时清理），代理原样转发 `If/Lock-Token/Timeout/Depth` 头并改写 `lockroot` 的 href。
 
 ### 2.2 两个必须记住的坑
 

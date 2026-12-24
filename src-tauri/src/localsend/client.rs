@@ -409,7 +409,7 @@ async fn run_send(
     source: &PushSource,
 ) -> Result<(), Failure> {
     if source.files.is_empty() {
-        return Err(Failure::Failed("这次推送里没有可发送的文件".to_string()));
+        return Err(Failure::Failed("这次发送里没有可发送的文件".to_string()));
     }
 
     let pin = pin_for(&peer.fingerprint);
@@ -453,7 +453,7 @@ async fn run_send(
         warn!(missing, "localsend: 清单里有条目没有本机路径，已跳过");
     }
     if plan.is_empty() {
-        return Err(Failure::Failed("这次推送里没有可发送的文件".to_string()));
+        return Err(Failure::Failed("这次发送里没有可发送的文件".to_string()));
     }
 
     let base = format!("https://{}", authority(&peer.ip, peer.port));

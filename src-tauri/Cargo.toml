@@ -1,6 +1,6 @@
 [package]
 name = "orbdrop"
-version = "0.3.7"
+version = "0.4.0"
 description = "OrbDrop — LAN file sharing tool"
 authors = ["you"]
 license = "GPL-3.0-or-later"
@@ -136,6 +136,10 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
+# WebView2 运行时设置（`orb_window::disable_browser_accelerator_keys`）：关掉 WebView2 原生
+# 浏览器快捷键（Ctrl+F 查找栏、Ctrl+P、Ctrl+R/F5、缩放、开发者工具等），保留文本编辑快捷键。
+# 版本与 tauri 2.11 依赖的 0.38.2 对齐，避免引入第二份不兼容绑定。
+webview2-com = "0.38"
 # `#[implement(...)]` 生成的代码里写的是 `windows_core::…` 这个 crate 名，
 # 所以它必须作为**直接依赖**出现（和 `windows` 是同一份源码，不会重复编）。
 windows-core = "0.61"

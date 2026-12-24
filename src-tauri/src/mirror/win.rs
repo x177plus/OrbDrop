@@ -224,13 +224,18 @@ static CALLBACKS: [CF_CALLBACK_REGISTRATION; 6] = [
 /// 调用点有两处：启动时（`mirror::ensure_ready`）与每次放镜像项之前 —— 前者是为了"应用一起来
 /// 镜像就能用"，后者是为了在注册失败后又自愈回来。
 pub fn ensure_ready(state: Arc<AppState>) -> Result<(), String> {
+    // 测量模式绝不注册/连接 CFAPI 同步根：注册是系统级持久状态，采样实例被强制结束时
+    // 无法保证注销，会残留到后续运行。
+    if crate::config::measure_mode() {
+        return Err("测量模式不注册 Windows 镜像同步根".to_string());
+    }
     if CONNECTION.get().is_some() {
         return Ok(());
     }
     let root = super::root();
     std::fs::create_dir_all(&root)
         .map_err(|e| format!("建镜像目录失败（{}）: {e}", root.display()))?;
-    let wide_root = to_wide(root.as_os_str());
+    let wide_root = wide_path(&root);
 
     if !is_registered(&wide_root) {
         register(&wide_root, false)?;
@@ -266,6 +271,9 @@ pub fn ensure_ready(state: Arc<AppState>) -> Result<(), String> {
 /// 顺序要紧：先断开（不再有回调进来），再删（删占位符时不该还有目标在读），最后注销
 /// （先删再注销：注销之后残留的项会变成谁也水合不了的重解析点）。
 pub fn shutdown() {
+    if crate::config::measure_mode() {
+        return;
+    }
     disconnect();
     let root = super::root();
     if root.exists() {
@@ -274,7 +282,7 @@ pub fn shutdown() {
             Err(e) => warn!(root = %root.display(), error = %e, "清空镜像树失败"),
         }
     }
-    let wide_root = to_wide(root.as_os_str());
+    let wide_root = wide_path(&root);
     if is_registered(&wide_root) {
         match unsafe { CfUnregisterSyncRoot(PCWSTR(wide_root.as_ptr())) } {
             Ok(()) => info!("同步根已注销"),
@@ -288,6 +296,9 @@ pub fn shutdown() {
 /// 用在“还有未写回副本没导出成功”的退出路径：此时删树会丢编辑，注销会让占位符
 /// 永远读不回来；保留注册至少下次启动还能连上同一棵树把内容读出来。
 pub fn disconnect() {
+    if crate::config::measure_mode() {
+        return;
+    }
     let key = CONNECTION.get().copied();
     if let Some(key) = key {
         if !key.is_invalid() {
@@ -726,7 +737,7 @@ fn update_placeholder_in_place(
 
 /// 打开一个**独占**的 CFAPI 句柄；拿不到就失败（宁可不做，也不能在别人读的时候脱水/更新）。
 fn open_exclusive_for_write(path: &Path) -> Result<HANDLE, String> {
-    let wide = to_wide(path.as_os_str());
+    let wide = wide_path(path);
     unsafe {
         CfOpenFileWithOplock(
             PCWSTR(wide.as_ptr()),
@@ -866,7 +877,7 @@ fn create_with_suffix(
 ///
 /// 用 `FindFirstFileW` 取属性与 reparse tag 再问平台，**不打开文件**（不会触发水合）。
 fn is_placeholder(path: &Path) -> bool {
-    let wide = to_wide(path.as_os_str());
+    let wide = wide_path(path);
     let mut data = WIN32_FIND_DATAW::default();
     let Ok(handle) = (unsafe { FindFirstFileW(PCWSTR(wide.as_ptr()), &mut data) }) else {
         return false;
@@ -912,7 +923,7 @@ fn create_one(
     mtime: Option<i64>,
     is_dir: bool,
 ) -> windows::core::Result<()> {
-    let dir_w = to_wide(dir.as_os_str());
+    let dir_w = wide_path(dir);
     let name_w = to_wide(OsStr::new(name));
     let mut info = CF_PLACEHOLDER_CREATE_INFO::default();
     info.RelativeFileName = PCWSTR(name_w.as_ptr());
@@ -1496,43 +1507,146 @@ fn fetch_placeholders(info: &CF_CALLBACK_INFO, _params: &CF_CALLBACK_PARAMETERS)
         return;
     }
 
-    // 指针数组要保活到 `CfExecute` 返回（`prepared` 在本函数里活着）。
-    let mut array: Vec<CF_PLACEHOLDER_CREATE_INFO> = prepared
-        .iter()
-        .map(|(name, blob, size, mtime, is_dir)| {
-            let mut ci = CF_PLACEHOLDER_CREATE_INFO::default();
-            ci.RelativeFileName = PCWSTR(name.as_ptr());
-            ci.FsMetadata = fs_metadata(*size, *mtime, *is_dir);
-            ci.FileIdentity = blob.as_ptr() as *const core::ffi::c_void;
-            ci.FileIdentityLength = blob.len() as u32;
-            // 子目录同样保持"未填充"（不加 DISABLE_ON_DEMAND_POPULATION），树才会边复制边长。
-            ci.Flags = CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC;
-            ci
-        })
-        .collect();
+    let total = prepared.len() as u32;
+    debug!(path = %path, count = total, "填充目录：逐条交回这一层");
 
-    // 每层目录一行；深目录树按目录数增长，默认只在 debug 里看。
-    debug!(path = %path, count = array.len(), "填充目录：交回这一层");
-    let mut params = CF_OPERATION_PARAMETERS::default();
-    params.ParamSize = param_size::<CF_OPERATION_PARAMETERS_0_4>();
-    params.Anonymous.TransferPlaceholders = CF_OPERATION_PARAMETERS_0_4 {
-        // 这一层的条目一次给全 → 告诉平台"这个目录不再需要按需填充"。
-        Flags: CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_DISABLE_ON_DEMAND_POPULATION,
-        CompletionStatus: STATUS_SUCCESS,
-        PlaceholderTotalCount: array.len() as i64,
-        PlaceholderArray: array.as_mut_ptr(),
-        PlaceholderCount: array.len() as u32,
-        EntriesProcessed: 0,
-    };
+    // **不要一次把整层塞进一个 TRANSFER_PLACEHOLDERS 数组**：Windows 的批量占位符创建
+    // 路径有已知缺陷（Microsoft Q&A 6057324，Win10 19044 / Win11 26300 均复现）：一次提交
+    // 多条时，CfExecute/CfCreatePlaceholders 和每个条目的 Result 都可能报 S_OK，但其中某些
+    // 占位符元数据随后损坏，读取/复制报 `ERROR_CLOUD_FILE_METADATA_CORRUPT`（363 / 0x8007016B）。
+    // 控制用例里每条单独提交就正常；所以这里逐条 CfExecute。
+    //
+    // 两个容易踩的细节：
+    // 1. `DISABLE_ON_DEMAND_POPULATION` 必须挂在**最后一条实际条目**上（空目录挂在唯一那条
+    //    0 条目调用上）。它不能等所有条目交完后再补一条 0 条目调用：平台在收齐
+    //    `PlaceholderTotalCount` 后会结束这次回调，补发调用只会拿到 0x8007018E（用户已取消）。
+    // 2. 回调可能被平台中途撤销/重入：已存在且身份一致的子占位符跳过，不再用同名去创建
+    //    （否则会拿到 ERROR_FILE_EXISTS 把整层判失败，目录永远填不满）；损坏的旧占位符
+    //    改名隔离后重建。普通文件占着同名位置时不删，保持既有不覆盖用户文件的边界。
+    let local_dir = PathBuf::from(win_path(info));
+    let mut pending: Vec<&PreparedChild> = Vec::with_capacity(prepared.len());
+    for item in &prepared {
+        let (name, _blob, size, mtime, is_dir) = item;
+        let clean = String::from_utf16_lossy(name);
+        let clean = clean.trim_end_matches('\0');
+        let child = local_dir.join(clean);
+        let remote_path = peer_fs::join_slash(&id.path, clean);
+
+        if let Some(existing) = placeholder_identity(&child) {
+            if let Ok(before) = identity::Identity::decode(&existing) {
+                let same_meta = *is_dir || metadata_matches(&child, *size, *mtime);
+                if before.peer_id == id.peer_id
+                    && before.share_id == id.share_id
+                    && before.path == remote_path
+                    && before.is_dir == *is_dir
+                    && same_meta
+                {
+                    continue;
+                }
+            }
+        }
+        if is_placeholder(&child) {
+            // 读到身份但解不出来、或读身份本身报 363：把这一项隔离，原名重建。
+            let dest = local_dir.join(format!(
+                ".orbdrop-corrupt-{}-{clean}",
+                uuid::Uuid::new_v4()
+            ));
+            if let Err(e) = std::fs::rename(&child, &dest) {
+                warn!(
+                    path = %child.display(), error = %e,
+                    "隔离损坏旧占位符失败，把这次枚举判失败"
+                );
+                fail_placeholders(info, "隔离损坏占位符失败");
+                return;
+            }
+            warn!(
+                path = %child.display(), quarantined = %dest.display(),
+                "旧占位符元数据不可读，已改名隔离后重建"
+            );
+        } else if std::fs::symlink_metadata(&child).is_ok() {
+            warn!(path = %child.display(), "同名位置不是 OrbDrop 占位符，跳过不覆盖");
+            continue;
+        }
+        pending.push(item);
+    }
+
     let op_info = operation_info(info, CF_OPERATION_TYPE_TRANSFER_PLACEHOLDERS);
-    if let Err(e) = unsafe { CfExecute(&op_info, &mut params) } {
-        // 和取数据那条一样：**每条回调都必须有回音**。平台已经作废这次请求时不用再说什么；
-        // 其它失败要明确判失败，否则目标那边的目录枚举会一直挂在这次请求上。
-        if !platform_dropped(&e) {
-            warn!(path = %path, error = ?e, "交回目录内容失败，把这次枚举判失败");
-            fail_placeholders(info, "交回目录内容失败");
-        } else {
-            info!(path = %path, error = ?e, "这次目录枚举已被平台收掉（撤销/作废）");
+
+    if pending.is_empty() {
+        // 空目录，或重入时所有子项都已存在：只发一条 0 条目调用把目录标记为已填满。
+        // 0 条目时数组指针必须是 NULL（非空悬垂指针会 0x8007017C）。
+        let mut params = CF_OPERATION_PARAMETERS::default();
+        params.ParamSize = param_size::<CF_OPERATION_PARAMETERS_0_4>();
+        params.Anonymous.TransferPlaceholders = CF_OPERATION_PARAMETERS_0_4 {
+            Flags: CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_DISABLE_ON_DEMAND_POPULATION,
+            CompletionStatus: STATUS_SUCCESS,
+            PlaceholderTotalCount: 0,
+            PlaceholderArray: std::ptr::null_mut(),
+            PlaceholderCount: 0,
+            EntriesProcessed: 0,
+        };
+        if let Err(e) = unsafe { CfExecute(&op_info, &mut params) } {
+            if !platform_dropped(&e) {
+                warn!(path = %path, error = ?e, "收尾目录填充失败，把这次枚举判失败");
+                fail_placeholders(info, "交回目录内容失败");
+            } else {
+                info!(path = %path, error = ?e, "这次目录枚举已被平台收掉（撤销/作废）");
+            }
+        }
+        return;
+    }
+
+    let sending = pending.len() as u32;
+    for (index, (name, blob, size, mtime, is_dir)) in pending.iter().enumerate() {
+        // 指针只在这次 CfExecute 期间需要有效；create 和 prepared 都活到调用返回之后。
+        let mut create = CF_PLACEHOLDER_CREATE_INFO::default();
+        create.RelativeFileName = PCWSTR(name.as_ptr());
+        create.FsMetadata = fs_metadata(*size, *mtime, *is_dir);
+        create.FileIdentity = blob.as_ptr() as *const core::ffi::c_void;
+        create.FileIdentityLength = blob.len() as u32;
+        // 子目录同样保持"未填充"（不加 DISABLE_ON_DEMAND_POPULATION），树才会边复制边长。
+        create.Flags = CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC;
+
+        let is_last = index + 1 == pending.len();
+        let mut params = CF_OPERATION_PARAMETERS::default();
+        params.ParamSize = param_size::<CF_OPERATION_PARAMETERS_0_4>();
+        params.Anonymous.TransferPlaceholders = CF_OPERATION_PARAMETERS_0_4 {
+            Flags: if is_last {
+                CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_DISABLE_ON_DEMAND_POPULATION
+            } else {
+                CF_OPERATION_TRANSFER_PLACEHOLDERS_FLAG_NONE
+            },
+            CompletionStatus: STATUS_SUCCESS,
+            PlaceholderTotalCount: sending as i64,
+            PlaceholderArray: &mut create as *mut CF_PLACEHOLDER_CREATE_INFO,
+            PlaceholderCount: 1,
+            EntriesProcessed: index as u32,
+        };
+        if let Err(e) = unsafe { CfExecute(&op_info, &mut params) } {
+            // 和取数据那条一样：**每条回调都必须有回音**。平台已经作废这次请求时不用再说什么；
+            // 其它失败要明确判失败，否则目标那边的目录枚举会一直挂在这次请求上。
+            if !platform_dropped(&e) {
+                warn!(path = %path, index, error = ?e, "交回目录条目失败，把这次枚举判失败");
+                fail_placeholders(info, "交回目录内容失败");
+            } else {
+                info!(path = %path, index, error = ?e, "这次目录枚举已被平台收掉（撤销/作废）");
+            }
+            return;
+        }
+        if let Err(e) = create.Result.ok() {
+            if platform_dropped(&e) {
+                info!(
+                    path = %path, index, name = %String::from_utf16_lossy(name),
+                    error = ?e, "这次目录枚举已被平台收掉（撤销/作废）"
+                );
+                return;
+            }
+            warn!(
+                path = %path, index, name = %String::from_utf16_lossy(name),
+                error = ?e, "建子占位符失败，把这次枚举判失败"
+            );
+            fail_placeholders(info, "建子占位符失败");
+            return;
         }
     }
 }
@@ -1774,6 +1888,33 @@ fn to_wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// 交给直接 Win32 API（CFAPI / FindFirstFileW）的完整路径：长度接近 MAX_PATH 时加
+/// `\\?\` / `\\?\UNC\` 前缀。Rust `std::fs` 会自己转扩展路径，但直接调用 Win32 API 的
+/// 几条路（打开占位符、列目录、创建子占位符、注册同步根）不会。
+///
+/// 短路径保持原样（多数系统调用不需要前缀，也避免改变已实测通过的常规路径行为）。
+fn wide_path(path: &Path) -> Vec<u16> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let text = abs.to_string_lossy().replace('/', "\\");
+    if text.encode_utf16().count() < 240 || !abs.is_absolute() {
+        return to_wide(path.as_os_str());
+    }
+    let extended = if text.starts_with(r"\\?\") || text.starts_with(r"\\.\") {
+        text
+    } else if let Some(rest) = text.strip_prefix(r"\\") {
+        format!(r"\\?\UNC\{rest}")
+    } else {
+        format!(r"\\?\{text}")
+    };
+    to_wide(OsStr::new(&extended))
+}
+
 fn align_up(value: u64) -> u64 {
     value.div_ceil(ALIGN) * ALIGN
 }
@@ -1947,6 +2088,30 @@ mod tests {
         assert_eq!(suffixed_name("报告.pdf", 2), "报告 (2).pdf");
         assert_eq!(suffixed_name(".gitignore", 2), ".gitignore (2)");
         assert_eq!(suffixed_name("noext", 3), "noext (3)");
+    }
+
+    /// 长路径交给直接 Win32 API 前必须转成扩展路径；短路径保持原样。
+    #[test]
+    fn long_win32_paths_use_extended_prefix() {
+        let short = Path::new(r"C:\Users\me\a.txt");
+        let to_text = |path: &Path| {
+            String::from_utf16_lossy(&wide_path(path))
+                .trim_end_matches('\0')
+                .to_string()
+        };
+        assert_eq!(to_text(short), r"C:\Users\me\a.txt");
+
+        let long_local = PathBuf::from(format!(r"C:\root\{}tail.txt", r"deep-directory\".repeat(20)));
+        let wide_local = to_text(&long_local);
+        assert!(wide_local.starts_with(r"\\?\C:\root\"));
+        assert!(wide_local.ends_with(r"\tail.txt"));
+
+        let long_unc = PathBuf::from(format!(
+            r"\\server\share\{}tail.txt",
+            r"deep-directory\".repeat(20)
+        ));
+        let wide_unc = to_text(&long_unc);
+        assert!(wide_unc.starts_with(r"\\?\UNC\server\share\"));
     }
 
     /// 回调路径的两种形态都要落到同一个 Win32 路径。旧实现只认 `\Device\HarddiskVolumeN\...`，

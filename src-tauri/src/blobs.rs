@@ -244,11 +244,8 @@ pub fn sweep_in(root: &Path, keep: &HashSet<String>) -> usize {
 mod tests {
     use super::*;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_blobs_{tag}_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("blobs_{tag}"))
     }
 
     // 别人给的 id 与名字都要过闸：路径片段一律拼不出文件路径来。

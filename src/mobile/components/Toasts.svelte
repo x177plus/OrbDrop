@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import { busyText, getToasts } from "../store.svelte";
 
   // 底栏上方那一叠提示。离开前先挂 `.leaving` 淡出（原型同款）—— 这里只负责画，

@@ -2,8 +2,10 @@
 //!
 //! 链接形如 `http://<内网地址>:<端口>/s/<shareId>/<下载文件名>?path=<共享项内相对路径>`。
 //! 它不要求对端配对、也不要求对端处在长连接：URL 本身就是这次下载的能力 —— 但只对**开着
-//! 广播开关**的共享项生效（`broadcast_enabled`，与设备页的可见性用同一个开关）。关掉开关或
-//! 移除共享项，这条 URL 立刻 404，不需要再单独撤一次令牌。
+//! 广播开关**的共享项生效（`broadcast_enabled`，与设备页的可见性用同一个开关），且只在
+//! **所有设备**模式（`peer_access == None`）下提供：链接不认设备，若共享项只给指定设备看，
+//! 它必须一并失效，否则就成了绕过范围的后门。关掉开关、改成指定设备或移除共享项，这条
+//! URL 立刻 404，不需要再单独撤一次令牌。
 //!
 //! **最后一段文件名是给浏览器兜底的**：正常浏览器认 `Content-Disposition`，但有些下载器/
 //! WebView 只拿 URL 最后一段当文件名；带上 `<文件名>`（目录是 `<名字>.zip`）后两边都能得到
@@ -57,7 +59,8 @@ pub struct ShareLinkQuery {
 /// GET /s/{share_id}[/{filename}]?path=<relative>
 ///
 /// 公开面（不经过 `auth_middleware`），认人规则在 handler 里：
-/// 共享项存在且 `broadcastEnabled == true` 才服务，否则一律 404（不泄露「本机有这个 id」）。
+/// 共享项存在、`broadcastEnabled == true` 且是「所有设备」模式（`peer_access == None`）才服务，
+/// 否则一律 404（不泄露「本机有这个 id」）。
 ///
 /// 第二个路径段（下载文件名）只是给浏览器/下载器兜底用的，这里**只取第一段**当 shareId；
 /// 实际下载的是 `path` 指向的那一项，文件名以 `Content-Disposition` 为准。
@@ -75,7 +78,7 @@ pub async fn share_link_handler(
         config
             .shares
             .iter()
-            .find(|s| s.id == share_id && s.broadcast_enabled)
+            .find(|s| s.id == share_id && s.broadcast_enabled && s.peer_access.is_none())
             .cloned()
     }
     .ok_or_else(|| (StatusCode::NOT_FOUND, "Share not found".to_string()))?;
@@ -84,6 +87,9 @@ pub async fn share_link_handler(
     if !crate::server::safe_relative_share_path(&rel_path) {
         return Err((StatusCode::FORBIDDEN, "Path access denied".to_string()));
     }
+    if !crate::server::share_rel_path_visible(&rel_path, share.include_hidden) {
+        return Err((StatusCode::NOT_FOUND, "Path not found".to_string()));
+    }
 
     let target = if rel_path.is_empty() {
         share.path.clone()
@@ -91,15 +97,17 @@ pub async fn share_link_handler(
         share.path.join(&rel_path)
     };
 
-    let canonical_target = target
-        .canonicalize()
+    let canonical_target = tokio::fs::canonicalize(&target)
+        .await
         .map_err(|_| (StatusCode::NOT_FOUND, "Path not found".to_string()))?;
-    let canonical_root = share.path.canonicalize().map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "无法解析共享项根目录".to_string(),
-        )
-    })?;
+    let canonical_root = tokio::fs::canonicalize(&share.path)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "无法解析共享项根目录".to_string(),
+            )
+        })?;
     if !canonical_target.starts_with(&canonical_root) {
         return Err((StatusCode::FORBIDDEN, "Path traversal denied".to_string()));
     }
@@ -129,9 +137,10 @@ pub async fn share_link_handler(
         // 目录遍历的边界是**共享项根**（不是这次请求的子目录）：子目录里若有指向共享根
         // 之外的 junction/symlink，不跟过去。
         let containment = canonical_root.clone();
+        let include_hidden = share.include_hidden;
         debug!(%share_id, path = %rel_path, "share link zip started");
         crate::task::spawn("share link zip", async move {
-            if let Err(e) = write_zip(writer, root, zip_root, containment).await {
+            if let Err(e) = write_zip(writer, root, zip_root, containment, include_hidden).await {
                 // 响应头已经发出去了，这里只能让连接提前结束；客户端会得到一个不完整的
                 // ZIP 并报解压失败 —— 这是诚实的失败方式（不能假装下完）。
                 warn!(%share_id, error = %e, "share link zip aborted");
@@ -251,9 +260,10 @@ fn rfc5987(name: &str) -> String {
     out
 }
 
-/// ZIP 条目里那一层根目录的名字：不能带路径分隔符，也不能带 Windows 解压时会被吞掉的
-/// 结尾点/空格。
-fn sanitize_zip_root(name: &str) -> String {
+/// 单个 ZIP 条目名净化：不允许路径分隔符/控制字符/Windows 非法字符，也不能退化成
+/// `.`/`..` 或空名字。反斜杠在 POSIX 文件名里合法，但 Windows 解压时会被当成分隔符，
+/// 因此这里统一替换成 `_`，避免 `a\\..\\..\\evil` 变成目录穿越。
+fn sanitize_zip_component(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for c in name.chars() {
         match c {
@@ -265,9 +275,20 @@ fn sanitize_zip_root(name: &str) -> String {
     let trimmed = out.trim_end_matches(|c: char| c == '.' || c == ' ');
     let trimmed = trimmed.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        "share".to_string()
+        "_".to_string()
     } else {
         trimmed.to_string()
+    }
+}
+
+/// ZIP 条目里那一层根目录的名字：不能带路径分隔符，也不能带 Windows 解压时会被吞掉的
+/// 结尾点/空格；空名/纯点名字回退成 `share`。
+fn sanitize_zip_root(name: &str) -> String {
+    let cleaned = sanitize_zip_component(name);
+    if cleaned == "_" {
+        "share".to_string()
+    } else {
+        cleaned
     }
 }
 
@@ -297,6 +318,7 @@ async fn write_zip<W>(
     root: PathBuf,
     root_name: String,
     containment: PathBuf,
+    include_hidden: bool,
 ) -> anyhow::Result<()>
 where
     W: tokio::io::AsyncWrite + Unpin,
@@ -321,22 +343,20 @@ where
             }
         };
 
-        let mut entries = Vec::new();
+        // 逐项处理，不把整层目录的 DirEntry 收进 Vec：大目录也只占常数内存。
         loop {
-            match read_dir.next_entry().await {
-                Ok(Some(entry)) => entries.push(entry),
+            let entry = match read_dir.next_entry().await {
+                Ok(Some(entry)) => entry,
                 Ok(None) => break,
                 Err(e) => {
                     warn!(dir = %dir.display(), error = %e, "share link zip: directory read aborted");
                     break;
                 }
-            }
-        }
-        entries.sort_by_key(|e| e.file_name());
-
-        for entry in entries {
+            };
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') {
+            if crate::server::is_internal_temp_component(&name)
+                || (!include_hidden && crate::server::is_hidden_component(&name))
+            {
                 continue;
             }
             let file_type = match entry.file_type().await {
@@ -348,7 +368,8 @@ where
             }
 
             let child_path = entry.path();
-            let entry_name = format!("{prefix}/{name}");
+            let safe_name = sanitize_zip_component(&name);
+            let entry_name = format!("{prefix}/{safe_name}");
             if file_type.is_dir() {
                 // 显式再 canonicalize 一次：Windows 的 junction 在 `file_type()` 上不一定
                 // 报 `is_symlink`，只看那一档可能把共享根之外的目录也走进去。
@@ -431,7 +452,7 @@ mod tests {
 
     #[tokio::test]
     async fn share_link_works_over_lan_plain_http_and_other_paths_are_dropped() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_link_lan_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("link_lan");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("lan.txt");
         std::fs::write(&file, b"from another device").unwrap();
@@ -441,10 +462,7 @@ mod tests {
         share.broadcast_enabled = true;
         let share_id = share.id.clone();
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_link_cfg_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server(state.clone(), 4101)
             .await
             .expect("起服务");
@@ -506,7 +524,7 @@ mod tests {
 
     #[tokio::test]
     async fn share_link_serves_broadcast_file_without_pairing() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_link_file_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("link_file");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("hello.txt");
         std::fs::write(&file, b"hello from a public link").unwrap();
@@ -516,10 +534,7 @@ mod tests {
         share.broadcast_enabled = true;
         let share_id = share.id.clone();
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_link_cfg_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server_loopback(state.clone(), 4097)
             .await
             .expect("起服务");
@@ -553,7 +568,7 @@ mod tests {
 
     #[tokio::test]
     async fn share_link_is_404_when_broadcast_is_off() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_link_off_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("link_off");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("secret.txt");
         std::fs::write(&file, b"not for unpaired devices").unwrap();
@@ -562,10 +577,7 @@ mod tests {
         let share = ShareItem::new(file.clone()); // 默认 broadcast_enabled = false
         let share_id = share.id.clone();
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_link_cfg_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server_loopback(state.clone(), 4098)
             .await
             .expect("起服务");
@@ -581,9 +593,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 指定设备模式：免配对链接不认设备，会绕过范围 —— 必须与关播一样回 404。
+    #[tokio::test]
+    async fn share_link_is_404_when_scoped_to_devices() {
+        let dir = crate::test_support::TestDir::new("link_scoped");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hello.txt");
+        std::fs::write(&file, b"hello").unwrap();
+
+        let mut config = crate::config::test_config();
+        let mut share = ShareItem::new(file);
+        share.broadcast_enabled = true;
+        share.peer_access = Some(vec![crate::config::SharePeerGrant {
+            peer_id: "peer-a".into(),
+            allow_write_back: true,
+            include_hidden: false,
+        }]);
+        let share_id = share.id.clone();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+
+        let res = share_link_handler(
+            State(state.clone()),
+            AxumPath(share_id),
+            Query(ShareLinkQuery::default()),
+        )
+        .await;
+        assert_eq!(
+            res.err().map(|(status, _)| status),
+            Some(StatusCode::NOT_FOUND),
+            "仅指定设备模式不提供免配对下载链接"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn share_link_packs_a_directory_as_a_streaming_zip() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_link_zip_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("link_zip");
         let sub = dir.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(dir.join("a.txt"), b"alpha").unwrap();
@@ -591,15 +637,12 @@ mod tests {
         std::fs::write(dir.join(".hidden"), b"nope").unwrap();
 
         let mut config = crate::config::test_config();
-        let mut share = ShareItem::new(dir.clone());
+        let mut share = ShareItem::new(dir.pathbuf());
         share.name = "My Folder".to_string();
         share.broadcast_enabled = true;
         let share_id = share.id.clone();
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_link_cfg_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server_loopback(state.clone(), 4099)
             .await
             .expect("起服务");
@@ -714,5 +757,138 @@ mod tests {
             "/s/share-uuid",
             "文件名段为空时保持旧形状"
         );
+    }
+
+    #[test]
+    fn zip_names_are_sanitized_and_hidden_names_are_preserved_when_visible() {
+        let dangerous = sanitize_zip_component(r"a\..\..\evil.txt");
+        assert!(!dangerous.contains('\\'), "不能留下反斜杠: {dangerous}");
+        assert!(
+            !dangerous.split('/').any(|part| part == ".."),
+            "不能留下 .. 路径段: {dangerous}"
+        );
+        assert_eq!(sanitize_zip_component(".."), "_");
+        assert_eq!(sanitize_zip_component(".env"), ".env");
+        assert_eq!(sanitize_zip_root(".git"), ".git");
+        assert_eq!(sanitize_zip_root("..."), "share");
+    }
+
+    #[tokio::test]
+    async fn share_link_hides_dot_entries_by_default_and_serves_them_when_enabled() {
+        let dir = crate::test_support::TestDir::new("link_hidden");
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".env"), b"SECRET=1").unwrap();
+        std::fs::write(dir.join(".git").join("config"), b"[core]").unwrap();
+        std::fs::write(dir.join("visible.txt"), b"ok").unwrap();
+
+        let mut config = crate::config::test_config();
+        let mut share = ShareItem::new(dir.pathbuf());
+        share.broadcast_enabled = true;
+        let share_id = share.id.clone();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+        let port = crate::server::start_server_loopback(state.clone(), 4130)
+            .await
+            .expect("起服务");
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{port}/s/{share_id}");
+
+        for path in [".env", ".git/config", ".git"] {
+            let resp = client
+                .get(&base)
+                .query(&[("path", path)])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::NOT_FOUND,
+                "默认不暴露隐藏路径: {path}"
+            );
+        }
+
+        let body = client.get(&base).send().await.unwrap().bytes().await.unwrap().to_vec();
+        #[allow(deprecated)]
+        let reader = async_zip::base::read::mem::ZipFileReader::new(body)
+            .await
+            .expect("解析默认 ZIP");
+        let names: Vec<String> = reader
+            .file()
+            .entries()
+            .iter()
+            .map(|e| e.filename().as_str().unwrap().to_string())
+            .collect();
+        assert!(names.iter().any(|n| n.ends_with("/visible.txt")));
+        assert!(!names.iter().any(|n| n.contains(".env") || n.contains(".git")));
+
+        state.config.lock().shares[0].include_hidden = true;
+        let resp = client
+            .get(&base)
+            .query(&[("path", ".env")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), b"SECRET=1");
+
+        let resp = client
+            .get(&base)
+            .query(&[("path", ".git")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body = resp.bytes().await.unwrap().to_vec();
+        #[allow(deprecated)]
+        let reader = async_zip::base::read::mem::ZipFileReader::new(body)
+            .await
+            .expect("解析开启后的 ZIP");
+        let names: Vec<String> = reader
+            .file()
+            .entries()
+            .iter()
+            .map(|e| e.filename().as_str().unwrap().to_string())
+            .collect();
+        assert!(names.iter().any(|n| n.ends_with("/config")), "{names:?}");
+
+        // 用户显式把隐藏项本身登记成共享项：根路径始终可达（不需要打开 include_hidden）。
+        let mut hidden_dir_share = ShareItem::new(dir.join(".git"));
+        hidden_dir_share.broadcast_enabled = true;
+        let hidden_dir_id = hidden_dir_share.id.clone();
+        let mut file_share = ShareItem::new(dir.join(".env"));
+        file_share.broadcast_enabled = true;
+        let file_share_id = file_share.id.clone();
+        state.config.lock().shares.push(hidden_dir_share);
+        state.config.lock().shares.push(file_share);
+
+        let resp = client
+            .get(format!("http://127.0.0.1:{port}/s/{hidden_dir_id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body = resp.bytes().await.unwrap().to_vec();
+        #[allow(deprecated)]
+        let reader = async_zip::base::read::mem::ZipFileReader::new(body)
+            .await
+            .expect("解析显式隐藏目录共享");
+        let names: Vec<String> = reader
+            .file()
+            .entries()
+            .iter()
+            .map(|e| e.filename().as_str().unwrap().to_string())
+            .collect();
+        assert!(names.iter().any(|n| n == ".git/config"), "{names:?}");
+
+        let resp = client
+            .get(format!("http://127.0.0.1:{port}/s/{file_share_id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), b"SECRET=1");
+
+        crate::server::stop_server(&state).await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

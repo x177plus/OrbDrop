@@ -1,9 +1,11 @@
 package com.x177plus.orbdrop
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
@@ -48,8 +50,14 @@ class SystemSettingsPlugin(private val activity: Activity) : Plugin(activity) {
   fun keepAliveState(invoke: Invoke) {
     val pm = activity.getSystemService(PowerManager::class.java)
     val ignoring = pm?.isIgnoringBatteryOptimizations(activity.packageName) ?: false
+    val am = activity.getSystemService(ActivityManager::class.java)
+    val restricted =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) am?.isBackgroundRestricted ?: false else false
+    val powerSave = pm?.isPowerSaveMode ?: false
     val out = JSObject()
     out.put("batteryOptimizationIgnored", ignoring)
+    out.put("backgroundRestricted", restricted)
+    out.put("powerSaveMode", powerSave)
     invoke.resolve(out)
   }
 

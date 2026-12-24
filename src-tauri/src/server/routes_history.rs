@@ -42,18 +42,25 @@ pub async fn history_handler(
     if !crate::ids::is_segment(&params.share) {
         return Err((StatusCode::BAD_REQUEST, "共享项标识不合法".into()));
     }
-    let visible = {
+    let share = {
         let config = state.config.lock();
         config
             .shares
             .iter()
-            .any(|share| share.id == params.share && caller.sees_share(&state, share))
+            .find(|share| share.id == params.share && caller.sees_share(&state, share))
+            .cloned()
     };
-    if !visible {
+    let Some(share) = share else {
         return Err((StatusCode::NOT_FOUND, "Share not found".into()));
-    }
+    };
+    let Some(access) = caller.access_to(&state, &share) else {
+        return Err((StatusCode::NOT_FOUND, "Share not found".into()));
+    };
     if !crate::server::safe_relative_share_path(&params.path) {
         return Err((StatusCode::FORBIDDEN, "Path access denied".into()));
+    }
+    if !crate::server::share_rel_path_visible(&params.path, access.include_hidden) {
+        return Err((StatusCode::NOT_FOUND, "Path not found".into()));
     }
     let is_dir = params
         .dir
@@ -77,6 +84,10 @@ pub async fn history_handler(
     Ok(Json(HistoryResponse {
         entries: entries
             .iter()
+            .filter(|entry| {
+                access.include_hidden
+                    || !crate::server::share_path_has_hidden_component(&entry.path)
+            })
             .map(|entry| HistoryView::from_entry(entry, &caller_id))
             .collect(),
     }))
@@ -87,25 +98,19 @@ mod tests {
     use super::*;
 
     fn state_with_share() -> (Arc<AppState>, String) {
-        let root = std::env::temp_dir().join(format!(
-            "orbdrop_history_route_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root = crate::test_support::TestDir::new("history_route");
         std::fs::create_dir_all(root.join("dir")).unwrap();
         std::fs::write(root.join("dir/a.txt"), b"a").unwrap();
         let mut config = crate::config::test_config();
-        let mut share = crate::config::ShareItem::new(root);
+        let mut share = crate::config::ShareItem::new(root.pathbuf());
         share.broadcast_enabled = true;
         let share_id = share.id.clone();
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!(
-                "orbdrop_history_route_cfg_{}.toml",
-                uuid::Uuid::new_v4()
-            )),
-        ));
-        (state, share_id)
+        let cfg = crate::test_support::TestFile::new("history_route_cfg", "config.toml");
+        let state = AppState::new(config, cfg.pathbuf());
+        state.hold_test_dir(cfg.guard());
+        state.hold_test_dir(root);
+        (Arc::new(state), share_id)
     }
 
     #[tokio::test]

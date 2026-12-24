@@ -19,26 +19,24 @@ use orbdrop_lib::config::{Config, PeerDevice};
 use orbdrop_lib::state::AppState;
 use orbdrop_lib::{credential, link, server};
 
+mod common;
+use common::{Held, TestDir};
+
 fn isolate_data_dir() {
-    static INIT: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
-        let dir = std::env::temp_dir().join(format!("orbdrop_it_link_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("建临时数据目录");
-        std::env::set_var("ORBDROP_DATA_DIR", &dir);
-    });
-    std::sync::LazyLock::force(&INIT);
+    common::isolate_data_dir();
 }
 
-fn make_state(port: u16, device_id: &str, device_name: &str) -> Arc<AppState> {
+fn make_state(port: u16, device_id: &str, device_name: &str) -> Held<Arc<AppState>> {
     isolate_data_dir();
-    let dir = std::env::temp_dir().join(format!("orbdrop_link_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("link");
     let mut config = Config::default();
     config.port = port;
     config.device_id = device_id.to_string();
     config.device_name = device_name.to_string();
-    config.download_dir = dir.clone();
+    config.download_dir = dir.pathbuf();
     config.bc_exe_path = None;
-    Arc::new(AppState::new(config, dir.join("config.toml")))
+    let state = AppState::new(config, dir.join("config.toml"));
+    Held::new(Arc::new(state), vec![dir])
 }
 
 fn two_free_ports() -> (u16, u16) {
@@ -76,7 +74,7 @@ fn peer(id: &str, name: &str, ip: &str, port: u16) -> PeerDevice {
 }
 
 /// 两边互相已配对（同一枚 token），互指地址簿，服务器都起好。
-async fn paired_pair() -> (Arc<AppState>, Arc<AppState>) {
+async fn paired_pair() -> (Held<Arc<AppState>>, Held<Arc<AppState>>) {
     let (port_a, port_b) = two_free_ports();
     let state_a = make_state(port_a, "device-link-a", "PC-LINK-A");
     let state_b = make_state(port_b, "device-link-b", "PC-LINK-B");
@@ -171,6 +169,51 @@ async fn an_accepted_request_ends_the_pause_and_the_link_comes_up() {
         !a.link.has_outgoing_for("device-link-b"),
         "结果已收，外发表清干净"
     );
+
+    server::stop_server(&a).await;
+    server::stop_server(&b).await;
+}
+
+/// 暂停期间直接拨 WS（哪怕带 `manual=1`）也不能绕过确认制；必须经 `/link/request`
+/// 让本机用户接受后才撤销暂停并接通。
+#[tokio::test]
+async fn a_direct_manual_ws_cannot_undo_a_local_pause_without_consent() {
+    let (a, b) = paired_pair().await;
+    let port_b = b.listening_port();
+    b.ws.pause("device-link-a");
+    b.set_link_intent("device-link-a", orbdrop_lib::state::LinkIntent::Paused);
+    let token = credential::get_peer_token("device-link-b").unwrap().unwrap();
+
+    let manual_url = orbdrop_lib::net::peer_ws_url("127.0.0.1", port_b, &token, true, port_b);
+    let err = orbdrop_lib::net::connect_ws(
+        &manual_url,
+        "127.0.0.1",
+        port_b,
+        &orbdrop_lib::net::DialPin::Tofu,
+    )
+    .await
+    .expect_err("暂停期间带 manual=1 的裸拨号必须被拒");
+    match err {
+        orbdrop_lib::net::DialError::Ws(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+            assert_eq!(resp.status().as_u16(), 403, "暂停期间回 403");
+        }
+        other => panic!("应被 WS 握手 403 拒绝，实际: {other}"),
+    }
+    assert!(b.ws.is_paused("device-link-a"), "裸拨号不能清掉暂停");
+    assert!(!a.ws.has_connection("device-link-b"));
+    assert!(!b.ws.has_connection("device-link-a"));
+
+    let request_id = link::request(&a, "device-link-b").expect("发起连接请求");
+    wait_until("请求挂到对端界面上", || {
+        b.link.has_incoming(&request_id)
+    })
+    .await;
+    link::accept(&b, &request_id).expect("接受");
+    wait_until("确认后链路建立", || {
+        a.ws.has_connection("device-link-b") && b.ws.has_connection("device-link-a")
+    })
+    .await;
+    assert!(!b.ws.is_paused("device-link-a"));
 
     server::stop_server(&a).await;
     server::stop_server(&b).await;

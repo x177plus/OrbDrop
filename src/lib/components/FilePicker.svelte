@@ -4,6 +4,7 @@
   import type { FsCrumb, FsDrive, FsEntry, FsError, LocalPick, PickerFavorite } from '$lib/types';
   import { formatFileSize } from '$lib/types';
   import { scrollRail } from '$lib/scrollRail';
+  import FileIcon from '$lib/components/FileIcon.svelte';
   import { ctxPlacement } from '$lib/ctxPlacement';
   import { computerLabel } from '$lib/stores/platform.svelte';
   import Hint from '$lib/components/Hint.svelte';
@@ -405,8 +406,6 @@
     }
   }
 
-  const ICON_FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L12 7h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>';
-  const ICON_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 3h8l5 5v13H6V3Z"/></svg>';
   const ICON_DRIVE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="11" rx="2"/><path d="M7 19h10M12 16v3"/></svg>';
   const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-9"/></svg>';
   const ICON_CHEVRON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>';
@@ -445,7 +444,7 @@
               onclick={() => void go(f.path)}
               oncontextmenu={(e) => openFavCtx(e, f)}
             >
-              <span class="f-icon">{@html ICON_FOLDER}</span>{f.name}
+              <span class="f-icon"><FileIcon name={f.name} isDir size={16} /></span>{f.name}
             </button>
           {/each}
         {/if}
@@ -481,7 +480,7 @@
         </div>
       {:else if rows.length === 0}
         <div class="picker-state">
-          {@html ICON_FOLDER}
+          <FileIcon name="folder" isDir size={26} />
           <p>{cwd === '' ? t('没有找到磁盘') : t('这个文件夹是空的')}</p>
           <p class="ps-sub">{cwd === '' ? t('系统没有返回任何可用的驱动器。') : t('返回上一级，或选择其他文件夹。')}</p>
         </div>
@@ -521,7 +520,9 @@
               title={r.isDir ? (isFav(r.path) ? t('右键可移出常用') : t('右键可添加到常用')) : ''}
             >
               <span class="pr-check">{@html ICON_CHECK}</span>
-              <span class="f-icon">{@html r.drive ? ICON_DRIVE : r.isDir ? ICON_FOLDER : ICON_FILE}</span>
+              <span class="f-icon">
+                {#if r.drive}{@html ICON_DRIVE}{:else}<FileIcon name={r.name} isDir={r.isDir} size={16} />{/if}
+              </span>
               <span class="pr-main">
                 <span class="pr-name">{r.name}</span>
                 <span class="pr-meta">{meta(r)}</span>
@@ -551,7 +552,7 @@
         <div class="cart-list">
           {#each selection as s, i (s.path)}
             <div class="cart-row" class:folder={s.isDir}>
-              <span class="f-icon">{@html s.isDir ? ICON_FOLDER : ICON_FILE}</span>
+              <span class="f-icon"><FileIcon name={s.name} isDir={s.isDir} size={15} /></span>
               <span class="cart-name">{s.name}</span>
               <span class="cart-from" title={s.from}>{s.fromName}</span>
               <span class="cart-meta">{s.isDir ? t('文件夹') : formatFileSize(s.size)}</span>

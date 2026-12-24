@@ -1,18 +1,56 @@
 <script lang="ts">
-  import { onMount } from "svelte";
-  import Icon from "../Icon.svelte";
-  import StateChip from "../components/StateChip.svelte";
+  import { onMount, untrack } from "svelte";
+  import Icon from "$lib/components/Icon.svelte";
+  import EmptyState from "$lib/components/EmptyState.svelte";
+  import ConnectionHelp from "$lib/components/ConnectionHelp.svelte";
+  import SectionSearchButton from "$lib/components/SectionSearchButton.svelte";
+  import SectionSearchRow from "$lib/components/SectionSearchRow.svelte";
   import * as store from "../store.svelte";
   import * as devices from "$lib/stores/devices.svelte";
   import * as settings from "$lib/stores/settings.svelte";
   import * as chat from "$lib/stores/chat.svelte";
   import { t } from "$lib/i18n.svelte";
+  import { copyText, setOnline } from "$lib/api";
+  import { ensurePeerShares, getPeerSharesState } from "$lib/stores/peers.svelte";
+  import { joinSearchText } from "$lib/search";
+  import { createSectionSearch, filterBySearch } from "$lib/sectionSearch.svelte";
+  import { LIST_PAGE_SIZE } from "$lib/listPage";
+  import { isNameTruncated, showNameTip } from "../nameTip.svelte";
   import type { PeerDevice } from "$lib/types";
 
   // 哪些行该列、按什么序，交给 `visibleDevices`（离线且未绑定的不列：它没有任何可做的动作；
   // 在线在前、同级按名字）。后端给的是"发现的先后"，不是给人看的顺序，界面自己不排。
   const rows = $derived(devices.visibleDevices(devices.getDevices()));
+  /**
+   * 本地筛选：只筛显示（显示名、含备注；或 IP:端口），不碰设备数据与链路。
+   * 搜索入口与桌面端 / 文件页共用同一套交互（`createSectionSearch`）与 `.dev-search-*` 样式。
+   */
+  const search = createSectionSearch({ count: () => rows.length });
+  /** Ctrl+F 由 MobileApp 协调：展开并聚焦设备搜索；低于阈值返回 false 交给外壳回退。 */
+  export async function openSearch(): Promise<boolean> {
+    if (!search.canSearch) return false;
+    await search.openSearch();
+    return true;
+  }
+  const visibleRows = $derived(
+    filterBySearch(rows, search.query, (d) =>
+      joinSearchText([devices.deviceDisplayName(d), `${d.ip}:${d.port}`]),
+    ),
+  );
+  const countLabel = $derived(
+    search.query.trim()
+      ? t("匹配 {matched} / {total} 台", { matched: visibleRows.length, total: rows.length })
+      : t("{n} 台", { n: rows.length }),
+  );
+  let limit = $state(LIST_PAGE_SIZE);
+  const shownRows = $derived(visibleRows.slice(0, limit));
+  const remainingRows = $derived(Math.max(0, visibleRows.length - limit));
+  $effect(() => {
+    void search.query;
+    limit = LIST_PAGE_SIZE;
+  });
   const addr = $derived(store.getLocalAddr());
+  const addrList = $derived(store.getLocalAddrList());
   // 本机刚发出去、还在等对方点头的连接请求（F-16 同意制）：有它就在页面上停一档可取消的等待态。
   const linkWait = $derived(store.pendingLinkRequest());
   // 还没处理的推送邀请（会话 store 里那些 `pending` 的文件消息，见 `store.pendingInvites`）：
@@ -31,16 +69,62 @@
   function pendingLabel(unread: number, pending: number): string {
     return [
       unread ? t("{n} 条未读消息", { n: unread }) : '',
-      pending ? t("{n} 条待接收推送", { n: pending }) : '',
+      pending ? t("{n} 条待接收文件", { n: pending }) : '',
     ].filter(Boolean).join(" · ");
   }
 
   // 本机名字与桌面那份「本机名称」是同一份设置。设备页可能是开机后第一个进的页，
   // 那时还没人拉过设置，缺了就补一次；已经拉到就沿用，不重复请求。
   const name = $derived(settings.getSettings()?.deviceName || t("本机"));
+  const localOnline = $derived(devices.isLocalOnline());
   onMount(() => {
     if (!settings.getSettings()) void settings.loadSettings();
   });
+
+  /** 设备行摘要：与桌面端 `DeviceTab.shareSummary` 同一份口径（只给已连接 + 已加载）。 */
+  function peerShareCount(d: PeerDevice): number {
+    if (d.transport === "localsend" || !d.connected) return 0;
+    const st = getPeerSharesState(d.id);
+    return st.loaded && !st.error ? st.items.length : 0;
+  }
+
+  $effect(() => {
+    const live = devices
+      .getDevices()
+      .filter((d) => d.transport !== "localsend" && d.paired && d.online && d.connected)
+      .map((d) => d.id);
+    untrack(() => {
+      for (const id of live) ensurePeerShares(id);
+    });
+  });
+
+  async function copyAddress(ip: string, port: number): Promise<void> {
+    const text = `${ip}:${port}`;
+    try {
+      await copyText(text);
+      store.toast(t("已复制 {text}", { text }), "copy");
+    } catch (e) {
+      store.failed(t("复制本机地址"), e);
+    }
+  }
+
+  /** 本机在线 / 隐身：与桌面设备页那颗开关同一条命令、同一份 store 镜像。 */
+  async function toggleLocalOnline(next: boolean): Promise<void> {
+    if (next === localOnline) return;
+    const previous = localOnline;
+    devices.noteLocalOnline(next);
+    try {
+      const value = await setOnline(next);
+      devices.noteLocalOnline(value);
+      store.toast(
+        value ? t("本机已上线") : t("本机已离线 · 对端看不到你"),
+        value ? "check" : undefined,
+      );
+    } catch (e) {
+      devices.noteLocalOnline(previous);
+      store.failed(t("切换在线状态"), e);
+    }
+  }
 
   // ── 长按整行 = 设备操作 ────────────────────────────────────────────────────
   //
@@ -99,7 +183,14 @@
    */
   function openRow(e: Event, peerId: string): void {
     if (Date.now() - longPressAt < 500) return;
-    if ((e.target as HTMLElement).closest(".dacts")) return;
+    const target = e.target as HTMLElement;
+    if (target.closest(".dacts")) return;
+    const nameEl = target.closest(".dname") as HTMLElement | null;
+    if (nameEl && isNameTruncated(nameEl)) {
+      e.preventDefault();
+      showNameTip(nameEl.textContent?.trim() ?? "", nameEl);
+      return;
+    }
     store.openChat(peerId);
   }
 
@@ -110,46 +201,91 @@
     e.preventDefault();
     store.openChat(peerId);
   }
-</script>
 
-<!-- 行上那颗「发消息」（F-59）：打开与这台设备的会话 —— 消息**长连接优先、HTTP 兜底**，
-     两条都够不着就排队等对端上线（见 F-95）；未绑定的对端也收得下（名字是它自报的）。
-     离线行不给它（同 F-14 的离线行规则），所以只在那两档渲染。
-     **不带图标**（桌面端那颗是"纸飞机 + 发消息"）：一行里挤着两颗按钮时，纸飞机要占掉 23px，
-     而设备名只有一行可显示 —— 名字比图标重要（底板里那一项仍旧带图标）。
-     次要样式（`.btn-ghost`）：同一行里主按钮只该有一颗（配对 / 连接 / 断开）。 -->
-{#snippet messageBtn(d: PeerDevice)}
-  <button class="btn btn-ghost btn-sm" type="button" onclick={() => store.openChat(d.id)}>{t("发消息")}</button>
-{/snippet}
+</script>
 
 <div class="body">
   <div class="sec">
+    <div class="sec-label">
+      <span>{t("本机")}</span>
+      {#if addrList.length > 0}
+        <span class="num">
+          {addrList.length > 1
+            ? t("{n} 个地址", { n: addrList.length })
+            : t("IP:端口可复制")}
+        </span>
+      {/if}
+    </div>
     <div class="card list">
       <div class="dcard">
-        <span class="dav"><Icon name="phone" /></span>
+        <span class="dav" class:offline={!localOnline}><Icon name="phone" /></span>
         <span class="dmain">
           <span class="dname">{name}</span>
-          <!-- 没有内网地址 = 本机现在谁也找不到（原型写死了一个地址，这里按真实情况说）。 -->
-          <span class="dip num">{addr?.ip ? `${addr.ip}:${addr.port}` : t("离线")}</span>
+          <!-- 没有内网地址 = 本机现在谁也找不到（原型写死了一个地址，这里按真实情况说）。
+               有地址时点击复制（与桌面端本机卡片同一动作）；多网卡时旁边多一颗展开全部地址的箭头。 -->
+          <span class="daddr-line">
+            {#if addr?.ip}
+              <button
+                class="dip daddr-btn num"
+                type="button"
+                title={t("IP:端口可复制")}
+                aria-label={t("复制本机地址 {addr}", { addr: `${addr.ip}:${addr.port}` })}
+                onclick={() => void copyAddress(addr.ip, addr.port)}
+              >{addr.ip}:{addr.port}</button>
+            {:else}
+              <span class="dip">{t("未获取到地址")}</span>
+            {/if}
+            {#if addrList.length > 1}
+              <button
+                class="daddr-toggle"
+                type="button"
+                aria-label={t("查看全部本机地址")}
+                title={t("查看全部本机地址")}
+                onclick={() => store.openSheet({ kind: "localAddresses" })}
+              >
+                <Icon name="chev" />
+              </button>
+            {/if}
+          </span>
         </span>
         <!-- 原型这里用的是 mock 才有那档 `.state-chip.connected`；真样式表只留五档，
-             本机自己那档取 `live`（实心绿点 = 有实时链路，与原型那颗点同形）。 -->
-        <span class="state-chip live"><i class="dot live"></i>{t("本机")}</span>
+             本机自己那档取 `live`（实心绿点 = 有实时链路，与原型那颗点同形）。
+             胶囊写在线状态，与桌面端本机卡片一致；「本机」身份由顶部副标题与开关表达。 -->
+        <span class="state-chip" class:live={localOnline} class:offline={!localOnline}><i class="dot {localOnline ? 'live' : 'offline'} solid" aria-hidden="true"></i>{localOnline ? t("在线") : t("离线")}</span>
+        <label class="switch local-switch">
+          <input
+            type="checkbox"
+            checked={localOnline}
+            aria-label={t("本机在线")}
+            onchange={(e: Event) =>
+              void toggleLocalOnline((e.currentTarget as HTMLInputElement).checked)}
+          />
+          <span class="track"></span>
+        </label>
       </div>
     </div>
   </div>
 
-  <div class="sec">
-    <button class="btn btn-primary btn-block" type="button" onclick={() => store.openSheet({ kind: "pair" })}>
+  <div class="sec btn-row sec-plain">
+    <button class="btn btn-primary" type="button" onclick={() => store.openSheet({ kind: "addDevice" })}>
       <Icon name="link" />{t("配对设备")}
     </button>
+    <button class="btn btn-secondary" type="button" onclick={() => store.openSheet({ kind: "convo" })}>
+      <Icon name="plus" />{t("新建会话")}
+    </button>
   </div>
+
+  {#if devices.connectionHelpVisible()}
+    <div class="sec sec-plain">
+      <ConnectionHelp onDismiss={devices.hideConnectionHelp} />
+    </div>
+  {/if}
 
   <!-- 本机发出的连接请求还在等对方点头（F-16 同意制）：停在"等谁同意"那一档，可当场取消 ——
        写法与配对表里的「取消邀请」同款（`.opt` + 一颗次级整宽按钮），不另造一套视觉。
        `link://request_result` / `link://request_closed` 回来时这一档自己会收掉。 -->
   {#if linkWait}
-    <div class="sec waitbox">
+    <div class="sec waitbox sec-plain">
       <div class="opt">
         <span class="oi"><Icon name="link" /></span>
         <span class="om">
@@ -164,18 +300,49 @@
   {/if}
 
   <div class="sec">
-    <div class="sec-label"><span>{t("已发现设备")}</span><span class="num">{t("{n} 台", { n: rows.length })}</span></div>
+    <div class="sec-label">
+      <span class="dev-head-name">
+        <span>{t("已发现设备")}</span>
+        {#if search.canSearch}
+          <SectionSearchButton
+            {search}
+            label={t("搜索局域网设备（设备名或 IP）")}
+            controls="mobileDevSearchRow"
+            mobile
+            keyshortcuts="Control+F"
+          />
+        {/if}
+      </span>
+      <span class="device-tools">
+        <span class="num">{countLabel}</span>
+      </span>
+      <SectionSearchRow
+        {search}
+        id="mobileDevSearchRow"
+        placeholder={t("搜索名称 / IP")}
+        label={t("搜索局域网设备（设备名或 IP）")}
+        mobile
+      />
+    </div>
     {#if rows.length === 0}
-      <div class="card list">
-        <div class="empty">
-          <Icon name="devices" />
-          <p>{t("还没有发现设备")}</p>
-          <p class="es">{t("确保两台设备在同一局域网，或手动添加 IP:端口。")}</p>
-        </div>
-      </div>
+      <EmptyState icon="devices" title={t("还没有已配对设备")} sub={t("点上方「配对设备」开始配对。")}>
+        {#snippet children()}
+          <button class="btn btn-secondary btn-sm" type="button" onclick={devices.showConnectionHelp}>{t("查看排查步骤")}</button>
+        {/snippet}
+      </EmptyState>
+    {:else if visibleRows.length === 0}
+      <EmptyState
+        icon="devices"
+        title={t("没有匹配「{query}」的设备", { query: search.query.trim() })}
+        sub={t("搜索只匹配设备名与 IP（{n} 台都没命中）。", { n: rows.length })}
+      >
+        {#snippet children()}
+          <button class="btn btn-secondary btn-sm" type="button" onclick={() => search.clearKeepFocus()}>{t("清除搜索")}</button>
+        {/snippet}
+      </EmptyState>
     {:else}
       <div class="card list">
-        {#each rows as d (d.id)}
+        {#each shownRows as d (d.id)}
           <!-- 长按整行 = 设备操作（桌面端是右键那一套）；短按整行 = 打开与这台设备的会话
                （与桌面端整行点击一致，行内那两颗按钮仍各管各的动作）。`is-pressing` 是按住
                500ms 期间的浅底反馈。
@@ -183,16 +350,19 @@
                行是 `role="button"`：短按有了动作，键盘上的 Enter / 空格也走同一条路。
                设备操作那条长按手势没有键盘等价物（已知取舍，见 §21 那条记录）。 -->
           <!-- 行上的待处理角标（F-112）：这台设备还有几件等你处理 —— 未读消息（会话 store
-               算好的）＋ 还没接收/拒绝的推送邀请。移动端的设备行**没有头像**（§21 把那一格
-               还给了名字与地址），所以角标落在名字那一排、状态胶囊的右边：数字紧挨着
-               "这台现在怎么样"，读作"它那边还有几件等你"。两行高度不变。 -->
+               算好的）＋ 还没接收/拒绝的推送邀请。与桌面端一致压在头像右上角，名字独占第一行。 -->
           {@const unread = chat.unreadForPeer(d.id)}
           {@const pending = invitesOf(d.id)}
+          {@const st = devices.deviceState(d)}
+          {@const chip = devices.deviceInteractionChip(d)}
+          {@const shareCount = peerShareCount(d)}
           <div
             class="drow"
             role="button"
             tabindex="0"
             class:is-pressing={pressing === d.id}
+            class:is-offline={!d.online}
+            class:has-share={shareCount > 0}
             data-state={d.transport === "localsend" ? "localsend" : undefined}
             onclick={(e) => openRow(e, d.id)}
             onkeydown={(e) => rowKey(e, d.id)}
@@ -203,63 +373,80 @@
             onpointerleave={pressEnd}
             oncontextmenu={(e) => e.preventDefault()}
           >
+            <span class="d-av tone-{chip?.tone ?? 'offline'}">
+              <span aria-hidden="true">{devices.deviceDisplayName(d).charAt(0).toUpperCase()}</span>
+              {#if unread + pending > 0}
+                <span
+                  class="dn-pending num"
+                  role="img"
+                  aria-label={t("等你处理 {n} 件：{labels}", { n: unread + pending, labels: pendingLabel(unread, pending) })}
+                  title={pendingLabel(unread, pending)}
+                >{unread + pending}</span>
+              {/if}
+            </span>
             <span class="dmain">
-              <!-- 名字与状态胶囊**同排**（胶囊跟着名字走）：胶囊原来自己占一整行，还被 grid 拉成
-                   整列宽 —— 列一宽就是一条空壳。同排之后行少一行（无中转的行 92 → 71），
-                   胶囊也回到自适应宽度；名字长到装不下时先省略号，胶囊**不**被挤掉。 -->
-              <span class="dnrow">
-                <!-- 名字走**显示名**（F-101：有备注就是「备注(设备名)」）—— 设备列表是"挑哪一台机器"
-                     的地方，只写备注认不出是哪台（桌面端 `deviceDisplayName` 只给这一处用）。
-                     名字长了这一行省略号截断，`title` 给全（桌面端同款）。 -->
-                <span class="dname" title={devices.deviceDisplayName(d)}>{devices.deviceDisplayName(d)}</span>
-                <StateChip state={devices.deviceState(d)} />
-                {#if unread + pending > 0}
+              <!-- 第一行只放名字（拿满整行宽度）；在线/离线靠图标与名字颜色区分。 -->
+              <span class="dname-row">
+                <span
+                  class="dname"
+                  title={d.online ? devices.deviceDisplayName(d) : `${devices.deviceDisplayName(d)} · ${t("离线")}`}
+                >{devices.deviceDisplayName(d)}</span>
+              </span>
+              <span class="dmeta">
+                <!-- 第二行：地址 + LocalSend 协议徽标 + 交互状态胶囊（靠右）。
+                     以前这一格在"此刻经 X 中转"时改写成中转方，用户提出来不要了 —— 中转是
+                     本机的选路细节，不摆在设备行上。 -->
+                <span class="dip num">{d.ip}:{d.port}</span>
+                {#if d.transport === "localsend"}
+                  <span class="ls-badge" title="LocalSend">LS</span>
+                {/if}
+                {#if shareCount > 0}
                   <span
-                    class="dn-pending num"
-                    role="img"
-                    aria-label={t("等你处理 {n} 件：{labels}", { n: unread + pending, labels: pendingLabel(unread, pending) })}
-                    title={pendingLabel(unread, pending)}
-                  >{unread + pending}</span>
+                    class="d-share-summary"
+                    title={t("共享 {n} 项", { n: shareCount })}
+                    aria-label={t("共享 {n} 项", { n: shareCount })}
+                  >
+                    <Icon name="folder" />
+                    <span class="d-share-num num">{shareCount}</span>
+                    <span class="d-share-full">{t("共享 {n} 项", { n: shareCount })}</span>
+                  </span>
+                {/if}
+                {#if chip}
+                  <span class="state-chip {chip.tone}" title={chip.label} aria-label={chip.label}>
+                    <i class="dot {chip.dot} {chip.solid ? 'solid' : ''}" aria-hidden="true"></i><span class="chip-label">{chip.label}</span>
+                  </span>
                 {/if}
               </span>
-              <!-- 第二行 = 这台设备的地址（它自己报的那一个）。
-                   以前这一格在"此刻经 X 中转"时改写成中转方，用户提出来不要了 —— 中转是
-                   本机的选路细节，不摆在设备行上。 -->
-              <span class="dip num">{d.ip}:{d.port}</span>
             </span>
             <span class="dacts">
-              <!-- 行内只放"这一刻能做的事"，与桌面端设备行的档位逐条同规（F-59 / F-14）：
-                   在线三档 = 一颗主按钮（断开 / 配对 / 连接）+「发消息」；
-                   离线未绑定 = 「配对」+「发消息」（消息排着队等它上线，见 F-95）；
-                   离线已配对 = 一颗不放（F-14 那颗「解除配对」走长按菜单，与其它设备操作同路）。 -->
-              {#if d.transport === "localsend"}
-                <!-- LocalSend 设备不配对、没有长连接：行内只留"打开会话发消息"（文字在会话输入框，
-                     图片/文件走会话里的「＋」）。按钮与其它行同一颗（次要样式、不带边框）。 -->
-                {@render messageBtn(d)}
-              {:else if d.online}
-                {#if d.connected}
-                  <button class="btn btn-secondary btn-sm" type="button" onclick={() => void store.toggleConnection(d.id, true)}>{t("断开")}</button>
-                {:else if !d.paired || devices.needsRepair(d)}
-                  <!-- 按的是哪一行就配哪一台：把 peerId 带进配对表，表里不再列全部候选。 -->
-                  <button class="btn btn-primary btn-sm" type="button" onclick={() => store.openSheet({ kind: "pair", peerId: d.id })}>{t("配对")}</button>
-                {:else}
+              <!-- 行内与桌面端设备行逐档同规：整行点击已经能开会话，这里只留"这一刻能做的
+                   那一件事"（一颗状态按钮），不再长期摆一颗「发消息」把设备名挤到两三个字。
+                   LocalSend 不配对、无长连接：行内不放按钮；离线未绑定 = 配对；在线 = 断开 /
+                   连接 / 配对；离线已配对 = 解除配对（与桌面端同一路径，先确认再解除）。 -->
+              {#if d.transport !== "localsend"}
+                {#if st.dot === "repair"}
+                  <button class="btn btn-primary btn-sm" type="button" title={t("重新配对")} onclick={() => store.openSheet({ kind: "pair", peerId: d.id })}>{t("重配")}</button>
+                {:else if !d.online && d.paired}
+                  <button class="btn btn-ghost btn-sm" type="button" aria-label={t("解除配对")} title={t("解除配对")} onclick={() => void store.unpair(d.id, devices.deviceShortName(d))}>{t("解除")}</button>
+                {:else if d.connected}
+                  <button class="btn btn-ghost btn-sm" type="button" onclick={() => void store.toggleConnection(d.id, true)}>{t("断开")}</button>
+                {:else if d.paired && st.dot !== "retrying"}
                   <button class="btn btn-primary btn-sm" type="button" onclick={() => void store.toggleConnection(d.id, false)}>{t("连接")}</button>
+                {:else if !d.paired}
+                  <button class="btn btn-primary btn-sm" type="button" onclick={() => store.openSheet({ kind: "pair", peerId: d.id })}>{t("配对")}</button>
                 {/if}
-                {@render messageBtn(d)}
-              {:else if !d.paired}
-                <button class="btn btn-primary btn-sm" type="button" onclick={() => store.openSheet({ kind: "pair", peerId: d.id })}>{t("配对")}</button>
-                {@render messageBtn(d)}
               {/if}
             </span>
           </div>
         {/each}
+        {#if remainingRows > 0}
+          <div class="list-more">
+            <button class="btn btn-ghost btn-sm tree-more-btn" type="button" onclick={() => (limit = Math.min(visibleRows.length, limit + LIST_PAGE_SIZE))}>
+              {t("显示更多（还有 {n} 项）", { n: remainingRows })}
+            </button>
+          </div>
+        {/if}
       </div>
     {/if}
-  </div>
-
-  <div class="sec">
-    <button class="btn btn-secondary btn-block" type="button" onclick={() => store.openSheet({ kind: "addDevice" })}>
-      <Icon name="plus" />{t("手动添加设备")}
-    </button>
   </div>
 </div>

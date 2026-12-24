@@ -371,6 +371,53 @@ Windows 的复制引擎（`CopyFileW` / 资源管理器的 `IFileOperation`）�
 子项），不再每 2 分钟为同一路径刷 WARN，也不会卡死同名的下一次拖出。改名本身若因句柄占用失败，
 仍按原逻辑保留，等待下一轮。
 
+### 3.20 空目录的 `TRANSFER_PLACEHOLDERS` 必须给 NULL 数组：0x8007017C
+
+空目录同样要走一次 `FETCH_PLACEHOLDERS` 才能把“这一层就这些（零项）”告诉平台。旧实现把
+`Vec::as_mut_ptr()` 填进 `PlaceholderArray` —— len=0 时它是一个**非空**的悬垂对齐地址。
+平台不接受 `PlaceholderCount = 0` 配非空数组指针，`CfExecute(TRANSFER_PLACEHOLDERS)` 直接返回
+`ERROR_CLOUD_FILE_INVALID_REQUEST`（`0x8007017C`，“云操作无效”）。实机表现：
+
+```
+WARN 交回目录内容失败，把这次枚举判失败 path=.../DownLoad error=0x8007017C
+WARN 把这次目录枚举判失败 file_id=... why="交回目录内容失败"
+...（资源管理器重试，同样失败）
+INFO 这次目录枚举已被平台收掉（撤销/作废） ... error=0x8007018E（用户已取消云操作）
+```
+
+资源管理器把空目录拖到本地时连问几次，每次都被判失败，最后取消 —— 目标里永远看不到这个空目录。
+修复：`PlaceholderCount == 0` 时 `PlaceholderArray` 必须是 `NULL`（和失败回音
+`fail_placeholders` 一样）。回归在 `tests/mirror_hydrate.rs` 的 4.96（空目录既要用子进程枚举
+出来，也要能被 shell 复制引擎复制）。
+
+### 3.21 批量创建占位符的 363 缺陷：`FETCH_PLACEHOLDERS` 必须逐条交
+
+微软 Q&A 6057324（2026-11）：`CfCreatePlaceholders` 的批量路径有缺陷 —— 一次提交多个
+`CF_PLACEHOLDER_CREATE_INFO` 时，外层 HRESULT 和每个条目的 `Result` 都可能返回 `S_OK`，
+但其中某些占位符的云文件元数据实际已损坏，后续读取/复制报
+`ERROR_CLOUD_FILE_METADATA_CORRUPT`（363 / `0x8007016B`，中文“云文件元数据已损坏且不可读取”）。
+复现与条目顺序/身份内容有关（可压缩身份后跟不可压缩身份；512 字节的 0x01 后跟伪随机字节
+即可触发）；**每次只提交一个条目**是控制用例里已验证可避开缺陷的做法。
+
+旧实现把整层子项塞进一次 `CfExecute(TRANSFER_PLACEHOLDERS)` 数组，目录快速拖放时可能随机
+留下十几个 363 损坏子占位符（单文件打开不走这条批量路径，所以看起来“资源都能打开”）。
+修复在 `mirror/win.rs::fetch_placeholders`：
+
+1. 逐条 `CfExecute(TRANSFER_PLACEHOLDERS)`（`PlaceholderCount = 1`，`EntriesProcessed` 填此前
+   条数）；`DISABLE_ON_DEMAND_POPULATION` 必须挂在**最后一条实际条目**上。平台收齐
+   `PlaceholderTotalCount` 后就会结束这次回调，不能在全部条目之后再补一条 0 条目收尾
+   （会拿到 `0x8007018E`）。空目录仍走唯一那条 0 条目 + NULL 数组 + 该 flag。
+2. 回调被平台中途撤销/重入时，已存在的同坐标合法占位符跳过，避免 `ERROR_FILE_EXISTS`
+   把整层判失败；元数据读不出的旧占位符改名隔离（`.orbdrop-corrupt-<uuid>-<name>`）后重建；
+   同名普通文件不删、跳过不覆盖。
+3. 逐条检查 `CF_PLACEHOLDER_CREATE_INFO.Result`，不能只看 `CfExecute` 外层 HRESULT。
+
+回归在 `tests/mirror_batch.rs`：3 个目录各 48 项（可压缩/高熵名字交替），外部进程枚举触发
+按需填充 → 逐项读取占位符校验字节 → 重开按需填充再次枚举（验证重入跳过）→ 递归复制并逐项
+校验内容。
+
+---
+
 ## 4. 代码地图
 
 | 文件 | 职责 |
@@ -381,6 +428,7 @@ Windows 的复制引擎（`CopyFileW` / 资源管理器的 `IFileOperation`）�
 | `src/peer_fs.rs` | 对端 HTTP 助手（从 `drag.rs` 抽出来的共用面：`/tree`、`/stat`、`/file`） |
 | `src/drag.rs` | 对端项的准备（`prepare_peer_payload`）就是一句 `mirror::place`；OLE 拖放源只剩 `CF_HDROP` |
 | `tests/mirror_hydrate.rs` | 端到端：占位符 → 分段读 → 拉 → 字节一致 → **撤销之后重发同一段仍要能水合**（3.13）→ 目录按需填充 → 幂等 → 父链可列 → 拖放入口 → 不可共享 → 退出不留残骸 |
+| `tests/mirror_batch.rs` | 目录按需填充回归：48 项混合身份逐条占位符可读/可复制、重入幂等（3.21） |
 | `tests/peer_metadata.rs` | 对端元数据这条共用面：`/shares` 的 isDir、`/stat` 优先、**老版本对端**退回列父目录 |
 
 ## 4.5 与推送传输的边界（改推送之前先看这一节）

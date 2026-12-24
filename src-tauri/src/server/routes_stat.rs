@@ -43,13 +43,13 @@ pub async fn stat_handler(
     let rel_path = params.get("path").map(|s| s.as_str()).unwrap_or("");
 
     // 不可见与不存在都回 404：不向对端泄露「本机有这么个共享项」。
-    let share_root = {
+    let share = {
         let config = state.config.lock();
         config
             .shares
             .iter()
             .find(|s| s.id == *share_id && caller.sees_share(&state, s))
-            .map(|s| s.path.clone())
+            .cloned()
             .ok_or_else(|| {
                 (
                     StatusCode::NOT_FOUND,
@@ -57,25 +57,37 @@ pub async fn stat_handler(
                 )
             })?
     };
+    let Some(access) = caller.access_to(&state, &share) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("Share '{share_id}' not found"),
+        ));
+    };
 
     if !crate::server::safe_relative_share_path(rel_path) {
         return Err((StatusCode::FORBIDDEN, "Path access denied".into()));
     }
+    if !crate::server::share_rel_path_visible(rel_path, access.include_hidden) {
+        return Err((StatusCode::NOT_FOUND, "路径不存在".to_string()));
+    }
+    let share_root = share.path;
 
     let target = if rel_path.is_empty() {
         share_root.clone()
     } else {
         share_root.join(rel_path)
     };
-    let canonical = target
-        .canonicalize()
+    let canonical = tokio::fs::canonicalize(&target)
+        .await
         .map_err(|_| (StatusCode::NOT_FOUND, "路径不存在".to_string()))?;
-    let canonical_root = share_root.canonicalize().map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "无法解析共享项根目录".to_string(),
-        )
-    })?;
+    let canonical_root = tokio::fs::canonicalize(&share_root)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "无法解析共享项根目录".to_string(),
+            )
+        })?;
     if !canonical.starts_with(&canonical_root) {
         return Err((StatusCode::FORBIDDEN, "路径越界".into()));
     }

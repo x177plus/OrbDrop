@@ -1,6 +1,7 @@
 <script lang="ts">
   import Sheet from "../components/Sheet.svelte";
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
+  import EmptyState from "$lib/components/EmptyState.svelte";
   import * as api from "$lib/api";
   import * as store from "../store.svelte";
   import * as shares from "$lib/stores/shares.svelte";
@@ -84,6 +85,19 @@
     }
   }
 
+  function openHistory(): void {
+    const s = share;
+    if (!s) return;
+    store.openSheet({
+      kind: "shareHistory",
+      peerId: null,
+      shareId: s.id,
+      path,
+      name,
+      isDir,
+    });
+  }
+
   async function remove(): Promise<void> {
     const s = share;
     if (!s) return;
@@ -112,7 +126,7 @@
 
 <Sheet title={name} desc={meta} label={t('共享内容操作')} onClose={onClose}>
   {#if !share}
-    <div class="empty"><Icon name="folder" /><p>{t('共享项已不存在')}</p></div>
+    <EmptyState icon="folder" title={t('共享项已不存在')} />
   {:else}
     {#if !isDir}
       <button class="opt" type="button" onclick={() => void open()}>
@@ -137,6 +151,14 @@
       <span class="om">
         <span class="on">{t('复制路径')}</span>
         <span class="od">{t('复制手机上的完整路径。')}</span>
+      </span>
+    </button>
+
+    <button class="opt" type="button" onclick={openHistory}>
+      <span class="oi"><Icon name="refresh" /></span>
+      <span class="om">
+        <span class="on">{t('更新记录…')}</span>
+        <span class="od">{t('查看这一项的修改记录。')}</span>
       </span>
     </button>
 

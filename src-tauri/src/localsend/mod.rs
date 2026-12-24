@@ -1145,10 +1145,8 @@ mod tests {
         let mut config = crate::config::test_config();
         config.localsend_enabled = true;
         let name = config.device_name.clone();
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_ls_http_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let cfg = crate::test_support::TestFile::new("ls_http", "config.toml");
+        let state = Arc::new(AppState::new(config, cfg.pathbuf()));
         let port = {
             let probe = StdTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             probe.local_addr().unwrap().port()
@@ -1195,10 +1193,8 @@ mod tests {
     fn busy_standard_port_falls_back_to_the_main_port() {
         let mut config = crate::config::test_config();
         config.localsend_enabled = true;
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_ls_busy_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let cfg = crate::test_support::TestFile::new("ls_busy", "config.toml");
+        let state = Arc::new(AppState::new(config, cfg.pathbuf()));
         // 占住一个随机端口，充当“本机 LocalSend”。
         let busy = StdTcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
         let busy_port = busy.local_addr().unwrap().port();

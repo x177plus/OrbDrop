@@ -1,0 +1,47 @@
+{
+  // 每项需要 name 和 command；args、cwd、env 为可选项。
+  "configurations": [
+    {
+      "name": "dev",
+      "command": "npm run dev",
+      "args": [],
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "name": "build",
+      "command": "npm run build",
+      "args": [],
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "name": "android:build",
+      "command": "npm run android:build",
+      "args": [],
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "name": "android:build:arm64",
+      "command": "npm run android:build:arm64",
+      "args": [],
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "name": "android:build:debug",
+      "command": "npm run android:build:debug",
+      "args": [],
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "name": "android:build:split",
+      "command": "npm run android:build:split",
+      "args": [],
+      "cwd": ".",
+      "env": {}
+    }
+  ]
+}

@@ -6,6 +6,9 @@ const MACOS_LABEL: &str = "com.x177plus.orbdrop";
 
 /// Enable autostart at login (F-06 / S-04).
 pub fn enable_autostart() -> Result<()> {
+    if crate::config::measure_mode() {
+        return Ok(());
+    }
     let exe_path = std::env::current_exe().context("Failed to resolve executable path")?;
     #[cfg(target_os = "windows")]
     let exe_str = exe_path.to_string_lossy().to_string();
@@ -83,6 +86,9 @@ pub fn enable_autostart() -> Result<()> {
 
 /// Disable autostart.
 pub fn disable_autostart() -> Result<()> {
+    if crate::config::measure_mode() {
+        return Ok(());
+    }
     #[cfg(target_os = "windows")]
     {
         use winreg::enums::*;

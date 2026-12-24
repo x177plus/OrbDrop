@@ -1,17 +1,39 @@
 import { getLocale, t } from './i18n.svelte';
 
+/** 一台设备对共享项的授权（仅在「仅指定设备」模式下逐条生效）。 */
+export interface SharePeerGrant {
+  peerId: string;
+  /** 是否允许这台设备上传、删除、WebDAV 写回。 */
+  allowWriteBack: boolean;
+  /** 是否允许这台设备看到 .env、.git 等隐藏项（默认 false）。 */
+  includeHidden: boolean;
+}
+
 export interface ShareItem {
   id: string;
   name: string;
   path: string;
   createdAt: string;
   broadcastEnabled: boolean;
+  /** 「所有设备」模式下的共享项级隐藏文件权限（默认 false）；指定设备时看 `peerAccess`。 */
+  includeHidden: boolean;
+  /** 「所有设备」模式下的共享项级写回权限；缺省/undefined = 允许（旧后端）。 */
+  allowWriteBack?: boolean;
+  /**
+   * 指定设备范围：`null`/缺省 = 所有长连接设备（旧行为）；
+   * 数组 = 仅这些设备可见（含空数组 = 一台都没选），每台带自己的写回 / 隐藏权限。
+   */
+  peerAccess?: SharePeerGrant[] | null;
   /** 真元数据（后端 `ShareItemDto.isDir`），不再按路径猜。 */
   isDir: boolean;
+  /** 共享项路径此刻可达；false 时界面显示「路径不可用」，不要把兜底的 isDir=false 当文件。 */
+  available: boolean;
   /** 文件大小；目录是 null。 */
   size: number | null;
   /** 目录的**直接**子项数；文件是 null。 */
   itemCount: number | null;
+  /** 共享项自身的修改时间（RFC3339）；老后端/读不到为缺省。 */
+  modified?: string | null;
 }
 
 /** 对端设备标签里看到的共享项：只有展示所需的字段（没有对端本机绝对路径）。 */
@@ -21,9 +43,18 @@ export interface PeerShareItem {
   createdAt: string;
   /** 目录才能展开。 */
   isDir: boolean;
+  /** 对端 `/shares` 新增字段；老版本对端不带，界面按 isDir + 两个数兜底判断。 */
+  available?: boolean;
   /** 老版本对端不带这两个字段（那时是 `undefined`）。 */
   size?: number | null;
   itemCount?: number | null;
+  /** 是否允许本机写回；老版本对端不带该字段，按允许处理（它们也不支持只读策略）。 */
+  allowWriteBack?: boolean;
+}
+
+/** 共享项是否允许对端写回（上传、删除、WebDAV/BC 保存）；旧数据缺字段按允许。 */
+export function shareWriteAllowed(s: { allowWriteBack?: boolean }): boolean {
+  return s.allowWriteBack !== false;
 }
 
 /** 没连着的时候"为什么"（后端 `LinkState`）。`connected` 为真时忽略它。 */
@@ -39,6 +70,17 @@ export type LinkState =
  * （UDP 发现 + HTTPS 上传，**不配对、不进聊天群**）。缺省 = `orbdrop`（老设备/老配置）。
  */
 export type PeerTransport = 'orbdrop' | 'localsend';
+
+/** 被拉黑的设备（F-71）：设置页「已拉黑设备」用。 */
+export interface BlockedPeer {
+  id: string;
+  name: string;
+  remark?: string | null;
+  ip: string;
+  port: number;
+  transport?: PeerTransport;
+  blockedAt?: string;
+}
 
 export interface PeerDevice {
   id: string;
@@ -225,6 +267,23 @@ export interface ShortcutStatus {
   error: string | null;
 }
 
+/**
+ * Windows 防火墙放行状态（N-06，后端 `firewall::FirewallStatus`）。
+ *
+ * 规则按**当前程序路径**绑定（与端口无关）；非 Windows 平台 `supported = false`。
+ * `needsPrompt = true` 时界面弹首次运行授权提示；`prompted = true` 表示这台 exe 已点过
+ * 「稍后」，不再自动弹，但设置页仍可随时补加。
+ */
+export interface FirewallStatus {
+  supported: boolean;
+  allowed: boolean;
+  prompted: boolean;
+  needsPrompt: boolean;
+  exePath: string;
+  ruleName: string;
+  error: string | null;
+}
+
 /** TCP 53317 独立监听的状态（后端 `localsend::StandardPortState`）。 */
 export type LocalSendStandardPort =
   | 'bound'
@@ -332,6 +391,17 @@ export interface InboxEntry {
   from: string;
 }
 
+/** 收件树展开的一层子项（移动端 `list_inbox_children`）。 */
+export interface InboxChild {
+  name: string;
+  path: string;
+  isDir: boolean;
+  /** 文件夹固定 0。 */
+  size: number;
+  /** epoch 毫秒；取不到时为 0。 */
+  modified: number;
+}
+
 export interface TreeEntry {
   name: string;
   isDir: boolean;
@@ -388,6 +458,10 @@ export interface AndroidShareListing {
 /** 后台保活状态：**唯一能读到的系统状态**（电池优化白名单，Google 官方 API）。 */
 export interface KeepAliveState {
   batteryOptimizationIgnored: boolean;
+  /** Android 9+：系统是否限制该应用后台活动（设置 → 应用 → 电池 → 受限）。 */
+  backgroundRestricted?: boolean;
+  /** 系统当前是否处于省电模式（会限制后台网络与任务）。 */
+  powerSaveMode?: boolean;
 }
 
 /** 一次"跳系统设置页"的结果：`opened` = 实际打开的是哪一页（ROM 的类名各版本不同）。 */
@@ -596,7 +670,7 @@ export interface PushInvite {
 }
 
 /** 一台目标设备在一批推送里的状态（后端 `TargetState`）。 */
-export type PushTargetState = 'invited' | 'sending' | 'done' | 'cancelled' | 'rejected' | 'failed';
+export type PushTargetState = 'queued' | 'invited' | 'sending' | 'done' | 'cancelled' | 'rejected' | 'failed';
 
 /** 一批推送里的一台目标设备（卡片上的一行，后端 `BatchTargetView`）。 */
 export interface PushTarget {
@@ -635,6 +709,8 @@ export interface PushBatch {
   total: number;
   /** 上传到共享项的目标（`undefined` = 普通推送）。 */
   dest?: UploadDest;
+  /** 本次选择的源路径：用于「仅重试失败设备」。 */
+  sourcePaths?: string[];
   targets: PushTarget[];
 }
 
@@ -939,6 +1015,17 @@ export interface ChatSnapshot {
   unread: number;
 }
 
+/** `chat_export` 命令的返回：导出文件落点与计数（JSON / HTML，不含附件本体）。 */
+export interface ChatExportResult {
+  /** 实际写入的文件路径。 */
+  path: string;
+  /** 文件名（移动端「保存到手机」作显示名）。 */
+  fileName: string;
+  format: 'json' | 'html';
+  messageCount: number;
+  fileCount: number;
+}
+
 /** 一份已收藏的表情（后端 `stickers::StickerItem`）。 */
 export interface StickerItem {
   id: string;
@@ -1031,10 +1118,14 @@ export interface RectSlot {
   path: string;
   name: string;
   isDir: boolean;
+  /** false = 共享项路径此刻不可用（被删/盘未挂载）；卡片显示警告并禁用双击。 */
+  available?: boolean;
   /** 文件字节数（对端页下载进度要的总量）；目录与老版本对端没有这个数时是 0。 */
   size?: number;
   /** 第二行的等宽小字（卡上只放得下很短的一段）。 */
   meta: string;
+  /** 对端共享项是否允许写回（只在页头的共享项根填写；子项继承同一策略）。 */
+  writeAllowed?: boolean;
 }
 
 /**
@@ -1111,11 +1202,117 @@ export function shareMeta(
   return typeof size === 'number' ? formatFileSize(size) : t('单个文件');
 }
 
+/**
+ * 共享项路径是否不可用。
+ *
+ * 新版本本机 / 对端都带 `available`；老版本对端没有这个字段，而此时
+ * `isDir=false + size/itemCount 全 null` 正是 `/shares` 在 metadata 失败时的兜底，
+ * 不能把它当成「单个文件」。本机与新对端都以显式字段为准。
+ */
+export function shareUnavailable(share: {
+  available?: boolean;
+  isDir: boolean;
+  size?: number | null;
+  itemCount?: number | null;
+}): boolean {
+  if (typeof share.available === 'boolean') return !share.available;
+  // 老版本对端**整个不带** `size` / `itemCount`（文件与目录都不带），不能把
+  // “没有这两个字段”误判成“路径不可用”。只有当前 `/shares` 的兜底明确给出
+  // 两个 null 时，才认为 metadata 读不到。
+  const hasSize = Object.prototype.hasOwnProperty.call(share, 'size');
+  const hasCount = Object.prototype.hasOwnProperty.call(share, 'itemCount');
+  return !share.isDir && hasSize && hasCount && share.size == null && share.itemCount == null;
+}
+
+/**
+ * 本机共享项路径不可用时的说明：同时告诉用户恢复后广播会怎样。
+ * 不可用期间后端不改 `broadcastEnabled`，这里只是把已经保存的意图翻译出来，
+ * 让用户在恢复前就能判断该项会不会自动继续对外共享。
+ */
+export function shareUnavailableHint(share: { broadcastEnabled: boolean }): string {
+  return share.broadcastEnabled
+    ? t('路径不可用 · 恢复后继续广播')
+    : t('路径不可用 · 恢复后保持关闭');
+}
+
+/**
+ * 共享根可用性翻面时的提示：按保存的广播意图区分，避免原本没开广播的项
+ * 也被说成「已暂停对外共享 / 重新对外共享」。
+ */
+export function shareAvailabilityToast(
+  name: string,
+  available: boolean,
+  broadcastEnabled: boolean,
+): string {
+  if (available) {
+    return broadcastEnabled
+      ? t('共享项「{name}」已恢复，重新对外共享', { name })
+      : t('共享项「{name}」已恢复，广播仍为关闭', { name });
+  }
+  return broadcastEnabled
+    ? t('共享项「{name}」的目录或文件不存在，已暂停对外共享', { name })
+    : t('共享项「{name}」的目录或文件不存在，广播仍为关闭', { name });
+}
+
 export function formatFileSize(bytes: number): string {
   if (bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
   return (bytes / Math.pow(1024, i)).toFixed(i > 0 ? 1 : 0) + ' ' + units[i];
+}
+
+/** 收件列表的时间：今天 / 昨天给短时，更早给月-日；桌面与移动端共用。 */
+export function formatShortTime(at: number): string {
+  const d = new Date(at);
+  const now = new Date();
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  if (d.toDateString() === now.toDateString()) return t('今天 {time}', { time: hm });
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return t('昨天 {time}', { time: hm });
+  return t('{month}月{day}日', { month: d.getMonth() + 1, day: d.getDate() });
+}
+
+/** 目录树修改时间的显示结果：`isDate` 用来把日期渲染成轻标签，与当天时间区分。 */
+export interface TreeTimeDisplay {
+  text: string;
+  isDate: boolean;
+}
+
+/**
+ * 目录树子项（本机 / 对端）的修改时间：紧凑格式，给树行右侧省宽度。
+ * 今天只给 `HH:mm`（`isDate: false`）；今年更早日期 `MM-DD`；跨年 `YY-MM-DD`；缺失或非法值返回 null。
+ * 需要完整时间时由调用方用 `formatTime()` 放进 title（悬停提示）。
+ */
+export function formatTreeTime(iso?: string | null): TreeTimeDisplay | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (d.toDateString() === now.toDateString()) {
+    return { text: `${pad(d.getHours())}:${pad(d.getMinutes())}`, isDate: false };
+  }
+  const md = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return {
+    text: d.getFullYear() === now.getFullYear() ? md : `${pad(d.getFullYear() % 100)}-${md}`,
+    isDate: true,
+  };
+}
+
+/** 已接收文件行的副信息：`来自 发送方 · 大小/文件夹 · 时间`（缺的段自动省略）。 */
+export function receivedFileMeta(
+  sender: string,
+  isDir: boolean,
+  size: number,
+  modified?: number,
+): string {
+  const parts: string[] = [];
+  if (sender) parts.push(t('来自 {name}', { name: sender }));
+  parts.push(isDir ? t('文件夹') : formatFileSize(size));
+  if (typeof modified === 'number') parts.push(formatShortTime(modified));
+  return parts.join(' · ');
 }
 
 export function formatTime(iso: string): string {

@@ -1,0 +1,133 @@
+/* Design V2 tokens — shared by the desktop panel and Android.
+   Source of truth: designV2/index.html.  Kept as plain sRGB so it does not
+   participate in the generated oklch/color-mix fallback blocks. */
+:root {
+  --bg: #f7f9fc;
+  --surface: #ffffff;
+  --surface-2: #f4f7fa;
+  --surface-3: #edf2f7;
+
+  --fg: #111922;
+  --ink: #111922;
+  --muted: #667384;
+  --dim: #687382;
+
+  --border: #e3e9f0;
+  --line: #e3e9f0;
+  --line-soft: #edf1f6;
+
+  --accent: #1f6feb;
+  --accent-deep: #0d4fa8;
+  --accent-deeper: #0b438f;
+  --accent-soft: #e9f1ff;
+  --accent-line: #c9dcfb;
+
+  --ok: #0b8f5a;
+  --ok-deep: #076743;
+  --ok-soft: #e5f8ef;
+  --warn: #b66a00;
+  --warn-deep: #824a00;
+  --warn-soft: #fff4e2;
+  --warn-line: #f0d3a8;
+  --notif: #b66a00;
+  --danger: #d14343;
+  --danger-deep: #9d2c2c;
+  --danger-soft: #ffeded;
+  --danger-line: #e5b7b4;
+
+  --bc: #c05621;
+  --bc-deep: #7a3415;
+  --bc-deeper: #682c12;
+  --bc-soft: #fff0e6;
+  --violet: #7a5af8;
+  --violet-soft: #f0edff;
+
+  --fg-soft: rgba(16, 23, 34, .055);
+  --fg-5: rgba(16, 23, 34, .05);
+  --fg-60: rgba(16, 23, 34, .6);
+  --hairline: #c8d4e2;
+  --dot-idle: #aab6c4;
+  --dl-paused-tint: rgba(102, 115, 132, .24);
+
+  --sp-1: #1f6feb;
+  --sp-1-deep: #0d4fa8;
+  --sp-2: #0b8f5a;
+  --sp-2-deep: #076743;
+  --sp-3: #7a5af8;
+  --sp-3-deep: #5b3fd0;
+
+  /* ── Typography ────────────────────────────────────────────────────────────
+     One UI family for every piece of interface text: titles, labels, body,
+     buttons and form controls. Use mono only for machine data (IP/port, path,
+     size, timestamp, counter, shortcut, pairing code). `display` and `body`
+     remain as semantic aliases so existing components do not need a mass
+     selector rewrite; they resolve to the same family on every platform. */
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, "PingFang SC", "HarmonyOS Sans SC",
+    "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", "Microsoft YaHei",
+    system-ui, sans-serif;
+  --font-display: var(--font-ui);
+  --font-body: var(--font-ui);
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code",
+    "JetBrains Mono", "Roboto Mono", Menlo, Consolas, monospace;
+
+  /* Four weights only. 500 = secondary emphasis, 600 = row titles/labels/buttons,
+     700 = page titles and strong numeric emphasis. */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+
+  /* Desktop type scale. Android scales the same roles in mobile.css. */
+  --fs-badge: 10px;
+  --fs-micro: 11px;
+  --fs-caption: 12px;
+  --fs-label: 12px;
+  --fs-body: 13px;
+  --fs-title: 14px;
+  --fs-heading: 16px;
+  --fs-page: 20px;
+  --fs-code-sm: 18px;
+  --fs-code: 26px;
+
+  /* Legacy aliases used by existing component styles. Keep them pointing at
+     roles; do not reintroduce raw px in feature CSS. */
+  --fs-xxs: var(--fs-caption);
+  --fs-xs: var(--fs-label);
+  --fs-sm: var(--fs-body);
+  --fs-md: var(--fs-title);
+  --fs-lg: var(--fs-heading);
+
+  --lh-tight: 1.2;
+  --lh-display: 1.12;
+  --lh-title: 1.5;
+  --lh-compact: 1.4;
+  --lh-body: 1.55;
+  --ls-none: 0;
+  --ls-tight: -0.01em;
+  --ls-tight-strong: -0.02em;
+  --ls-wide: 0.015em;
+  --ls-caps: 0.06em;
+  --ls-code: 0.14em;
+
+  /* Shape / control / motion roles. UI code consumes roles, not ad-hoc px. */
+  --radius-control: 8px;
+  --radius-icon: 9px;
+  --radius-check: 5px;
+  --radius-action: 10px;
+  --radius-tile: 11px;
+  --radius-avatar: 13px;
+  --radius-card: 15px;
+  --radius-panel: 20px;
+  --radius-pill: 999px;
+
+  --control-h: 34px;
+  --control-h-sm: 28px;
+  --shadow-control: 0 1px 2px rgba(16, 23, 34, 0.09);
+  --shadow-card: 0 1px 2px rgba(16, 28, 46, 0.035);
+
+  --motion-fast: 150ms;
+  --motion-base: 200ms;
+  --motion-slow: 280ms;
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+}

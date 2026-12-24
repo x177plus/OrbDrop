@@ -1,12 +1,12 @@
 <script lang="ts">
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import * as store from "../store.svelte";
   import * as api from "$lib/api";
   import { t } from "$lib/i18n.svelte";
 
-  // 长按一条消息后贴在气泡旁边的动作小气泡 —— 移动端的"消息右键菜单"
-  // （桌面端见 `ContextMenu.svelte` 的 `kind === 'chat'`）。当前有「引用」「复制」两项；
-  // 引用由调用方决定给不给（LocalSend 会话没有这套线上协议）。
+  // 长按一条消息后贴在气泡旁边的动作菜单 —— 移动端的"消息右键菜单"
+  // （桌面端见 `ContextMenu.svelte` 的 `kind === 'chat'`）。纵向排布、文案与桌面右键菜单
+  // 同一份；引用由调用方决定给不给（LocalSend 会话没有这套线上协议）。
   //
   // **为什么不是底板**：长按只出几个轻量动作，而底板要铺满整屏的遮罩、再从底部推一张表上来 ——
   // 动作被推到离手指按着的那个气泡最远的地方，会话还整个压暗了。这里只弹一颗贴着气泡的
@@ -21,12 +21,15 @@
     onClose,
     onQuote,
     onSticker,
+    onResend,
   }: {
     copyText: string;
     /** 「引用」：不传 = 不画这一项（LocalSend 会话）。 */
     onQuote?: () => void;
     /** 「收藏为表情」：不传 = 这条不是有落盘图的图片消息，不画这一项。 */
     onSticker?: () => void;
+    /** 「重发」：不传 = 这条不是可重发的本机文件消息，不画这一项。 */
+    onResend?: () => void;
     /** 视口坐标下这颗小气泡的落点：只写其中两条边，见 `ChatScreen.openMessageActions`。 */
     layout: { left?: number; right?: number; top?: number; bottom?: number };
     /** 挂在气泡上方（尾巴朝下）还是下方（尾巴朝上）。 */
@@ -109,7 +112,7 @@
         }}
       >
         <Icon name="quote" />
-        <span>{t("引用")}</span>
+        <span>{t("引用整条消息")}</span>
       </button>
     {/if}
     {#if onSticker}
@@ -122,7 +125,20 @@
         }}
       >
         <Icon name="smile" />
-        <span>{t("表情")}</span>
+        <span>{t("收藏为表情")}</span>
+      </button>
+    {/if}
+    {#if onResend}
+      <button
+        class="msgpop-btn"
+        type="button"
+        aria-label={t("重发")}
+        onclick={() => {
+          onResend();
+        }}
+      >
+        <Icon name="refresh" />
+        <span>{t("重发")}</span>
       </button>
     {/if}
     <button
@@ -132,7 +148,7 @@
       onclick={() => void copyAll()}
     >
       <Icon name="copy" />
-      <span>{t("复制")}</span>
+      <span>{t("复制整条消息")}</span>
     </button>
   </div>
 </div>

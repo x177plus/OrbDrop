@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use base64::Engine as _;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tracing::warn;
 
 /// 凭据文件（vault）的名字：落在 `config::data_dir()` 里，也就是 `config.toml` 旁边
@@ -78,18 +79,17 @@ fn b64() -> base64::engine::general_purpose::GeneralPurpose {
 
 /// vault 文件的位置（跟随 `ORBDROP_DATA_DIR`，测试能指到临时目录）。
 pub fn vault_path() -> PathBuf {
-    // 单元测试（lib 内）一律走临时文件：测试跑起来的机器上可能有用户**真实**的凭据，
-    // 一个测试碰它就可能把人家配对关系弄没。集成测试（tests/）各自把
-    // `ORBDROP_DATA_DIR` 指到临时目录，效果一样。
+    // 单元测试（lib 内）一律走进程级共享测试根目录（随机后缀、退出清理）：测试跑起来的
+    // 机器上可能有用户**真实**的凭据，一个测试碰它就可能把人家配对关系弄没。集成测试
+    // （tests/）各自把 `ORBDROP_DATA_DIR` 指到临时目录，效果一样。
     //
     // 按**线程**分文件（不是一个进程一个）：测试是并行跑的，而下面有几个用例会真的
     // 写/清这份文件 —— 共用一个路径就成了互相清对方的凭据（表现为随机失败）。
     // 库内测试都是同步的，所以"一个用例一个线程"成立。
     #[cfg(test)]
     {
-        return std::env::temp_dir().join(format!(
-            "orbdrop_vault_unit_{}_{:?}.dat",
-            std::process::id(),
+        return crate::test_support::unit_root().join(format!(
+            "orbdrop_vault_unit_{:?}.dat",
             std::thread::current().id()
         ));
     }
@@ -481,6 +481,17 @@ pub fn remove_peer(id: &str) -> Result<()> {
     save_credentials(&peers)
 }
 
+/// token 的 SHA-256（小写 hex）。只给拉黑名单做“旧 token 识别”用，不落明文。
+pub fn token_digest(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 /// Get token for a peer, if any.
 pub fn get_peer_token(id: &str) -> Result<Option<String>> {
     let peers = load_credentials()?;
@@ -735,7 +746,7 @@ mod tests {
     /// 跑在临时目录里，不碰 `vault_path()`。
     #[test]
     fn older_files_are_rewritten_into_the_current_format() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_upgrade_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("upgrade");
         std::fs::create_dir_all(&dir).unwrap();
         let vault = dir.join(VAULT_FILE);
 

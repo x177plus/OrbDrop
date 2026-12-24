@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '$lib/components/Icon.svelte';
   import { imageDataUrl } from '$lib/images';
   import { t } from '$lib/i18n.svelte';
 
@@ -15,7 +16,7 @@
    * 鼠标拖），不再为了"整张塞进来"缩成一条。
    *
    * 尺寸上限在**读盘那一层**（`paste::MAX_PREVIEW_BYTES`）：超过它的图这里也读不出来，
-   * 那时只显示一句原话 + 「用系统程序打开」。
+   * 那时显示简洁的失败提示，底部仍保留「用系统程序打开」。
    */
   let {
     path,
@@ -37,7 +38,7 @@
   } = $props();
 
   let url = $state('');
-  let error = $state('');
+  let failed = $state(false);
 
   /** 图片那块（可滚的按钮）：拖拽平移直接改它的 `scrollLeft` / `scrollTop`。 */
   let stageEl = $state<HTMLButtonElement | null>(null);
@@ -89,18 +90,24 @@
     const target = path;
     let live = true;
     url = '';
-    error = '';
+    failed = false;
     void imageDataUrl(target)
       .then((next) => {
         if (live) url = next;
       })
-      .catch((e) => {
-        if (live) error = e instanceof Error ? e.message : String(e);
+      .catch(() => {
+        if (live) failed = true;
       });
     return () => {
       live = false;
     };
   });
+
+  // 数据 URL 拿到了但浏览器解码不了（文件损坏、不是浏览器认的图片）也按失败处理。
+  function onImageError() {
+    url = '';
+    failed = true;
+  }
 </script>
 
 <svelte:window
@@ -131,11 +138,11 @@
       onpointercancel={onStageUp}
     >
       {#if url}
-        <img class="iv-img" src={url} alt={name} draggable="false" />
-      {:else if error}
-        <span class="iv-err">{error}</span>
+        <img class="iv-img" src={url} alt={name} draggable="false" onerror={onImageError} />
+      {:else if failed}
+        <span class="iv-err">{t('这张图读不出来')}</span>
       {:else}
-        <span class="iv-err">{t('正在读这张图…')}</span>
+        <span class="iv-placeholder" role="img" aria-label={name} aria-busy="true"><Icon name="image" /></span>
       {/if}
     </button>
     <div class="iv-bar">
@@ -213,6 +220,34 @@
     height: auto;
     border-radius: 10px;
     background: var(--surface);
+    animation: iv-fade-in 140ms ease-out both;
+  }
+  .iv-placeholder {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 168px;
+    max-width: 100%;
+    height: 112px;
+    margin: auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--muted);
+    line-height: 0;
+  }
+  .iv-placeholder :global(.ic) {
+    width: 26px;
+    height: 26px;
+    opacity: 0.45;
+  }
+  @keyframes iv-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .iv-img { animation: none; }
   }
   .iv-err {
     display: block;
@@ -223,7 +258,7 @@
     background: var(--surface);
     color: var(--muted);
     font-size: var(--fs-xs);
-    line-height: 1.6;
+    line-height: var(--lh-body);
   }
   .iv-bar {
     flex: none;

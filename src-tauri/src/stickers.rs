@@ -11,6 +11,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +24,8 @@ const BQB_BASE: &str = "https://zhaoolee.com/ChineseBQB/";
 const BQB_INDEX_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const STICKER_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 const THUMB_EXTS: &[&str] = &["png", "webp"];
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -496,6 +499,7 @@ fn search_bqb(items: &[BqbItem], query: &str, limit: usize) -> Vec<StickerResult
 
 /// 复用一个客户端：斗图啦每次搜索都新建 Client 会丢掉 TLS/连接池，冷启动能多出 0.5–1s。
 static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static SYSTEM_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 fn http_client() -> Result<reqwest::Client, String> {
     if let Some(client) = HTTP_CLIENT.get() {
@@ -512,6 +516,98 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("表情网络客户端创建失败：{e}"))?;
     let _ = HTTP_CLIENT.set(client.clone());
     Ok(client)
+}
+
+fn http_client_system() -> Result<reqwest::Client, String> {
+    if let Some(client) = SYSTEM_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    crate::net::install_crypto_provider();
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
+        // 这里**不**写 `.no_proxy()`：让 reqwest 按 system-proxy 读环境变量 / 系统代理
+        // （Windows 读「Internet 选项」的 ProxyEnable + ProxyServer）。
+        .user_agent("Mozilla/5.0 (compatible; OrbDrop sticker source)")
+        .build()
+        .map_err(|e| format!("表情网络客户端创建失败：{e}"))?;
+    let _ = SYSTEM_HTTP_CLIENT.set(client.clone());
+    Ok(client)
+}
+
+/// 是否配置了系统代理（环境变量或 Windows「Internet 选项」）。只有确实有代理时才做兜底
+/// 重试，否则只是把同一次超时白等两遍。
+fn system_proxy_configured() -> bool {
+    const ENV_KEYS: [&str; 6] = [
+        "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy",
+    ];
+    if ENV_KEYS
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
+    {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
+        {
+            let enabled = key.get_value::<u32, _>("ProxyEnable").unwrap_or(0) != 0;
+            let has_server = key
+                .get_value::<String, _>("ProxyServer")
+                .map(|server| !server.trim().is_empty())
+                .unwrap_or(false);
+            if enabled && has_server {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 直连刚失败、系统代理刚成功：接下来这段时间先走代理，免得每条新 query 都白等一次
+/// 直连超时（4s）；到期后再重新探测直连。
+const PREFER_PROXY_TTL_MS: u64 = 5 * 60 * 1000;
+static PREFER_PROXY_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// 表情远程请求：先直连（国内通常 0.3–0.5s，走系统代理反而可能绕远）；直连失败且本机配置了
+/// 系统代理时再用代理重试一次——部分网络直连斗图啦会 TCP 超时，而系统代理可达。
+/// 代理刚成功过的 5 分钟内代理优先，避免连续输入时每条 query 都先吃一次 4s 直连超时。
+async fn send_sticker_request<F>(build: F) -> Result<reqwest::Response, String>
+where
+    F: Fn(&reqwest::Client) -> reqwest::RequestBuilder,
+{
+    let has_proxy = system_proxy_configured();
+    let mut proxy_tried = false;
+    if has_proxy && now_ms() < PREFER_PROXY_UNTIL.load(Ordering::Relaxed) {
+        proxy_tried = true;
+        let system = http_client_system()?;
+        match build(&system).send().await {
+            Ok(resp) if resp.status().is_success() => return Ok(resp),
+            // 代理不再可用：清掉偏好，本次和下次都回到直连优先。
+            _ => PREFER_PROXY_UNTIL.store(0, Ordering::Relaxed),
+        }
+    }
+    let direct = http_client()?;
+    let first_err = match build(&direct).send().await {
+        Ok(resp) if resp.status().is_success() => return Ok(resp),
+        Ok(resp) => format!("HTTP {}", resp.status()),
+        Err(e) => format!("直连失败：{e}"),
+    };
+    if !has_proxy || proxy_tried {
+        return Err(first_err);
+    }
+    let system = http_client_system()?;
+    match build(&system).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            PREFER_PROXY_UNTIL.store(now_ms().saturating_add(PREFER_PROXY_TTL_MS), Ordering::Relaxed);
+            Ok(resp)
+        }
+        Ok(resp) => Err(format!("{first_err}；系统代理 HTTP {}", resp.status())),
+        Err(e) => Err(format!("{first_err}；系统代理失败：{e}")),
+    }
 }
 
 async fn read_capped(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
@@ -647,23 +743,16 @@ async fn search_doutula(query: &str, limit: usize) -> Result<Vec<StickerResult>,
     let mut url = url::Url::parse("https://www.doutula.com/search")
         .map_err(|e| format!("斗图啦地址错误：{e}"))?;
     url.query_pairs_mut().append_pair("keyword", query);
-    let client = http_client()?;
-    let resp = client
-        .get(url)
-        .header(
-            reqwest::header::USER_AGENT,
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-             (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
-        )
-        .header(reqwest::header::REFERER, "https://www.doutula.com/")
-        // 单次 HTML 搜索最多等 4s：站点抽风时不能让候选条一直转，宁可回退已有本地结果。
-        .timeout(Duration::from_secs(4))
-        .send()
-        .await
-        .map_err(|e| format!("请求失败：{e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status()));
-    }
+    let resp = send_sticker_request(|client| {
+        client
+            .get(url.clone())
+            .header(reqwest::header::USER_AGENT, BROWSER_UA)
+            .header(reqwest::header::REFERER, "https://www.doutula.com/")
+            // 单次 HTML 搜索最多等 4s：站点抽风时不能让候选条一直转，宁可回退已有本地结果。
+            .timeout(Duration::from_secs(4))
+    })
+    .await
+    .map_err(|e| format!("请求失败：{e}"))?;
     let body = read_capped(resp, MAX_DOUTULA_HTML_BYTES).await?;
     let html = String::from_utf8_lossy(&body);
     let mut out = Vec::new();
@@ -768,19 +857,17 @@ pub async fn fetch_remote(source: String, url: String) -> Result<StickerFetch, S
         return Err("不受支持的表情图片地址".into());
     }
     let ext = clean_ext(parsed.path().rsplit('.').next().unwrap_or(""))?;
-    let client = http_client()?;
-    let mut req = client.get(parsed.clone()).header(
-        reqwest::header::USER_AGENT,
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-         (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
-    );
-    if source == "doutula" {
-        req = req.header(reqwest::header::REFERER, "https://www.doutula.com/");
-    }
-    let resp = req.send().await.map_err(|e| format!("下载表情失败：{e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("下载表情失败：HTTP {}", resp.status()));
-    }
+    let resp = send_sticker_request(|client| {
+        let mut req = client
+            .get(parsed.clone())
+            .header(reqwest::header::USER_AGENT, BROWSER_UA);
+        if source == "doutula" {
+            req = req.header(reqwest::header::REFERER, "https://www.doutula.com/");
+        }
+        req
+    })
+    .await
+    .map_err(|e| format!("下载表情失败：{e}"))?;
     if let Some(content_type) = resp.headers().get(reqwest::header::CONTENT_TYPE) {
         let ct = content_type.to_str().unwrap_or("").to_ascii_lowercase();
         if !ct.starts_with("image/") && !ct.is_empty() {
@@ -915,3 +1002,4 @@ mod tests {
         assert_eq!(clean_name("", "webp"), "表情.webp");
     }
 }
+

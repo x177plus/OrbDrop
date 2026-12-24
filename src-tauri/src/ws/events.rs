@@ -411,6 +411,10 @@ pub mod ui {
     pub const SHARE_CHANGED: &str = "share://changed";
     /// 对端共享项清单变化（新增/移除/改名/开播开关）——设备标签里的列表需要重新拉取。
     pub const SHARES_CHANGED: &str = "shares://changed";
+    /// 本机共享根的可用性翻面（目录/文件被删、盘离线，或用户重新创建回来）。
+    /// 共享项**保留在本机列表**里；前端重拉本机共享并提示，对端只拿到当前可用的项。
+    /// 载荷 `{ shareId, name, available }`。
+    pub const SHARES_AVAILABILITY: &str = "shares://availability";
     pub const SERVER_STARTED: &str = "server://started";
     pub const SERVER_ERROR: &str = "server://error";
     /// LocalSend 兼容面的运行时状态（发现是否在跑、53317 是监听/被占/回落）。

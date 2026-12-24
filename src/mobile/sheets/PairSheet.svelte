@@ -1,11 +1,14 @@
 <script lang="ts">
   import Sheet from "../components/Sheet.svelte";
-  import Icon from "../Icon.svelte";
-  import StateChip from "../components/StateChip.svelte";
+  import Icon from "$lib/components/Icon.svelte";
+  import EmptyState from "$lib/components/EmptyState.svelte";
+  import ConnectionHelp from "$lib/components/ConnectionHelp.svelte";
   import * as store from "../store.svelte";
   import * as api from "$lib/api";
   import * as devices from "$lib/stores/devices.svelte";
   import { t } from "$lib/i18n.svelte";
+  import { onEnterSubmit } from "$lib/keyboard";
+  import { handleNameTipClick } from "../nameTip.svelte";
 
   let { onClose, peerId }: { onClose: () => void; peerId?: string } = $props();
 
@@ -29,7 +32,18 @@
    * 整份设备列表摊开让人重新挑 —— 用户点的就是它。那台若在表开着的时候被别处配好，
    * `fixed` 为空、这张表落到「不需要配对」那一档，而不是悄悄选到别的设备上去。
    */
-  const fixed = $derived(peerId ? allCandidates.find((d) => d.id === peerId) ?? null : null);
+  const fixed = $derived(
+    peerId
+      ? devices
+          .getDevices()
+          .find(
+            (d) =>
+              d.id === peerId &&
+              d.transport !== "localsend" &&
+              (!d.paired || devices.needsRepair(d)),
+          ) ?? null
+      : null,
+  );
   const candidates = $derived(peerId ? (fixed ? [fixed] : []) : allCandidates);
 
   let picked = $state<string | null>(null);
@@ -37,11 +51,13 @@
   const target = $derived(
     peerId ? fixed : (candidates.find((d) => d.id === picked) ?? candidates[0] ?? null),
   );
+  const targetName = $derived(target ? devices.deviceShortName(target) : "");
 
   let code = $state<string | null>(null);
   let codeAt = $state(0);
   let input = $state("");
   let busy = $state(false);
+  let autoStarted = false;
 
   /** 后端那串码的有效期就是 120s（`pair::CODE_TTL`），这里只是把这个事实显示出来。 */
   const CODE_TTL = 120;
@@ -54,18 +70,31 @@
   });
   const left = $derived(code ? Math.max(0, CODE_TTL - Math.floor((now - codeAt) / 1000)) : 0);
 
+  // 与桌面端打开配对框即自动生成配对码同一套流程：进表就换码，用户不用先点一颗
+  // 「生成配对码」。换目标设备不重生成：后端那串码本来就不跟设备绑定。
+  $effect(() => {
+    if (autoStarted || !target || code) return;
+    autoStarted = true;
+    void start();
+  });
+
   async function start(): Promise<void> {
     if (busy || !target) return;
     // 发起配对 = 发起与这一台的连接：它此刻"看得见却直连不通"时（F-106），那句话在这里说
     // ——码由本机持有、对方拨进来，这张网不让两个客户端互相说话时这一趟就是白等。
     const tip = devices.unicastBlockedTip(target);
-    if (tip) store.toast(tip);
+    if (tip) {
+      devices.showConnectionHelp();
+      store.toast(tip);
+    }
     busy = true;
     try {
       // 码由**本机**生成、显示在本机屏幕上，由对方在它那边输入：`pair_confirm` 是对方那侧的事。
       code = await api.pairStart(target.id);
       codeAt = Date.now();
+      now = Date.now();
     } catch (e) {
+      devices.showConnectionHelp();
       store.toast(t("生成配对码失败：{error}", { error: e instanceof Error ? e.message : String(e) }));
     } finally {
       busy = false;
@@ -83,12 +112,14 @@
     try {
       // 返回的是对端自报的名字：用它做提示，而不是本机记着的那条（对端可能刚改过名）。
       const peerName = await api.pairConfirm(target.id, v);
+      devices.hideConnectionHelp();
       store.toast(t("已与「{name}」完成配对", { name: peerName }));
       onClose();
     } catch (e) {
       store.toast(t("配对失败：{error}", { error: e instanceof Error ? e.message : String(e) }));
       // 这一跳就是拨到对端的一次 POST：失败时那台"看得见却直连不通"要说清楚，
       // 否则用户只会看到一句"配对失败"然后反复试。
+      devices.showConnectionHelp();
       const tip = devices.unicastBlockedTip(target);
       if (tip) store.toast(tip);
     } finally {
@@ -110,10 +141,11 @@
       // 收起它等于把"取消"这颗按钮藏起来（对端界面上那条通知只能等它超时）。
       const start = await api.pairInvite(peer.id);
       store.setPendingPairInvite(start.inviteId, devices.deviceShortName(peer), start.sas);
-      store.toast(t("已向「{name}」发起配对邀请", { name: devices.deviceShortName(peer) }));
+      store.toast(t("已向「{name}」发起配对邀请：核对码一致后由对方点「接收」", { name: devices.deviceShortName(peer) }));
     } catch (e) {
       store.toast(t("发起配对邀请失败：{error}", { error: e instanceof Error ? e.message : String(e) }));
       // 邀请是一次到对端的 POST：投不出去、而那台"看得见却直连不通"时，说清这条路为什么不通。
+      devices.showConnectionHelp();
       const tip = devices.unicastBlockedTip(peer);
       if (tip) store.toast(tip);
     } finally {
@@ -123,6 +155,16 @@
 
   /** 本机发出去、还在等对方确认的那一条（`pair://completed`/`invite_failed` 回来时会清掉）。 */
   const waiting = $derived(store.pendingPairInvite());
+
+  async function copyCode(): Promise<void> {
+    if (!code) return;
+    try {
+      await api.copyText(code);
+      store.toast(t("已复制配对码 {code}", { code }));
+    } catch {
+      store.toast(t("复制失败，请手动输入"));
+    }
+  }
 
   async function cancelInvite(): Promise<void> {
     if (busy) return;
@@ -136,30 +178,43 @@
   }
 </script>
 
-<Sheet title={t("配对设备")} desc={t("两台设备交换 6 位码即完成配对，token 保存在系统凭据库。")} onClose={onClose}>
+<Sheet
+  title={target ? t("与「{name}」配对", { name: targetName }) : t("配对设备")}
+  desc={target
+    ? t("两种方式任选：「发起邀请」由对方在它自己的通知里点「接收」（不需要输入配对码）；或让对方把下方这串码输入到它的 OrbDrop 里。")
+    : t("两台设备交换 6 位码即完成配对，token 保存在系统凭据库。")}
+  onClose={onClose}
+>
   {#if !target}
-    <div class="empty">
-      <Icon name="devices" />
-      <p>{peerId ? t("这台设备当前不需要配对") : t("没有待配对的设备")}</p>
-      <p class="es">{peerId
+    <EmptyState
+      icon="devices"
+      title={peerId ? t("这台设备当前不需要配对") : t("没有待配对的设备")}
+      sub={peerId
         ? t("它已经配对完成；若对端不认本机凭据，设备列表会把它标成「需重新配对」。")
-        : t("确保两台设备在同一局域网，或手动添加 IP:端口。")}</p>
-    </div>
+        : t("确保两台设备在同一局域网，或手动添加 IP:端口。")}
+    />
   {:else}
     <!-- 从设备行点进来时目标已经定了（`peerId`）：只画这一台，不出整份候选表。
          没给 `peerId`（「配对设备」那颗全局按钮）才列所有候选。 -->
     {#if fixed}
+      {@const chip = devices.deviceInteractionChip(fixed)}
       <div class="sec-label flush">
         <span>{t("目标设备")}</span><span class="num">{t("{n} 台", { n: 1 })}</span>
       </div>
       <div class="stack">
-        <div class="pick is-checked">
-          <span class="pav">{devices.deviceDisplayName(fixed).charAt(0)}</span>
+        <div class="pick is-checked" class:is-offline={!fixed.online}>
+          <span class="pav tone-{chip?.tone ?? 'offline'}">{devices.deviceDisplayName(fixed).charAt(0)}</span>
           <span class="fmain">
-            <span class="fname2" title={devices.deviceDisplayName(fixed)}>{devices.deviceDisplayName(fixed)}</span>
+            <!-- svelte-ignore a11y_click_events_have_key_events -->
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <span class="fname2" title={devices.deviceDisplayName(fixed)} onclick={(e) => handleNameTipClick(e, devices.deviceDisplayName(fixed))}>{devices.deviceDisplayName(fixed)}</span>
             <span class="fmeta num">{fixed.ip}:{fixed.port}</span>
           </span>
-          <StateChip state={devices.deviceState(fixed)} />
+          {#if chip}
+            <span class="state-chip {chip.tone}" title={chip.label}>
+              <i class="dot {chip.dot} {chip.solid ? 'solid' : ''}" aria-hidden="true"></i>{chip.label}
+            </span>
+          {/if}
         </div>
       </div>
     {:else}
@@ -170,41 +225,62 @@
       </div>
       <div class="stack">
         {#each candidates as d (d.id)}
-          <label class="pick" class:is-checked={target.id === d.id}>
+          {@const chip = devices.deviceInteractionChip(d)}
+          <label class="pick" class:is-checked={target.id === d.id} class:is-offline={!d.online}>
             <input type="radio" name="pairTarget" checked={target.id === d.id} onchange={() => (picked = d.id)} />
-            <span class="pav">{devices.deviceDisplayName(d).charAt(0)}</span>
+            <span class="pav tone-{chip?.tone ?? 'offline'}">{devices.deviceDisplayName(d).charAt(0)}</span>
             <span class="fmain">
-              <span class="fname2" title={devices.deviceDisplayName(d)}>{devices.deviceDisplayName(d)}</span>
+              <!-- svelte-ignore a11y_click_events_have_key_events -->
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <span class="fname2" title={devices.deviceDisplayName(d)} onclick={(e) => handleNameTipClick(e, devices.deviceDisplayName(d))}>{devices.deviceDisplayName(d)}</span>
               <span class="fmeta num">{d.ip}:{d.port}</span>
             </span>
-            <StateChip state={devices.deviceState(d)} />
+            {#if chip}
+              <span class="state-chip {chip.tone}" title={chip.label}>
+                <i class="dot {chip.dot} {chip.solid ? 'solid' : ''}" aria-hidden="true"></i>{chip.label}
+              </span>
+            {/if}
           </label>
         {/each}
       </div>
     {/if}
 
     <!-- 换目标设备不清掉已生成的码：后端那串码不跟设备绑定（`PairStore`），清了反而是骗人。 -->
-    <button class="btn btn-primary btn-block" type="button" onclick={() => void start()}>
-      <Icon name="link" />{t("生成配对码")}
-    </button>
-
-    {#if code}
-      <div class="code-box">
-        <span class="code">{code}</span>
-        <span class="code-hint">
-          {left > 0
-            ? t("在对方设备上输入此码 · 剩余 {time}", {
-                time: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`,
-              })
-            : t("配对码已过期，点「生成配对码」重新生成")}
-        </span>
-      </div>
+    {#if !waiting}
+      <button class="btn btn-primary btn-block pair-invite" type="button" onclick={() => void invite()} disabled={busy}>
+        {t("发起邀请")}
+      </button>
     {/if}
 
-    <div class="field">
-      <label for="pairInput">{t("或输入对方配对码")}</label>
-      <input class="input num" id="pairInput" inputmode="numeric" maxlength="6" placeholder={t("6 位数字")} bind:value={input} />
-      <p class="field-hint">{t("对方在「设备 → 配对设备」中显示。")}</p>
+    <p class="pair-target">{t("或：输入到「{name}」的 OrbDrop", { name: targetName })}</p>
+    <div class="code-box pair-code" class:expired={left === 0}>
+      {#if code}
+        <span class="code-digits num">
+          {#each code as digit}<b>{digit}</b>{/each}
+        </span>
+        <span class="code-hint">
+          {left > 0
+            ? t("剩余 {s}s · 过期后点「刷新配对码」换新码", { s: left })
+            : t("已过期，旧码已作废")}
+        </span>
+      {:else}
+        <span class="code-hint">
+          {busy ? t("正在生成配对码…") : t("配对码尚未生成")}
+        </span>
+      {/if}
+    </div>
+    {#if !code || left === 0}
+      <button class="btn btn-secondary btn-sm btn-block" type="button" onclick={() => void start()} disabled={busy}>
+        {t("刷新配对码")}
+      </button>
+    {/if}
+
+    <div class="field pair-enter">
+      <label for="pairInput">{t("输入对方设备上显示的配对码")}</label>
+      <div class="pair-enter-row">
+        <input class="input num" id="pairInput" inputmode="numeric" maxlength="6" placeholder={t("6 位数字")} enterkeyhint="done" bind:value={input} onkeydown={(e) => onEnterSubmit(e, () => void confirm(), !!target && !waiting && !busy)} />
+        <button class="btn btn-primary" type="button" onclick={() => void confirm()} disabled={busy || !!waiting}>{t("确认配对")}</button>
+      </div>
     </div>
 
     {#if waiting}
@@ -221,10 +297,10 @@
           <span class="code-hint">{t("对方屏幕应显示同一串；不一致就取消这次邀请。")}</span>
         </div>
       {/if}
-    {:else}
-      <button class="btn btn-secondary btn-block" type="button" onclick={() => void invite()}>
-        <Icon name="bell" />{t("发起配对邀请")}
-      </button>
+    {/if}
+
+    {#if devices.connectionHelpVisible()}
+      <ConnectionHelp compact onDismiss={devices.hideConnectionHelp} />
     {/if}
   {/if}
 
@@ -236,10 +312,10 @@
         <Icon name="x" />{t("取消邀请")}
       </button>
     {:else}
-      <button class="btn btn-secondary" type="button" onclick={onClose}>{t("关闭")}</button>
       {#if target}
-        <button class="btn btn-primary" type="button" onclick={() => void confirm()}>{t("确认配对")}</button>
+        <button class="btn btn-secondary" type="button" onclick={() => void copyCode()} disabled={!code}>{t("复制配对码")}</button>
       {/if}
+      <button class="btn btn-secondary" type="button" onclick={onClose}>{t("取消")}</button>
     {/if}
   {/snippet}
 </Sheet>

@@ -3,11 +3,13 @@ package com.x177plus.orbdrop
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.NotificationManagerCompat
@@ -54,6 +56,15 @@ class MainActivity : TauriActivity() {
   /** [deliverPendingConvo] 已经试了几次（每个新的触发点重置，见那里的说明）。 */
   private var convoAttempts = 0
 
+  /**
+   * 系统分享（相册 / 文件管理器「分享」）的待通知标记：URI 本体已经在 `ShareInbox` 队列里，
+   * 这里只记"还没告诉界面"。界面收到通知后调 `take_shared_files` 把队列取空。
+   */
+  private var shareNotifyPending = false
+
+  /** [deliverPendingShare] 已经试了几次（与 [convoAttempts] 同一套重试节奏）。 */
+  private var shareAttempts = 0
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
@@ -68,6 +79,10 @@ class MainActivity : TauriActivity() {
     // 点消息通知把应用拉起来的那一次：通知里带着"要进哪条会话"。冷启动时界面（WebView 与
     // `MobileApp`）都还在路上，所以这里只记下来，由 `onResume` 去交付（见 `deliverPendingConvo`）。
     pendingConvo = convoOf(intent)
+
+    // 系统分享（相册 / 文件管理器「分享到 OrbDrop」）冷启动的那一次：URI 先进 `ShareInbox`，
+    // 等界面挂上 `window.__orbdropShare` 后再通知它来取（见 `captureShare`）。
+    captureShare(intent)
 
     // 系统栏/软键盘的 inset 从 decorView 上读（值还没被下游消费，见 `applyInsetsAsMargins`）。
     // **不吃掉**（返回原 insets）：系统的与 AppCompat 自己的那套处理照旧。
@@ -115,8 +130,10 @@ class MainActivity : TauriActivity() {
     // WebView 是建在这里的（Rust 那边 `setContentView`），而 inset 是在窗口刚起来时就派发的 ——
     // 补一次派发，免得第一帧少了状态栏那份留白。
     ViewCompat.requestApplyInsets(window.decorView)
-    // 界面刚出现：点通知进来的那条会话此刻才交得出去（`MobileApp` 还没挂上时它会自己重试）。
+    // 界面刚出现：点通知进来的那条会话 / 系统分享进来的 URI 此刻才交得出去（`MobileApp`
+    // 还没挂上时它们会自己重试）。
     deliverPendingConvo()
+    deliverPendingShare()
   }
 
   /**
@@ -131,6 +148,8 @@ class MainActivity : TauriActivity() {
     ensureMessageChannel()
     convoAttempts = 0
     deliverPendingConvo()
+    shareAttempts = 0
+    deliverPendingShare()
   }
 
   /**
@@ -163,11 +182,14 @@ class MainActivity : TauriActivity() {
    */
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
+    setIntent(intent)
     convoOf(intent)?.let {
       pendingConvo = it
       convoAttempts = 0
       deliverPendingConvo()
     }
+    // 应用已经在运行时，从相册/文件管理器再次分享走这里（`singleTask`）。
+    captureShare(intent)
   }
 
   override fun onDestroy() {
@@ -179,6 +201,87 @@ class MainActivity : TauriActivity() {
     val kind = intent?.getStringExtra(EXTRA_CONVO_KIND) ?: return null
     val id = intent.getStringExtra(EXTRA_CONVO_ID) ?: return null
     return kind to id
+  }
+
+  /**
+   * 收下系统分享（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）送进来的 URI。
+   *
+   * 相册分享的是图片，文件管理器分享的是任意文件或一批文件；都从 `EXTRA_STREAM` / `ClipData`
+   * 拿 `content://` URI。URI 的读授权只跟这一次 Intent 走，所以立刻放进 `ShareInbox`
+   * （`take_shared_files` 里再拷成缓存文件，不在主线程拷字节）。
+   *
+   * **处理完就把 action 与附件清掉**：Activity 重建 / `onResume` 时不该把同一次分享再送一遍。
+   * 纯文字分享（没有 URI）给一句 toast —— 本入口只接收图片与文件。
+   */
+  private fun captureShare(intent: Intent?) {
+    if (intent == null) return
+    val action = intent.action
+    if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+    val uris = shareUrisOf(intent)
+    intent.action = Intent.ACTION_MAIN
+    intent.removeExtra(Intent.EXTRA_STREAM)
+    intent.clipData = null
+    if (uris.isEmpty()) {
+      Toast.makeText(this, R.string.share_no_files, Toast.LENGTH_SHORT).show()
+      return
+    }
+    ShareInbox.add(uris)
+    shareNotifyPending = true
+    shareAttempts = 0
+    deliverPendingShare()
+  }
+
+  /** 一次分享里带的所有可读 URI（单张在 `EXTRA_STREAM`，多张在 `ArrayList`，有的放在 `ClipData`）。 */
+  @Suppress("DEPRECATION")
+  private fun shareUrisOf(intent: Intent): List<Uri> {
+    val out = LinkedHashSet<Uri>()
+    val clip = intent.clipData
+    if (clip != null) {
+      for (i in 0 until clip.itemCount) {
+        clip.getItemAt(i)?.uri?.let { out.add(it) }
+      }
+    }
+    if (intent.action == Intent.ACTION_SEND) {
+      val stream: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+      } else {
+        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+      }
+      stream?.let { out.add(it) }
+    } else if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+      val streams: ArrayList<Uri>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+      } else {
+        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+      }
+      streams?.forEach { out.add(it) }
+    }
+    // 只接 `content://` / `file://`：别的 scheme（比如文本里的 http）不是文件。
+    return out.filter { it.scheme == "content" || it.scheme == "file" }
+  }
+
+  /**
+   * 把"有分享进来了"告诉界面（`window.__orbdropShare`）。与点通知进会话那条一样要重试：
+   * 冷启动时页面还没挂上，一次调用会石沉大海 —— 每 300ms 问一次，最多约 6 秒；成功后清掉
+   * 待通知标记（URI 仍在 `ShareInbox` 里，等界面调用 `take_shared_files` 来取）。
+   */
+  private fun deliverPendingShare() {
+    if (!shareNotifyPending) return
+    val view = webView ?: return
+    view.evaluateJavascript("window.__orbdropShare ? window.__orbdropShare() : false") { result ->
+      if (!shareNotifyPending) return@evaluateJavascript
+      if (result?.trim() == "true") {
+        Log.i(TAG, "系统分享的 URI 已通知界面")
+        shareNotifyPending = false
+        shareAttempts = 0
+        return@evaluateJavascript
+      }
+      if (++shareAttempts <= SHARE_DELIVER_ATTEMPTS) {
+        view.postDelayed({ deliverPendingShare() }, SHARE_DELIVER_INTERVAL_MS)
+      } else {
+        Log.w(TAG, "系统分享的 URI 没通知到界面（页面还没起来？）")
+      }
+    }
   }
 
   /**
@@ -245,6 +348,10 @@ class MainActivity : TauriActivity() {
     /** 交付那条会话最多试几次、每次隔多久（见 [deliverPendingConvo]）。 */
     private const val CONVO_DELIVER_ATTEMPTS = 20
     private const val CONVO_DELIVER_INTERVAL_MS = 300L
+
+    /** 分享通知最多试几次、每次隔多久（见 [deliverPendingShare]）。 */
+    private const val SHARE_DELIVER_ATTEMPTS = 20
+    private const val SHARE_DELIVER_INTERVAL_MS = 300L
   }
 
   /**

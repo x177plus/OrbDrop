@@ -15,19 +15,37 @@ use parking_lot::Mutex;
 
 static TARGETS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// 两个规范化路径是否存在树形重叠：同一路径，或一个是另一个的祖先目录。
+///
+/// 只按完整段边界判前缀：`foo` 与 `foobar` 不冲突，`dir` 与 `dir/a` 冲突。
+fn paths_conflict(a: &str, b: &str) -> bool {
+    a == b || is_ancestor_key(a, b) || is_ancestor_key(b, a)
+}
+
+fn is_ancestor_key(parent: &str, child: &str) -> bool {
+    let Some(rest) = child.strip_prefix(parent) else {
+        return false;
+    };
+    if parent.ends_with('/') || parent.ends_with('\\') {
+        return !rest.is_empty();
+    }
+    rest.starts_with('/') || rest.starts_with('\\')
+}
+
 /// 一个目标路径的租约；`Drop` 时自动释放。
 pub(crate) struct TargetLease {
     key: String,
 }
 
 impl TargetLease {
-    /// 拿到路径的写租约；已经有人在写同一路径时返回 `None`。
+    /// 拿到路径的写租约；同一路径、其祖先或其子路径已有写者时返回 `None`。
     pub(crate) fn try_acquire(path: &Path) -> Option<Self> {
         let key = normalize(path);
         let mut set = TARGETS.lock();
-        if !set.insert(key.clone()) {
+        if set.iter().any(|existing| paths_conflict(existing, &key)) {
             return None;
         }
+        set.insert(key.clone());
         Some(Self { key })
     }
 }
@@ -42,10 +60,17 @@ fn normalize(path: &Path) -> String {
     let text = path.to_string_lossy();
     // `\\?\C:\...` 与 `C:\...` 是同一个文件；WebDAV/推送两边可能一个带前缀一个不带。
     let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
-    if cfg!(windows) {
+    let normalized = if cfg!(windows) {
         text.to_lowercase()
     } else {
         text.to_string()
+    };
+    // 去掉结尾分隔符（根路径除外），这样祖先前缀判断只看路径段边界。
+    let trimmed = normalized.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        normalized
+    } else {
+        trimmed.to_string()
     }
 }
 #[cfg(test)]
@@ -73,5 +98,29 @@ mod tests {
         let a = TargetLease::try_acquire(Path::new("a.bin")).unwrap();
         let b = TargetLease::try_acquire(Path::new("b.bin")).expect("不同路径互不阻塞");
         drop((a, b));
+    }
+
+    #[test]
+    fn ancestor_and_descendant_paths_conflict() {
+        let dir = TargetLease::try_acquire(Path::new("/tmp/orbdrop-dir-lock")).unwrap();
+        assert!(
+            TargetLease::try_acquire(Path::new("/tmp/orbdrop-dir-lock/file.bin")).is_none(),
+            "目录被移动/删除/复制时，里面的文件写入必须被挡住"
+        );
+        drop(dir);
+        let file = TargetLease::try_acquire(Path::new("/tmp/orbdrop-dir-lock/file.bin")).unwrap();
+        assert!(
+            TargetLease::try_acquire(Path::new("/tmp/orbdrop-dir-lock")).is_none(),
+            "文件正在写时不能对它的祖先目录做 MOVE/DELETE"
+        );
+        assert!(
+            TargetLease::try_acquire(Path::new("/tmp/orbdrop-dir-lock/other.bin")).is_some(),
+            "同一目录下的兄弟文件互不冲突"
+        );
+        drop(file);
+        assert!(
+            TargetLease::try_acquire(Path::new("/tmp/orbdrop-dir-lock2")).is_some(),
+            "只是字符串前缀相同的兄弟路径不算冲突"
+        );
     }
 }

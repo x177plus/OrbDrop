@@ -1,10 +1,17 @@
 <script lang="ts">
   import "./mobile.css";
+  import "../styles/scrollbars.css";
+  import "../styles/design-tokens.css";
   // 后端事件的移动端登记处（推送/配对这几族在桌面端写在 `App.svelte` 里，移动端原先一条没接，
   // 见 `events.ts` 的说明）。模块级副作用，引一次就够。
   import "./events";
-  import { onMount } from "svelte";
-  import Icon from "./Icon.svelte";
+  import { onMount, tick } from "svelte";
+  import Icon from "$lib/components/Icon.svelte";
+  import HintLayer from "$lib/components/HintLayer.svelte";
+  import NameTipLayer from "./components/NameTipLayer.svelte";
+  import { handleNameTipClick } from "./nameTip.svelte";
+  import { rememberScrollPosition, restoreScrollPosition } from "$lib/scrollMemory";
+  import { tablist } from "$lib/roving";
   import Toasts from "./components/Toasts.svelte";
   import SheetHost from "./SheetHost.svelte";
   import ConvosTab from "./tabs/ConvosTab.svelte";
@@ -12,23 +19,132 @@
   import DevicesTab from "./tabs/DevicesTab.svelte";
   import SettingsTab from "./tabs/SettingsTab.svelte";
   import ChatScreen from "./ChatScreen.svelte";
+  import { createLongPress } from "./longPress";
   import * as store from "./store.svelte";
   import * as api from "$lib/api";
   import { adoptLanguagePreference, t } from "$lib/i18n.svelte";
   import * as chat from "$lib/stores/chat.svelte";
   import * as devices from "$lib/stores/devices.svelte";
+  import * as sharesStore from "$lib/stores/shares.svelte";
   import * as upd from "$lib/stores/update.svelte";
   import { loadPlatform } from "$lib/stores/platform.svelte";
-  import type { IconName } from "./icons";
+  import { modalLayerState, searchShortcutKey } from "$lib/keyboard";
+  import type { IconName } from "$lib/icons";
 
   const tab = $derived(store.currentTab());
-  const chatKey = $derived(store.openChatKey());
+  const chatThread = $derived(chat.activeThread());
+  const chatHeader = $derived(chat.headerInfo(chatThread));
+  let mainEl = $state<HTMLElement | null>(null);
+  /** 移动端四个页签与文件三段各自记滚动位置；会话详情有自己的聊天滚动区。 */
+  const mainScrollKey = $derived.by((): string | null => {
+    if (chatThread) return null;
+    if (tab === "files") return `mobile:files:${store.currentSeg()}`;
+    return `mobile:${tab}`;
+  });
+  let mainScrollRestoring = false;
+  let mainScrollRestoreSeq = 0;
+  let lastMainScrollKey: string | null = null;
+  function rememberMainScroll() {
+    if (mainScrollRestoring || !mainScrollKey || !mainEl) return;
+    rememberScrollPosition(mainScrollKey, mainEl.scrollTop);
+  }
+  /** 文件分段在同一个事件里同步换子树，浏览器会先触发一次 scrollTop=0；切换前先存好旧位置。 */
+  function beforeMainSegChange() {
+    if (chatThread || tab !== "files" || mainScrollRestoring || !mainScrollKey || !mainEl) return;
+    rememberScrollPosition(mainScrollKey, mainEl.scrollTop);
+    mainScrollRestoring = true;
+  }
+  $effect(() => {
+    store.setBeforeSegChange(beforeMainSegChange);
+    return () => store.setBeforeSegChange(null);
+  });
+  $effect(() => {
+    const key = mainScrollKey;
+    if (key === lastMainScrollKey) return;
+    lastMainScrollKey = key;
+    const seq = ++mainScrollRestoreSeq;
+    if (!key) {
+      mainScrollRestoring = false;
+      return;
+    }
+    mainScrollRestoring = true;
+    void tick().then(() => {
+      if (seq !== mainScrollRestoreSeq) return;
+      restoreScrollPosition(mainEl, key);
+      requestAnimationFrame(() => {
+        if (seq === mainScrollRestoreSeq) mainScrollRestoring = false;
+      });
+    });
+  });
   const sheet = $derived(store.currentSheet());
+  /** 各 tab 实例：物理键盘 Ctrl+K / Ctrl+F 需要调用当前页的「展开搜索」入口。 */
+  let convosTab: ReturnType<typeof ConvosTab> | null = $state(null);
+  let filesTab: ReturnType<typeof FilesTab> | null = $state(null);
+  let devicesTab: ReturnType<typeof DevicesTab> | null = $state(null);
+
+  /** 拨到会话列表路由并等 `hashchange` 同步与目标页挂载；当前在聊天页时同时退回列表。 */
+  async function showConvosListForSearch(): Promise<void> {
+    if (location.hash !== "#/convos") {
+      await new Promise<void>((resolve) => {
+        const onHash = () => {
+          window.removeEventListener("hashchange", onHash);
+          resolve();
+        };
+        window.addEventListener("hashchange", onHash);
+        store.navigateTab("convos");
+      });
+    }
+    await tick();
+  }
+
+  /** Ctrl+K / ⌘K：任意页面落到会话页并展开「最近会话」行内搜索。 */
+  async function openConvoInlineSearch(): Promise<void> {
+    await showConvosListForSearch();
+    await convosTab?.openSearch();
+  }
+
+  /** 打开当前会话「查找聊天记录」底板并确保输入框拿到焦点。 */
+  async function openChatSearchSheet(key: string): Promise<void> {
+    store.openSheet({ kind: "chatSearch", key });
+    await tick();
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLInputElement>("#chatSearchInput")?.focus({ preventScroll: true });
+    });
+  }
+
+  /** Ctrl+F / ⌘F：搜索当前页面；当前页无搜索入口时回退会话全局搜索。 */
+  async function openCurrentPageSearch(): Promise<void> {
+    const active = chat.activeThread();
+    if (active) {
+      await openChatSearchSheet(active.key);
+      return;
+    }
+    if (store.currentTab() === "convos") {
+      await convosTab?.openSearch();
+      return;
+    }
+    if (store.currentTab() === "devices") {
+      if (await devicesTab?.openSearch()) return;
+      await openConvoInlineSearch();
+      return;
+    }
+    if (store.currentTab() === "files") {
+      if (await filesTab?.openSearch()) return;
+      await openConvoInlineSearch();
+      return;
+    }
+    // 设置等没有搜索入口的页面：回退会话页全局行内搜索
+    await openConvoInlineSearch();
+  }
 
   // 「会话」页签那颗角标 = 未读 + 还没确认的群邀请（见 `convoBadgeTotal`）：邀请卡只画在
   // 「会话」页里，不计数的话停在别的页时它就完全没有提示。
   const convoBadge = $derived(chat.convoBadgeTotal());
   const pending = $derived(store.pendingInvites().length);
+  /** 顶部摘要里的「进行中」：会话推送 + 浏览里正在下载的对端文件。 */
+  const activeFiles = $derived(store.activeFileCount());
+  /** 底部「文件」与文件页「收件」共用的未处理数（待接收 + 进行中）。 */
+  const fileOpenCount = $derived(store.fileOpenCount());
   const inboxCount = $derived(store.getInbox().length);
   const onlineCount = $derived(devices.getDevices().filter((d) => d.connected).length);
   const deviceCount = $derived(devices.getDevices().length);
@@ -77,22 +193,37 @@
       };
     }
     if (tab === "files") {
+      const seg = store.currentSeg();
+      const sub =
+        seg === "inbox"
+          ? activeFiles > 0
+            ? t("{pending} 个待接收 · {active} 个进行中 · {inbox} 个已接收", { pending, active: activeFiles, inbox: inboxCount })
+            : t("{pending} 个待接收 · {inbox} 个已接收", { pending, inbox: inboxCount })
+          : seg === "local"
+            ? t("{n} 项共享", { n: sharesStore.getShares().length })
+            : t("{n} 台设备可浏览", { n: onlineCount });
       return {
         title: t("文件"),
-        sub: t("{pending} 个待接收 · {inbox} 个已接收", { pending, inbox: inboxCount }),
+        sub,
         act: { icon: "refresh", label: t("刷新"), run: () => void refreshAll() },
       };
     }
     if (tab === "devices") {
+      // 与桌面端 `panelAction` 一致：设备页顶部已有「配对设备 / 新建会话」两颗整宽按钮，
+      // 标题栏不再重复挂一颗 `+`（手动添加入口在「配对设备」里，见 AddDeviceSheet）。
       return {
         title: t("设备"),
         sub: addr
-          ? t("本机 · {addr}:{port}", { addr: addr.ip || t("离线"), port: addr.port })
+          ? addr.ip
+            ? t("本机 · {addr}:{port}", { addr: addr.ip, port: addr.port })
+            : t("本机 · {addr}", { addr: t("未获取到地址") })
           : t("本机"),
-        act: { icon: "plus", label: t("手动添加设备"), run: () => store.openSheet({ kind: "addDevice" }) },
       };
     }
-    return { title: t("设置"), sub: t("OrbDrop 移动端 · 局域网文件共享") };
+    return {
+      title: t("设置"),
+      sub: t("OrbDrop v{version} · 局域网文件共享", { version: upd.getUpdateState()?.current ?? "…" }),
+    };
   });
 
   const tabs = $derived([
@@ -102,10 +233,24 @@
     { id: "settings", label: t("设置"), icon: "settings" },
   ] as const);
 
-  /** 一次把三处数据拉齐（下拉刷新没有：桌面端也没有，靠这颗按钮与后端事件）。 */
+  /** 长按会话页的 appbar = 会话操作（移动端没有右键，与列表行同一套手势）。 */
+  const chatActionsPress = createLongPress(() => {
+    if (chatThread) store.openSheet({ kind: "chatActions", key: chatThread.key });
+  });
+
+  function startChatActionsPress(e: PointerEvent): void {
+    if (!chatThread || (e.target as Element | null)?.closest("button:not(.ab-title-btn)")) return;
+    chatActionsPress.start(e);
+  }
+
+  function endChatActionsPress(): void {
+    chatActionsPress.end();
+  }
+
+  /** 一次把四处数据拉齐（下拉刷新没有：桌面端也没有，靠这颗按钮与后端事件）。 */
   async function refreshAll(): Promise<void> {
-    await Promise.all([devices.loadDevices(), chat.refresh(), store.loadInbox()]);
-    store.toast(t("已刷新设备与共享项"), "refresh");
+    await Promise.all([devices.loadDevices(), chat.refresh(), sharesStore.loadShares(), store.loadInbox()]);
+    store.toast(t("已刷新"), "refresh");
   }
 
   onMount(() => {
@@ -114,7 +259,7 @@
     void loadPlatform();
     // 路由真相就是 hash：安卓的返回键走 webview 历史栈时，这一条链不用另写一套。
     // 安卓返回键：MainActivity 注册的回调会调 `window.__orbdropBack`（见那个 Kotlin 文件）。
-    // 顺序就是"从最上面一层开始收"：底板 → 会话子屏 → 非首层 tab；都没有才返回 false，
+    // 顺序就是"从最上面一层开始收"：底板 → 会话页 → 非首层 tab；都没有才返回 false，
     // 让原生那边按平台惯例退出应用。桌面端永远不会调用它（没有那段 Kotlin）。
     (window as unknown as Record<string, unknown>).__orbdropBack = () => {
       // 最上面一层先收：会话里那颗「复制」小气泡（它自己挂在 ChatScreen 上）。
@@ -150,6 +295,22 @@
       return true;
     };
 
+    /**
+     * 系统分享（相册 / 文件管理器「分享到 OrbDrop」）进来的入口：`MainActivity.deliverPendingShare`
+     * 调它，见 `captureShare` / `deliverPendingShare` 那两段 Kotlin。返回 `true` = 原生别再叫了，
+     * 真正的取件（`take_shared_files` 拷进缓存）与选目标底板在 `store.receiveSharedFiles` 里。
+     *
+     * 串成一条链：原生可能因为重试/多个触发点连调几次，且上一批还在拷时又来新分享；前一次
+     * 取空队列后，后一次取到空表就直接返回，不会把同一批重复处理。
+     */
+    let shareChain: Promise<void> = Promise.resolve();
+    (window as unknown as Record<string, unknown>).__orbdropShare = () => {
+      shareChain = shareChain
+        .then(() => store.receiveSharedFiles())
+        .catch((e) => store.failed(t("准备分享内容"), e));
+      return true;
+    };
+
     const sync = () => {
       const h = location.hash || "#/convos";
       const chatPrefix = "#/chat/";
@@ -160,6 +321,10 @@
         } catch {
           // 键里的 % 不是转义就走原样：非法键会由 `chat.activeThread` 判空，退回列表。
         }
+        // 会话详情永远挂在「会话」页签下：footer 常驻，退回去落在会话列表。
+        store.setTab("convos");
+        // 这里是移动端唯一的会话打开入口（调用方只拨 hash）；同一会话重复进入时
+        // openConversation 自己会跳过未读起点重算。
         chat.openConversation(key);
         return;
       }
@@ -170,8 +335,34 @@
     if (!location.hash) location.hash = "#/convos";
     sync();
 
+    // 物理键盘快捷键（Android 外接键盘 / 平板键盘也可用）：
+    // - Ctrl+K / ⌘K：切到会话页展开「最近会话」行内全局搜索（聊天中先退回列表）。
+    // - Ctrl+F / ⌘F：搜索当前页面 —— 聊天中打开当前会话「查找聊天记录」底板；设备/文件按当前页签
+    //   展开搜索；会话页走行内全局搜索；设置等无入口页与低于阈值的页签回退会话全局搜索。
+    // 已有「查找聊天记录」底板时只把焦点送回输入框；其他底板/弹窗/大图/菜单不叠层。
+    const onSearchShortcut = (e: KeyboardEvent) => {
+      const key = searchShortcutKey(e);
+      if (!key) return;
+      const modal = modalLayerState();
+      if (modal.search) {
+        const input = modal.search.querySelector<HTMLInputElement>("#chatSearchInput");
+        if (input) {
+          e.preventDefault();
+          input.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (modal.any || store.currentSheet()) return;
+      e.preventDefault();
+      if (key === "k") void openConvoInlineSearch();
+      else void openCurrentPageSearch();
+    };
+    document.addEventListener("keydown", onSearchShortcut);
+
     void devices.loadDevices();
     void chat.refresh();
+    // 本机共享项在启动时就拉：文件页「本机」段角标与顶栏共享数不该等切到那一段才出现。
+    void sharesStore.loadShares();
     void store.loadInbox();
     void store.loadLocalAddr();
     // 语言配置优先于 localStorage 的上一份（首帧已按后者渲染，这里只是对齐）。
@@ -184,34 +375,111 @@
     void store.offerKeepAliveGuide();
     return () => {
       window.removeEventListener("hashchange", sync);
+      document.removeEventListener("keydown", onSearchShortcut);
       delete (window as unknown as Record<string, unknown>).__orbdropBack;
       delete (window as unknown as Record<string, unknown>).__orbdropOpen;
+      delete (window as unknown as Record<string, unknown>).__orbdropShare;
     };
   });
 </script>
 
 <div class="app">
-  <header class="appbar">
-    <div class="ab-main">
-      <h1 class="ab-title">{bar.title}</h1>
-      <p class="ab-sub">{bar.sub}</p>
-    </div>
-    {#if bar.act}
-      <div class="ab-acts">
-        <button class="icon-btn" type="button" aria-label={bar.act.label} onclick={bar.act.run}>
-          <Icon name={bar.act.icon} />
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <header
+    class="appbar"
+    class:is-chat={!!chatThread}
+    class:has-two-acts={!!chatThread && chatThread.mode === "direct" && !chatHeader.localSend}
+    onpointerdown={startChatActionsPress}
+    onpointermove={(e) => chatActionsPress.move(e)}
+    onpointerup={endChatActionsPress}
+    onpointercancel={endChatActionsPress}
+    onpointerleave={endChatActionsPress}
+    oncontextmenu={(e) => {
+      if (chatThread) e.preventDefault();
+    }}
+  >
+    {#if chatThread}
+      <button class="icon-btn" type="button" aria-label={t("返回会话列表")} onclick={() => store.navigateBackToList()}>
+        <Icon name="back" />
+      </button>
+      <div class="ab-main ab-chatmain">
+        <div class="ab-chatline">
+          <h1 class="ab-title" class:is-offline={chatHeader.offline}>
+            <button
+              class="ab-title-btn"
+              type="button"
+              title={chatHeader.offline ? `${chatThread.title} · ${t('离线')}` : chatThread.title}
+              onclick={(e) => {
+                if (chatActionsPress.consumed()) return;
+                handleNameTipClick(e, chatThread.title);
+              }}
+            >{chatThread.title}</button>
+          </h1>
+          {#if chatHeader.localSend}
+            <span class="ls-badge" title="LocalSend">LS</span>
+          {/if}
+          {#if chatThread.participants.length > 1}
+            <span class="ab-chatcount">{t("{n} 台", { n: chatThread.participants.length })}</span>
+          {/if}
+        </div>
+        <p class="ab-sub ab-chatsub">
+          {#if chatHeader.chip}
+            <span class="cv-chip {chatHeader.chip.tone}">
+              <i class="dot {chatHeader.chip.dot} {chatHeader.chip.solid ? 'solid' : ''}" aria-hidden="true"></i>{chatHeader.chip.label}
+            </span>
+          {:else}
+            <span class="ab-chatsubtext">{chatHeader.sub}</span>
+          {/if}
+        </p>
+      </div>
+      <div class="ab-chatacts">
+        {#if chatThread.mode === "direct" && !chatHeader.localSend}
+          <button
+            class="icon-btn"
+            type="button"
+            aria-label={t("再加几台一起发")}
+            title={t("再加几台：选到两台以上就成为一个多台会话（群发或群聊）")}
+            onclick={() => store.openSheet({ kind: "convo", seed: chatThread.participants })}
+          >
+            <Icon name="plus" />
+          </button>
+        {/if}
+        <button
+          class="icon-btn"
+          type="button"
+          aria-label={t("会话操作")}
+          title={t("会话操作")}
+          onclick={() => store.openSheet({ kind: "chatActions", key: chatThread.key })}
+        >
+          <Icon name="more" />
         </button>
       </div>
+    {:else}
+      <div class="ab-main">
+        <h1 class="ab-title">{bar.title}</h1>
+        <p class="ab-sub">{bar.sub}</p>
+      </div>
+      {#if bar.act}
+        <div class="ab-acts">
+          <button class="icon-btn" type="button" aria-label={bar.act.label} onclick={bar.act.run}>
+            <Icon name={bar.act.icon} />
+          </button>
+        </div>
+      {/if}
     {/if}
   </header>
 
-  <div class="appmain">
-    {#if tab === "convos"}
-      <ConvosTab />
+  <div class="appmain" class:is-chat={!!chatThread} bind:this={mainEl} onscroll={rememberMainScroll}>
+    {#if chatThread}
+      <div class="chat-host">
+        <ChatScreen convoKey={chatThread.key} />
+      </div>
+    {:else if tab === "convos"}
+      <ConvosTab bind:this={convosTab} />
     {:else if tab === "files"}
-      <FilesTab />
+      <FilesTab bind:this={filesTab} />
     {:else if tab === "devices"}
-      <DevicesTab />
+      <DevicesTab bind:this={devicesTab} />
     {:else}
       <SettingsTab />
     {/if}
@@ -219,7 +487,7 @@
 
   <!-- 用 div 而不是 nav：`role="tablist"` 会顶掉 `<nav>` 自己的 landmark 语义，屏幕阅读器
        里就少了一个导航地标（a11y 检查也会报）。原型把它写在 `<nav>` 上，这里改掉。 -->
-  <div class="tabbar" role="tablist" aria-label={t("主导航")}>
+  <div class="tabbar" role="tablist" aria-label={t("主导航")} use:tablist>
     {#each tabs as t (t.id)}
       <button
         class="tab-item"
@@ -232,9 +500,9 @@
         <span class="ti-ic">
           <Icon name={t.icon} />
           {#if t.id === "convos" && convoBadge > 0}
-            <span class="ti-badge">{convoBadge}</span>
-          {:else if t.id === "files" && pending > 0}
-            <span class="ti-badge hot">{pending}</span>
+            <span class="ti-badge">{convoBadge > 99 ? "99+" : convoBadge}</span>
+          {:else if t.id === "files" && fileOpenCount > 0}
+            <span class="ti-badge hot">{fileOpenCount > 99 ? "99+" : fileOpenCount}</span>
           {:else if t.id === "settings" && updateBadge > 0}
             <span class="ti-badge">{updateBadge}</span>
           {/if}
@@ -244,16 +512,11 @@
     {/each}
   </div>
 
-  <!-- 会话子屏：盖在 tab 之上（原型 `.sub`），开着时底下的列表不再可点。 -->
-  <section class="sub" class:open={!!chatKey} aria-hidden={!chatKey} aria-label={t("会话详情")}>
-    {#if chatKey}
-      <ChatScreen convoKey={chatKey} />
-    {/if}
-  </section>
-
   {#if sheet}
     <SheetHost {sheet} onClose={() => store.closeSheet()} />
   {/if}
 
+  <HintLayer />
+  <NameTipLayer />
   <Toasts />
 </div>

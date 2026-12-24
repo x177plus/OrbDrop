@@ -7,7 +7,7 @@
    * 60 秒就要过期，等不起，收到就当场开在脸上。
    */
   import Sheet from "../components/Sheet.svelte";
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import * as store from "../store.svelte";
   import { t } from "$lib/i18n.svelte";
 

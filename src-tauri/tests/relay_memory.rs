@@ -23,15 +23,16 @@ use orbdrop_lib::config::{Config, PeerDevice};
 use orbdrop_lib::state::{AppState, DiscoveredPeer};
 use orbdrop_lib::{credential, server};
 
+mod common;
+use common::{Held, TestDir};
+
 // ---------------------------------------------------------------------------
 // 夹具（与 `p1_integration` 同源；那个文件的夹具是私有的）
 // ---------------------------------------------------------------------------
 
 fn isolate_data_dir() {
+    common::isolate_data_dir();
     static INIT: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
-        let dir = std::env::temp_dir().join(format!("orbdrop_it_relaymem_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("建临时数据目录");
-        std::env::set_var("ORBDROP_DATA_DIR", &dir);
         // 这组用例把多个 `AppState` 跑在同一进程里，目标只能写 127.0.0.1。
         // `relay::open` 会拒绝回环目标（P0：中转回环会拿到本机 UI 的免认证权限）；
         // 这个测试开关只在 debug 构建生效，release 永远拒绝。
@@ -40,17 +41,17 @@ fn isolate_data_dir() {
     std::sync::LazyLock::force(&INIT);
 }
 
-fn make_state(port: u16, device_id: &str, device_name: &str) -> Arc<AppState> {
+fn make_state(port: u16, device_id: &str, device_name: &str) -> Held<Arc<AppState>> {
     isolate_data_dir();
-    let dir = std::env::temp_dir().join(format!("orbdrop_rm_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("rm_state");
     let mut config = Config::default();
     config.port = port;
     config.device_id = device_id.to_string();
     config.device_name = device_name.to_string();
-    config.download_dir = dir.clone();
+    config.download_dir = dir.pathbuf();
     config.bc_exe_path = None;
-    Arc::new(AppState::new(config, dir.join("config.toml")))
+    let state = AppState::new(config, dir.join("config.toml"));
+    Held::new(Arc::new(state), vec![dir])
 }
 
 /// 本机在局域网上的出口地址（纯离线 CI 上拿不到就跳过整条用例）。

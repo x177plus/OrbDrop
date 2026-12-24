@@ -3,6 +3,9 @@
   import * as store from "../store.svelte";
   import * as devices from "$lib/stores/devices.svelte";
   import { t } from "$lib/i18n.svelte";
+  import { onEnterSubmit } from "$lib/keyboard";
+  import { untrack } from "svelte";
+  import Hint from "$lib/components/Hint.svelte";
 
   // 移动端的「设备备注」底板 —— 与桌面端那一张（`App.svelte` 的 `remarkState` 对话框）同一件事、
   // 同一套规则：只写本机 `config.toml` 的 `deviceRemarks`，不发给对端、也不改对方的设备名。
@@ -12,7 +15,7 @@
   const d = $derived(devices.deviceById(peerId));
 
   // 初值只取一次：输入框里是"用户正在改的东西"，后端事件随后再刷新设备表也不该把它冲掉。
-  const open = devices.deviceById(peerId);
+  const open = untrack(() => devices.deviceById(peerId));
   /** 对端**自己的设备名**（不含备注）：提示里说的是这台机器，不是它的显示名。 */
   const rawName = open?.name ?? "";
   /** 打开那一刻后端里存着的备注（'' = 没备注）：用它决定画不画「清除备注」。 */
@@ -47,14 +50,17 @@
   }
 </script>
 
-<Sheet title={t("设备备注")} desc={t("备注只保存在本机，不会发给对端，也不改对方自己的设备名。")} onClose={onClose}>
-  <p class="field-hint">{t("当前设备名：{name}", { name: rawName })}</p>
+{#snippet remarkDesc()}
+  {t("当前设备名：{name}", { name: rawName })}
+  <Hint>
+    {t("备注是你给这台设备起的名字，只保存在本机（config.toml），不会发给对端，也不改对方自己的设备名。设好之后局域网设备列表那一行显示成「备注(设备名)」，其余地方（会话列表与标题、标签栏、收件人选择框、文件卡片与通知）只写备注本身；名字太长时把鼠标放上去能看全。备注跟着设备走，不跟地址走 —— 换网段、重新配对之后它还在；留空保存即清除。")}
+  </Hint>
+{/snippet}
+
+<Sheet title={t("设备备注")} desc={remarkDesc} onClose={onClose}>
   <div class="field">
     <label for="remarkInput">{t("备注")}</label>
-    <input class="input" id="remarkInput" maxlength="24" placeholder={t("例如：客厅台式机")} bind:value={value} />
-    <p class="field-hint">
-      {t("设好之后设备页那一行显示成「备注(设备名)」，会话与标题只写备注本身；留空保存即清除。")}
-    </p>
+    <input class="input" id="remarkInput" maxlength="24" placeholder={t("例如：客厅台式机")} enterkeyhint="done" bind:value={value} onkeydown={(e) => onEnterSubmit(e, () => void save(), !busy && !!d)} />
   </div>
 
   {#snippet foot()}

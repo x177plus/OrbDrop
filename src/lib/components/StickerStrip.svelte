@@ -247,14 +247,14 @@
     display: flex;
     align-items: center;
     gap: calc(6 * var(--ss-u, 1px));
-    min-height: calc(58 * var(--ss-u, 1px));
+    min-height: calc(72 * var(--ss-u, 1px));
     padding: calc(5 * var(--ss-u, 1px));
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: calc(12 * var(--ss-u, 1px));
+    border-radius: calc(14 * var(--ss-u, 1px));
     box-shadow: 0 calc(12 * var(--ss-u, 1px)) calc(30 * var(--ss-u, 1px)) calc(-18 * var(--ss-u, 1px)) rgba(14, 18, 23, 0.3);
     cursor: grab;
     user-select: none;
@@ -267,11 +267,11 @@
   .ss-item {
     position: relative;
     flex: none;
-    width: calc(48 * var(--ss-u, 1px));
-    height: calc(48 * var(--ss-u, 1px));
+    width: calc(60 * var(--ss-u, 1px));
+    height: calc(60 * var(--ss-u, 1px));
     padding: 0;
     border: 1px solid var(--border);
-    border-radius: calc(8 * var(--ss-u, 1px));
+    border-radius: calc(10 * var(--ss-u, 1px));
     background: var(--bg);
     overflow: hidden;
     cursor: pointer;
@@ -285,8 +285,8 @@
     background: rgba(14, 18, 23, 0.58);
     color: #fff;
     font-family: var(--font-display);
-    font-size: calc(8 * var(--ss-u, 1px));
-    line-height: calc(12 * var(--ss-u, 1px));
+    font-size: calc(9 * var(--ss-u, 1px));
+    line-height: calc(13 * var(--ss-u, 1px));
     pointer-events: none;
     white-space: nowrap;
   }

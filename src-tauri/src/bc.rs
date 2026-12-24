@@ -88,6 +88,10 @@ pub fn locate_exe(configured: Option<&Path>) -> Option<PathBuf> {
             return Some(p.to_path_buf());
         }
     }
+    // 测量模式不探测真实安装（注册表 / 常见安装路径），避免触碰用户真实 BC 配置目录。
+    if crate::config::measure_mode() {
+        return None;
+    }
     registry_candidates()
         .into_iter()
         .chain(common_candidates())
@@ -310,6 +314,10 @@ pub fn ensure_profile_file(dir: &Path) -> Result<PathBuf, String> {
 /// 在应用启动、配对成功时各跑一次：这样无论用户何时启动 BC，profile 都已经在文件里了。
 /// 点比较时还会再幂等刷新一次（token 重新配对后会变）。
 pub fn provision_profiles(state: &AppState) -> usize {
+    if crate::config::measure_mode() {
+        debug!("测量模式：跳过 BeyondCompare profile 预写与清理");
+        return 0;
+    }
     let exe = match locate_exe(state.config.lock().bc_exe_path.as_deref()) {
         Some(e) => e,
         // 没装 BC 就什么都不用做（不是错误：用户可能根本不用这个功能）
@@ -1355,7 +1363,7 @@ mod tests {
     /// 写入必须**合并**：别的 profile 原样保留、文件级密钥不换（换掉会让 BC 已存的密码解不开）。
     #[test]
     fn upsert_preserves_other_profiles_and_file_key() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bc_test_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("bc_test");
         fs::create_dir_all(&dir).unwrap();
         let other = "\t<TFtpProfile Value=\"SomeFtp\">\n\t\t<Host Value=\"example.com\"/>\n\t</TFtpProfile>";
         let original_key = random_bytes::<32>();
@@ -1411,7 +1419,7 @@ mod tests {
     /// 同样的内容重复写不该改动文件（每次比较都重写会平白触发 BC 写 .bak）。
     #[test]
     fn upsert_is_idempotent_for_same_values() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bc_test_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("bc_test");
         fs::create_dir_all(&dir).unwrap();
         let args = ("10.0.0.5:3890", "http://10.0.0.5:3890/dav/", "x", "tok");
         upsert_webdav_profile(&dir, args.0, args.1, args.2, args.3).unwrap();
@@ -1441,7 +1449,7 @@ mod tests {
     /// profile（名字哪怕也长成 `IP:端口`）必须原样留着，文件级密钥也不能换。
     #[test]
     fn prune_removes_only_our_orphans() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bc_prune_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("bc_prune");
         fs::create_dir_all(&dir).unwrap();
         let ftp = "\t<TFtpProfile Value=\"SomeFtp\">\n\t\t<Host Value=\"example.com\"/>\n\t</TFtpProfile>";
 
@@ -1523,7 +1531,7 @@ mod tests {
     /// 这样"我们的条目标记"对老用户也成立，之后解除配对时它才清得掉。
     #[test]
     fn legacy_x_username_entries_are_migrated_to_the_app_user() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bc_legacy_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("bc_legacy");
         fs::create_dir_all(&dir).unwrap();
         upsert_webdav_profile(
             &dir,
@@ -1563,7 +1571,7 @@ mod tests {
     /// 条目被删但文件还在 → 沿用文件原来的密钥（别人的密码才解得开）；整份文件都没了 → 重建。
     #[test]
     fn a_deleted_profile_is_rewritten_on_the_next_comparison() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bc_del_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("bc_del");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(PROFILE_FILE);
         let original_key = random_bytes::<32>();
@@ -1636,7 +1644,7 @@ mod tests {
     /// `profile:<名字>?<子路径>` 里；不同设备各一条。内容没变化时连文件都不写。
     #[test]
     fn repeated_comparisons_do_not_accumulate_profiles() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bc_multi_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("bc_multi");
         fs::create_dir_all(&dir).unwrap();
         for _ in 0..5 {
             upsert_webdav_profile(
@@ -1706,20 +1714,20 @@ mod tests {
 
     #[test]
     fn portable_bc_config_lives_next_to_the_exe() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bc_dir_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("bc_dir");
         fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("BCompare.exe");
         fs::write(&exe, b"stub").unwrap();
         // 没有 BC*.xml → 用户配置目录（macOS 还可能落到 `Beyond Compare 5/4`，
         // 取决于真实用户目录；这里只确认**不是** exe 同目录）
         if cfg!(target_os = "macos") {
-            assert_ne!(config_dir(&exe), dir);
+            assert_ne!(config_dir(&exe), dir.pathbuf());
         } else {
             assert!(config_dir(&exe).ends_with("Beyond Compare 5"));
         }
 
         fs::write(dir.join("BCState.xml"), b"<BCState/>").unwrap();
-        assert_eq!(config_dir(&exe), dir);
+        assert_eq!(config_dir(&exe), dir.pathbuf());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1727,7 +1735,7 @@ mod tests {
     /// `Beyond Compare 5` / `Beyond Compare 4`，否则 BC 报「配置文件找不到」。
     #[test]
     fn macos_config_dir_prefers_the_versioned_folder_matching_the_exe() {
-        let base = std::env::temp_dir().join(format!("orbdrop_bc_cfg_{}", uuid::Uuid::new_v4()));
+        let base = crate::test_support::TestDir::new("bc_cfg");
         let bundle = base.join("Beyond Compare.app");
         let macos = bundle.join("Contents/MacOS");
         fs::create_dir_all(&macos).unwrap();
@@ -1778,7 +1786,7 @@ mod tests {
 
     #[test]
     fn configured_exe_wins_over_detection() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bc_exe_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("bc_exe");
         fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("BCompare.exe");
         fs::write(&exe, b"stub").unwrap();
@@ -1805,8 +1813,8 @@ mod tests {
     }
 
     /// 便携版布局的临时环境：`<dir>\BCompare.exe` + `<dir>\BCState.xml` → 配置目录就是 `<dir>`。
-    fn portable_bc_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bc_prov_{}", uuid::Uuid::new_v4()));
+    fn portable_bc_dir() -> crate::test_support::TestDir {
+        let dir = crate::test_support::TestDir::new("bc_prov");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("BCompare.exe"), b"stub").unwrap();
         fs::write(dir.join("BCState.xml"), b"<BCState/>").unwrap();
@@ -1860,7 +1868,7 @@ mod tests {
     /// 文件真的不存在时仍要重建（否则首次比较直接失败）。
     #[test]
     fn unreadable_or_corrupt_file_is_left_untouched() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bc_bad_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("bc_bad");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(PROFILE_FILE);
         let args = (

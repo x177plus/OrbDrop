@@ -7,8 +7,8 @@
    * 会话里一张图片的缩略图（桌面端与移动端共用）。
    *
    * 读不出来（文件太大 / 已经不在盘上 / 不是图片）就渲染调用方给的 `fallback` —— 那条气泡
-   * 退回原来的"文件图标 + 名字"样式，用户至少还点得开「用系统程序打开」。所以**加载中也是
-   * 画 fallback**：闪一下文件行总比留一块空白好。
+   * 退回原来的"文件图标 + 名字"样式，用户至少还点得开「用系统程序打开」。**加载中**画一块
+   * 固定尺寸的图片占位，避免先闪一下文件行再跳成缩略图；只有真正失败才退回 fallback。
    *
    * 取数由这里的 `$effect` 驱动（不是渲染期读缓存）：缓存有上限，淘汰之后若还在渲染期读，
    * 就会"读 → 淘汰 → 再读"转成停不下来的循环，见 `lib/images.ts` 的文件头。
@@ -40,6 +40,8 @@
   } = $props();
 
   let url = $state('');
+  let failed = $state(false);
+  let loaded = $state(false);
   /**
    * 上一次认领的路径（**非响应式**：只用来挡住 `path` 没变时的重跑）。
    *
@@ -61,17 +63,60 @@
     if (target === shownPath) return;
     shownPath = target;
     url = '';
+    failed = false;
+    loaded = false;
     if (!target) return;
     const token = ++request;
     void imageDataUrl(target)
-      .then((next) => {
+      .then(async (next) => {
+        // 先让浏览器解码完成再挂 <img>：否则从骨架切到图片的那一帧里，
+        // 透明底的 `<img>` 会先露出后面的蓝色气泡，看起来就是闪一下蓝。
+        await decodeImage(next);
         if (alive && token === request) url = next;
       })
       .catch(() => {
-        // 读不出来就走 fallback：那句话（"太大，不在会话里预览"之类）在气泡上没有地方写，
-        // 点了「用系统程序打开」自然就看到了。
+        if (alive && token === request) failed = true;
       });
   });
+
+  /** 预解码一张 data URL；成功后再交给下方的 `<img>`，避免首帧空白。 */
+  function decodeImage(src: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const probe = new Image();
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (ok) resolve();
+        else reject(new Error('image decode failed'));
+      };
+      probe.onload = () => finish(probe.naturalWidth > 0);
+      probe.onerror = () => finish(false);
+      probe.src = src;
+      if (typeof probe.decode === 'function') {
+        probe.decode().then(
+          () => finish(true),
+          () => {
+            if (probe.complete) finish(probe.naturalWidth > 0);
+          },
+        );
+      } else if (probe.complete) {
+        finish(probe.naturalWidth > 0);
+      }
+    });
+  }
+
+  function onImageLoad() {
+    loaded = true;
+    onlayout?.();
+  }
+
+  // 数据 URL 拿到了但浏览器解码不了（文件损坏、不是浏览器认的图片）也退回 fallback。
+  function onImageError() {
+    loaded = false;
+    url = '';
+    failed = true;
+  }
 </script>
 
 {#if url}
@@ -79,17 +124,32 @@
     <button
       class="ip-thumb"
       class:flush
+      class:loaded
       type="button"
       title={t('点一下看大图')}
       aria-label={t('看大图：{label}', { label: label || t('图片') })}
       onclick={onopen}
     >
-      <img src={url} alt={label || t('图片')} draggable="false" onload={onlayout} />
+      <img src={url} alt={label || t('图片')} draggable="false" onload={onImageLoad} onerror={onImageError} />
     </button>
   {:else}
-    <span class="ip-thumb static" class:flush>
-      <img src={url} alt={label || t('图片')} draggable="false" onload={onlayout} />
+    <span class="ip-thumb static" class:flush class:loaded>
+      <img src={url} alt={label || t('图片')} draggable="false" onload={onImageLoad} onerror={onImageError} />
     </span>
+  {/if}
+{:else if path && !failed}
+  {#if onopen}
+    <button
+      class="ip-placeholder"
+      class:flush
+      type="button"
+      title={t('点一下看大图')}
+      aria-label={t('看大图：{label}', { label: label || t('图片') })}
+      aria-busy="true"
+      onclick={onopen}
+    ></button>
+  {:else}
+    <span class="ip-placeholder" class:flush role="img" aria-label={label || t('图片')} aria-busy="true"></span>
   {/if}
 {:else}
   {@render children?.()}
@@ -118,6 +178,12 @@
     border-radius: inherit;
     background: none;
   }
+  /* 图片尚未触发 load 前先垫不透明骨架色：即使浏览器还要解码一帧，
+     露出来的也是浅灰而不是气泡的蓝色。load 后 flush 恢复透明，透明 PNG 仍透出气泡。 */
+  .ip-thumb:not(.loaded),
+  .ip-thumb.flush:not(.loaded) {
+    background: var(--surface-2);
+  }
   .ip-thumb img {
     display: block;
     width: auto;
@@ -125,5 +191,36 @@
     max-width: 168px;
     max-height: 168px;
     object-fit: contain;
+  }
+  /* 图片加载中：固定尺寸的骨架块 + 柔和扫光。底色用不透明 surface-2，
+     铺在蓝色气泡里也不会透出气泡底色（旧占位用半透明 fg-soft，进会话时会闪一块蓝底）。 */
+  .ip-placeholder {
+    box-sizing: border-box;
+    display: block;
+    width: 168px;
+    max-width: 100%;
+    height: 112px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background-color: var(--surface-2);
+    background-image: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, 0.68) 40%, transparent 60%);
+    background-size: 200% 100%;
+    background-position: 200% 0;
+    animation: ip-skeleton 1.35s ease-in-out infinite;
+    cursor: default;
+    line-height: 0;
+  }
+  .ip-placeholder.flush {
+    border: 0;
+    border-radius: inherit;
+  }
+  button.ip-placeholder { cursor: zoom-in; }
+  @keyframes ip-skeleton {
+    from { background-position: 200% 0; }
+    to { background-position: -200% 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ip-placeholder { animation: none; background-image: none; background-position: 0 0; }
   }
 </style>

@@ -4,8 +4,9 @@
   "会话详情": "Conversation details",
   "手动添加设备": "Add a device manually",
   "已刷新设备与共享项": "Devices and shares refreshed",
-  "{online} 台在线 · {total} 台设备": "{online} online · {total} devices",
   "{pending} 个待接收 · {inbox} 个已接收": "{pending} waiting · {inbox} received",
+  "{pending} 个待接收 · {active} 个进行中 · {inbox} 个已接收": "{pending} waiting · {active} in progress · {inbox} received",
+  "{online} 台在线 · {total} 台设备": "{online} online · {total} devices",
   "本机 · {addr}:{port}": "This device · {addr}:{port}",
   "长连接 · 在线": "Connected · online",
   "{reachable}/{total} 台在线": "{reachable}/{total} online",
@@ -23,7 +24,7 @@
   "消息内容": "Message content",
   "发送文件、文件夹、图片或应用": "Send files, folders, images or apps",
   "发送文件或文件夹到 LocalSend 设备": "Send files or folders to the LocalSend device",
-  "选图片（落进输入区）、选文件或文件夹（当场推送）或发送一个应用": "Pick images (added to the composer), pick files or folders (pushed right away) or send an app",
+  "选图片（落进输入区）、选文件或文件夹（当场发送）或发送一个应用": "Pick images (added to the composer), pick files or folders (sent right away) or send an app",
   "{what}失败：{error}": "{what} failed: {error}",
   "选择文件": "Pick files",
   "选择文件夹": "Pick folder",
@@ -36,11 +37,12 @@
   "接收文件": "Receiving file",
   "暂停接收": "Pause receiving",
   "继续接收": "Resume receiving",
-  "正在推送到「{name}」": "Pushing to “{name}”",
-  "正在推送到 {n} 台设备": {
-    "one": "Pushing to {n} device",
-    "other": "Pushing to {n} devices"
+  "正在发送到「{name}」": "Sending to “{name}”",
+  "正在发送到 {n} 台设备": {
+    "one": "Sending to {n} device",
+    "other": "Sending to {n} devices"
   },
+  "已加入等待发送": "Added to the waiting queue",
   "列出共享项": "List shares",
   "已下载": "Downloaded",
   "已暂停下载": "Download paused",
@@ -76,5 +78,11 @@
   "应": "A",
   "发一条消息，或用「＋」发送图片/文件，开始和这台 LocalSend 设备对话。": "Send a message, or use “+” for images/files, to start talking to this LocalSend device.",
   "发送图片": "Send image",
-  "发一条消息或粘贴图片；普通文件用「＋」发送。": "Send a message or paste an image; use “+” for ordinary files."
+  "发一条消息或粘贴图片；普通文件用「＋」发送。": "Send a message or paste an image; use “+” for ordinary files.",
+  "正在准备分享内容…": "Preparing shared items…",
+  "准备分享内容": "Prepare shared items",
+  "上传失败": "Upload failed",
+  "上传完成": "Upload complete",
+  "正在准备文件…": "Preparing files…",
+  "正在上传…": "Uploading…"
 }

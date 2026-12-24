@@ -8,7 +8,7 @@
    * 也可能不是，决定权在这一屏。
    */
   import Sheet from "../components/Sheet.svelte";
-  import Icon from "../Icon.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import * as store from "../store.svelte";
   import { t } from "$lib/i18n.svelte";
 

@@ -16,8 +16,36 @@ use std::path::{Path, PathBuf};
 use tracing::info;
 
 /// 粘贴图片的暂存目录。
+///
+/// 默认是 `%TEMP%\orbdrop-paste`；测量模式下改用本次隔离实例自己的目录，避免采样进程
+/// 触碰普通实例的粘贴暂存文件。
 pub fn paste_dir() -> PathBuf {
-    std::env::temp_dir().join("orbdrop-paste")
+    paste_dir_for(
+        crate::config::measure_mode(),
+        &std::env::temp_dir(),
+        std::env::var_os("ORBDROP_DATA_DIR")
+            .map(PathBuf::from)
+            .as_deref(),
+    )
+}
+
+/// [`paste_dir`] 的计算本体（模式、临时根、数据目录由调用方给，测试可直接覆盖两条分支）。
+fn paste_dir_for(measure_mode: bool, temp_dir: &Path, data_dir: Option<&Path>) -> PathBuf {
+    if !measure_mode {
+        return temp_dir.join("orbdrop-paste");
+    }
+    if let Some(root) = data_dir
+        .and_then(Path::parent)
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        // 资源脚本的隔离根是 `%TEMP%\orbdrop-measure-<guid>`，数据目录是 `<root>\data`；
+        // 暂存目录落在 `<root>\orbdrop-paste-measure`，随临时根一起清理。
+        return root.join("orbdrop-paste-measure");
+    }
+    temp_dir.join(format!(
+        "orbdrop-paste-measure-{}",
+        std::process::id()
+    ))
 }
 
 /// 暂存文件留多久（超过就清）。
@@ -193,12 +221,33 @@ fn human_size(bytes: u64) -> String {
 /// 启动时清一次暂存目录里过期的图片（见 [`MAX_AGE`]）。
 ///
 /// 只删**我们自己的**暂存目录里的文件，且只删过期的；删不掉（被占用 / 没有权限）就算了 ——
-/// 这是清理，不是功能，报错没有出口。
+/// 这是清理，不是功能，报错没有出口。测量模式直接跳过：采样实例不能删普通实例的暂存文件。
 pub fn sweep() {
-    let removed = sweep_dir(&paste_dir(), MAX_AGE, std::time::SystemTime::now());
+    if crate::config::measure_mode() {
+        return;
+    }
+    let removed = sweep_for_mode(
+        false,
+        &paste_dir(),
+        MAX_AGE,
+        std::time::SystemTime::now(),
+    );
     if removed > 0 {
         info!(removed, "清掉过期的粘贴暂存图");
     }
+}
+
+/// [`sweep`] 的模式门控：测量模式返回 0、不删任何文件（测试覆盖两个分支）。
+fn sweep_for_mode(
+    measure_mode: bool,
+    dir: &Path,
+    max_age: std::time::Duration,
+    now: std::time::SystemTime,
+) -> usize {
+    if measure_mode {
+        return 0;
+    }
+    sweep_dir(dir, max_age, now)
 }
 
 /// [`sweep`] 的本体（目录、龄限、"现在"都由调用方给 —— 测试才能构造出"过期"而不去改 mtime）。
@@ -229,11 +278,8 @@ fn sweep_dir(dir: &Path, max_age: std::time::Duration, now: std::time::SystemTim
 mod tests {
     use super::*;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_paste_{tag}_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("paste_{tag}"))
     }
 
     // 落盘与命名：字节进、路径出，名字是人能读懂的「图片-时间戳.扩展名」。
@@ -339,5 +385,29 @@ mod tests {
         assert_eq!(sweep_dir(&dir, MAX_AGE, later), 1);
         assert!(!fresh.exists());
         assert!(sub.is_dir());
+    }
+
+    // 测量模式必须与普通实例的粘贴暂存目录隔离，并且绝不清掉普通目录里的过期文件。
+    #[test]
+    fn measure_mode_never_sweeps_or_reuses_the_ordinary_paste_dir() {
+        let root = temp_dir("measure_paste");
+        let temp = root.join("temp");
+        let ordinary = paste_dir_for(false, &temp, None);
+        std::fs::create_dir_all(&ordinary).unwrap();
+        let expired = ordinary.join("图片-old.png");
+        std::fs::write(&expired, b"old").unwrap();
+
+        let data_dir = root.join("orbdrop-measure-test").join("data");
+        let measured = paste_dir_for(true, &temp, Some(&data_dir));
+        assert_ne!(measured, ordinary);
+        assert!(measured.starts_with(root.join("orbdrop-measure-test")));
+        let fallback = paste_dir_for(true, &temp, None);
+        assert_ne!(fallback, ordinary);
+
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(8 * 24 * 60 * 60);
+        assert_eq!(sweep_for_mode(true, &ordinary, MAX_AGE, later), 0);
+        assert!(expired.exists(), "测量模式不能删除普通暂存目录里的过期文件");
+        assert_eq!(sweep_for_mode(false, &ordinary, MAX_AGE, later), 1);
+        assert!(!expired.exists(), "默认模式仍按龄清理过期文件");
     }
 }

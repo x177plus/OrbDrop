@@ -607,6 +607,9 @@ pub struct GroupStore {
     asks: Mutex<HashMap<String, PendingAsk>>,
     /// 收到过的 `(发送方, ask_id)`：验签通过后写入，防止同一枚签名 ask 被重放。
     seen_asks: Mutex<HashMap<String, std::time::Instant>>,
+    /// 单测夹具的临时目录守卫（生产构建不包含）。
+    #[cfg(test)]
+    temp_guard: Option<crate::test_support::TestDir>,
 }
 
 impl GroupStore {
@@ -673,6 +676,8 @@ impl GroupStore {
             sync: Mutex::new(HashMap::new()),
             asks: Mutex::new(HashMap::new()),
             seen_asks: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            temp_guard: None,
         }
     }
 
@@ -3607,6 +3612,20 @@ fn send_group_msg(
     msg
 }
 
+/// 清空本机这个群的聊天记录（**不退群**）：群消息与发到这个群的**文件消息记录**一起清。
+///
+/// 群文件消息按设备存在 `chat.dat` 的会话里（前端按 `groupId` 拼回群时间线并参与搜索），
+/// 只清群消息会留下"已清空但还搜得到"的文件记录。这里同步按 `group_id` 精确摘除那些记录；
+/// 磁盘上的实际文件、其他群与一对一记录一概不动。名册/成员关系保留。
+pub fn clear_history(state: &AppState, group_id: &str) -> bool {
+    let own_id = state.config.lock().device_id.clone();
+    if !state.groups.clear_history(group_id, &own_id) {
+        return false;
+    }
+    state.chat.clear_group_files(group_id);
+    true
+}
+
 /// 本机读过这个群：读位推进到最新那条，并给每个成员回一条**逐发送者水位**的已读回执。
 pub fn mark_read(state: &Arc<AppState>, group_id: &str) {
     let own_id = state.config.lock().device_id.clone();
@@ -5034,10 +5053,10 @@ mod tests {
     fn store(name: &str) -> GroupStore {
         // 每个用例自己**一个目录**：图片消息的内容目录是从账本的位置推出来的
         // （见 `with_path`），共用一个临时目录的话，并行跑的几条会互相删对方的内容。
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_{name}_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        GroupStore::with_path(dir.join("groups.dat"))
+        let dir = crate::test_support::TestDir::new(&format!("group_{name}"));
+        let mut store = GroupStore::with_path(dir.join("groups.dat"));
+        store.temp_guard = Some(dir);
+        store
     }
 
     /// 读回落盘内容并解封装（测试里要看 JSON 形状时用）。
@@ -5813,7 +5832,7 @@ mod tests {
     async fn a_foreign_peer_gets_no_history_and_cannot_post() {
         // 自己的目录：群/会话那些状态文件都落在**配置所在目录**，共用 temp 目录会被套件里
         // 别的用例写脏（本轮就撞上过：另一个用例把 g1 记进了"拒绝过的群"）。
-        let dir = std::env::temp_dir().join(format!("orbdrop_group_gate_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_gate");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -5919,8 +5938,7 @@ mod tests {
     /// 三条群回执的入口都做成员校验：知道群 id 的陌生主机改不了已读/同步/拒收状态。
     #[test]
     fn forged_group_receipts_are_ignored_at_the_entry_points() {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_receipts_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_receipts");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -5961,8 +5979,7 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{Ed25519KeyPair, KeyPair};
 
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_proof_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_proof");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -6082,8 +6099,7 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{Ed25519KeyPair, KeyPair};
 
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_rosterkey_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_rosterkey");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -6184,8 +6200,7 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{Ed25519KeyPair, KeyPair};
 
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_boundkey_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_boundkey");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -6338,8 +6353,7 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{Ed25519KeyPair, KeyPair};
 
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_state_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_state");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -6444,8 +6458,7 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{Ed25519KeyPair, KeyPair};
 
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_invite_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_invite");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -6533,8 +6546,7 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{Ed25519KeyPair, KeyPair};
 
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_invite_sig_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_invite_sig");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -6591,8 +6603,7 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{Ed25519KeyPair, KeyPair};
 
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_attest_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_attest");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -6645,8 +6656,7 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{Ed25519KeyPair, KeyPair};
 
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_relaybind_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_relaybind");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -6707,7 +6717,7 @@ mod tests {
     /// 「允许中转」替别的成员搬了半天消息，设置里那个数一直是 0。
     #[tokio::test]
     async fn relaying_a_group_message_counts_into_relay_traffic() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_group_acct_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_acct");
         std::fs::create_dir_all(&dir).unwrap();
         let mut config = crate::config::Config::default();
         config.group_relay = true;
@@ -6879,8 +6889,8 @@ mod tests {
     /// 「在途」在启动时退回「排队」；重启之后同一份文件还能读回来。
     #[test]
     fn inflight_is_requeued_on_startup_and_state_survives_a_restart() {
-        let path =
-            std::env::temp_dir().join(format!("orbdrop_group_restart_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_restart");
+        let path = dir.join("groups.dat");
         let _ = std::fs::remove_file(&path);
         {
             let s = GroupStore::with_path(path.clone());
@@ -7166,8 +7176,8 @@ mod tests {
     /// 老文件里多出别的键（别的版本写的）：读进来看不懂就忽略，别把整份群数据读废。
     #[test]
     fn a_file_with_extra_keys_still_loads() {
-        let path =
-            std::env::temp_dir().join(format!("orbdrop_group_legacy_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_legacy");
+        let path = dir.join("groups.dat");
         std::fs::write(
             &path,
             r#"{"version":1,"groups":[{"id":"g1","name":"老群","rev":2,"createdBy":"a","createdAt":1,"updatedBy":"a","updatedAt":2,"members":[{"id":"a","name":"PC-A"},{"id":"me","name":"PC-ME"}]}],"convos":{"g1":{"messages":[{"id":"m1","from":"a","fromName":"PC-A","text":"你好","at":100,"seq":1}],"readPos":null,"readBy":{}}},"somethingNew":[1,2]}"#,
@@ -7184,7 +7194,8 @@ mod tests {
     /// 常量与形状版本：写盘时带上版本，未来才分得清"这是哪一版的数据"。
     #[test]
     fn persisted_file_carries_a_version() {
-        let path = std::env::temp_dir().join(format!("orbdrop_group_ver_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_ver");
+        let path = dir.join("groups.dat");
         let s = GroupStore::with_path(path.clone());
         let gid = s.create(member("me"), vec![member("a")], "名字");
         assert_eq!(s.group(&gid).unwrap().name, "名字");
@@ -7328,8 +7339,8 @@ mod tests {
     /// 老文件（没有 `declined` 那一栏）要照样读得进来：那一栏为空，界面不画红。
     #[test]
     fn a_legacy_file_without_the_declined_key_still_loads() {
-        let path =
-            std::env::temp_dir().join(format!("orbdrop_group_legacy_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_legacy");
+        let path = dir.join("groups.dat");
         std::fs::write(
             &path,
             r#"{"version":1,"groups":[{"id":"g1","name":"老群","rev":1,"createdBy":"a","updatedBy":"a",
@@ -7349,8 +7360,7 @@ mod tests {
     /// 送达，界面上看它一切正常。
     #[tokio::test]
     async fn a_dismissed_invitee_refuses_the_next_group_message() {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_refuse_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_refuse");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -7422,8 +7432,7 @@ mod tests {
     /// 两档分开才不会把那台设备误标成"已拒绝加入"。
     #[tokio::test]
     async fn a_removed_member_refuses_as_unknown_not_as_declined() {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_removed_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_removed");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -7479,8 +7488,7 @@ mod tests {
     /// 收到拒收回执：那一份落「未送达」，`declined` 记进视图（界面那枚胶囊变红的那条路）。
     #[tokio::test]
     async fn a_rejection_receipt_settles_the_copy_and_marks_the_member() {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_group_reject_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_reject");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -7554,10 +7562,118 @@ mod tests {
         assert_eq!(s.view(&gid, "me").unwrap().messages[0].text, "新消息");
     }
 
+    /// 清空群聊天记录（不退群）也要清掉该群的群文件消息记录：其他群、一对一记录与磁盘上的
+    /// 实际文件保留；重新加载后群文件记录仍不可见/不可搜。
+    #[tokio::test]
+    async fn clearing_history_also_drops_group_file_records_and_keeps_other_sessions() {
+        let dir = crate::test_support::TestDir::new("group_clear_files");
+        std::fs::create_dir_all(&dir).unwrap();
+        let actual = dir.join("实际文件.bin");
+        std::fs::write(&actual, b"keep me").unwrap();
+        let actual_path = actual.to_string_lossy().to_string();
+
+        let mut config = crate::config::Config::default();
+        config.device_id = "device-clear-files".to_string();
+        let state = Arc::new(crate::state::AppState::new(
+            config,
+            dir.join("config.toml"),
+        ));
+        let own = state.config.lock().device_id.clone();
+        for gid in ["g1", "g2"] {
+            assert_eq!(
+                state
+                    .groups
+                    .apply_roster(&own, &roster(gid, 1, "a", &["a", &own]), &inviter()),
+                RosterOutcome::Pending
+            );
+            assert!(state.groups.accept_pending(gid, &own));
+        }
+        assert!(state
+            .groups
+            .record_inbound("g1", "a", "PC-A", "m1", "旧消息", 100, 1));
+        let grouped_file = |id: &str, group_id: &str| crate::chat::ChatFileMsg {
+            id: id.to_string(),
+            at: 100,
+            from_me: true,
+            name: format!("{id}.bin"),
+            is_dir: false,
+            peer_id: String::new(),
+            size: "1 KB".to_string(),
+            targets: 1,
+            failed: 0,
+            pct: 100,
+            sending: false,
+            batch_id: String::new(),
+            chat_batch_id: String::new(),
+            group_id: group_id.to_string(),
+            per_targets: Vec::new(),
+            invite_id: String::new(),
+            upload: false,
+            invite_state: String::new(),
+            received: 0,
+            bytes: 0,
+            path: actual_path.clone(),
+            count: 0,
+        };
+        state.chat.set_files(
+            "a",
+            vec![
+                grouped_file("g1-a", "g1"),
+                grouped_file("g2-a", "g2"),
+                grouped_file("direct-a", ""),
+            ],
+        );
+        state.chat.set_files("b", vec![grouped_file("g1-b", "g1")]);
+
+        assert!(clear_history(&state, "g1"));
+
+        let snap = snapshot(&state);
+        let g1 = snap.groups.iter().find(|g| g.id == "g1").expect("不退群");
+        assert!(g1.messages.is_empty(), "群消息清空");
+        assert!(state.groups.is_member("g1", &own), "成员关系保留");
+        let files: Vec<&crate::chat::ChatFileMsg> = snap
+            .convos
+            .iter()
+            .flat_map(|c| c.files.iter())
+            .collect();
+        assert!(files.iter().all(|f| f.group_id != "g1"), "群文件记录清空");
+        assert!(files.iter().any(|f| f.id == "g2-a"), "其他群不受影响");
+        assert!(files.iter().any(|f| f.id == "direct-a"), "一对一不受影响");
+        assert!(actual.exists(), "磁盘上的实际文件保留");
+
+        let mut config2 = crate::config::Config::default();
+        config2.device_id = own.clone();
+        let reopened = Arc::new(crate::state::AppState::new(
+            config2,
+            dir.join("config.toml"),
+        ));
+        let snap2 = snapshot(&reopened);
+        assert!(
+            snap2
+                .groups
+                .iter()
+                .any(|g| g.id == "g1" && g.messages.is_empty()),
+            "重启后群还在且消息仍空"
+        );
+        assert!(reopened.groups.is_member("g1", &own), "重启后成员关系仍在");
+        let files2: Vec<&crate::chat::ChatFileMsg> = snap2
+            .convos
+            .iter()
+            .flat_map(|c| c.files.iter())
+            .collect();
+        assert!(
+            files2.iter().all(|f| f.group_id != "g1"),
+            "重启后仍搜不到群文件记录"
+        );
+        assert!(files2.iter().any(|f| f.id == "g2-a"));
+        assert!(files2.iter().any(|f| f.id == "direct-a"));
+        assert!(actual.exists());
+    }
+
     /// 单条文本上限：超长消息在入口就被拒，不落盘。
     #[tokio::test]
     async fn oversized_group_text_is_refused() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_group_long_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_long");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -7619,7 +7735,7 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{Ed25519KeyPair, KeyPair};
 
-        let dir = std::env::temp_dir().join(format!("orbdrop_group_sig_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("group_sig");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(crate::state::AppState::new(
             crate::config::Config::default(),
@@ -7772,10 +7888,7 @@ mod tests {
     /// 老文件（v1，delivery 是 map）能升级；升级后仍是压缩形状，且历史收件人不丢。
     #[test]
     fn legacy_delivery_map_is_migrated_without_losing_removed_members() {
-        let dir = std::env::temp_dir().join(format!(
-            "orbdrop_group_delivery_migrate_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = crate::test_support::TestDir::new("group_delivery_migrate");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("groups.json");
         let legacy = serde_json::json!({

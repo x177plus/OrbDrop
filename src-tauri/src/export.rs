@@ -210,8 +210,8 @@ mod tests {
     use std::fs;
 
     /// 每个用例自己的临时根（不碰真实数据目录）。
-    fn temp_root(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("orbdrop_export_{tag}_{}", uuid::Uuid::new_v4()))
+    fn temp_root(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("export_{tag}"))
     }
 
     fn write_blob(root: &Path, id: &str, ext: &str, bytes: &[u8]) -> PathBuf {
@@ -367,7 +367,7 @@ mod tests {
         fs::write(&raw, b"RAW-JPEG").unwrap();
 
         assert_eq!(prepare_open(&raw, Some("a.jpg"), &root).unwrap(), raw);
-        assert_eq!(prepare_open(&root, None, &root).unwrap(), root);
+        assert_eq!(prepare_open(&root, None, &root).unwrap(), root.pathbuf());
         fs::remove_dir_all(&root).unwrap();
     }
 }

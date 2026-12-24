@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tracing::warn;
+use tracing::debug;
 
 use crate::state::AppState;
 
@@ -284,7 +284,10 @@ pub async fn probe_entry(
         // 其余错误（连接断开/500/401）要如实上抛：单文件共享项的写回靠"根项 404"判断
         // 文件已被删除，不能把一次网络抖动误判成删除。
         if stat_err.contains("HTTP 404") {
-            warn!(%stat_err, "对端是老版本或根项不存在，按调用方的判断走（大小未知）");
+            // 这是**调用方预期的分支**（老对端没有 `/stat`，或根项已不存在），不是错误；
+            // 自动写回会按 `rev` 判断是否该停掉死循环。日志留 debug 并带坐标，
+            // 否则一个陈旧镜像项会按轮询节拍刷 WARN。
+            debug!(%stat_err, %share_id, %path, "对端根项不可 stat，按调用方判断（大小未知）");
             return Ok(None);
         }
         return Err(stat_err);

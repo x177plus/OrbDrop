@@ -1,0 +1,78 @@
+name: CI
+
+# Windows 上的静态检查、前端回归 / 双端构建与 Rust 测试。
+# 推送与 PR 都跑；也可以手动触发。
+# Rust 测试串行（--test-threads=1）：部分集成用例绑定固定端口段，并行会互相抢端口
+# 并共享进程级凭据环境（见 docs/p1-implementation.md / tests/ 里的说明）。
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: npm ci
+        run: npm ci
+
+      - name: version consistency gate
+        run: npm run version:check
+
+      - name: svelte-check
+        run: npm run check
+
+      - name: i18n gate
+        run: npm run check:i18n
+
+      - name: color tokens gate
+        run: npm run tokens:check
+
+      - name: legacy compat gate
+        run: npm run legacy:check
+
+      - name: build web
+        run: npm run build:web
+
+      - name: build mobile
+        run: npm run build:mobile
+
+      # 兼容性门禁要检查 dist/dist-mobile 产物（CI 下缺产物直接失败），必须排在两个构建之后。
+      - name: compat gate
+        run: npm run check:compat -- --strict
+
+      # windows-latest 预装 Microsoft Edge（C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe），
+      # scripts/smoke-web.mjs 的 findBrowser() 会自动命中；找不到时脚本明确报错并非零退出。
+      # 失败时保留完整的场景诊断输出（页面异常 / console.error / 最近 IPC 调用）。
+      - name: browser smoke (Edge)
+        timeout-minutes: 15
+        run: npm run test:smoke
+
+      - name: frontend tests
+        run: npm test
+
+      - name: rust tests (serial)
+        working-directory: src-tauri
+        run: cargo test -- --test-threads=1

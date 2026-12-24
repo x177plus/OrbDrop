@@ -27,8 +27,9 @@ export function dragOut(node: HTMLElement, params: DragOutParams) {
 
   function onPointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
-    // 行内的按钮/开关有自己的点击语义（展开箭头、广播开关），别让它们变成拖拽把手。
-    if ((e.target as HTMLElement | null)?.closest('button, input, label, a')) return;
+    // 行内的按钮/开关/展开箭头有自己的点击语义，别让它们变成拖拽把手。
+    // 可聚焦的整行打开按钮标记了 `data-drag-handle`：它同时是拖拽把手，不能当普通按钮跳过。
+    if ((e.target as HTMLElement | null)?.closest('button:not([data-drag-handle]), input, label, a, .chev, .ua-rowchev')) return;
     /* **必须抓指针捕获**：拖出的判定（越过 6px 阈值）靠这一格自己的 pointermove 事件，而
        事件只送给"指针底下那个元素"。甩得快的时候第一个 move 就已经落在这一格之外了 ——
        那一趟事件谁都没收到，这一次拖出**整趟不成立**（用户看到的正是"拖一下没反应，

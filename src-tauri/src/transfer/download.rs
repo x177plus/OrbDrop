@@ -512,7 +512,8 @@ impl Session {
         buf: &mut Vec<u8>,
     ) -> Result<Vec<Arc<FileWork>>, String> {
         // 带 token 的拨号按目标建表（同一地址上另一台已配对设备的证书不能顶替它）。
-        let paired = self.state.get_peer(&self.peer_id).is_some_and(|p| p.paired);
+        // 与地址簿/凭据库统一判据，避免设备行丢 paired 时退回未钉住的通道。
+        let paired = self.state.is_paired(&self.peer_id);
         let client = crate::net::dial_client_streaming(
             &self.dial_host,
             &crate::credential::dial_pin(&self.peer_id, paired),
@@ -682,7 +683,7 @@ impl Session {
                         self.mark_failed(&path, "源文件在传输期间被修改".into());
                     }
                     SKIP_NOT_IN_MANIFEST => {
-                        self.mark_failed(&path, "对端说这条不在这次推送里".into());
+                        self.mark_failed(&path, "对端说这条不在这次发送里".into());
                     }
                     other => {
                         self.mark_failed(&path, format!("对端跳过（未知理由 {other}）"));
@@ -771,6 +772,8 @@ pub(crate) fn spawn(
     crate::task::spawn("push download (stream)", async move {
         // 暂停闸表项跟着这条任务活（完成 / 失败 / 取消都摘掉，见 `ReceiveGate`）。
         let _gate = gate;
+        // 全局接收并发上限（2 个会话）+ 同对端串行：超出的会话在这里排队。
+        let _slots = crate::transfer::acquire_receive_slots(&peer_id).await;
         if let Err(e) = run(state.clone(), invite, peer_id.clone(), token, control).await {
             // 会话级失败（建目录、清单非法、请求……）：**这一轮没成，但推送还在** ——
             // 保留邀请与待续传记录，退避重试。真落终态的两条路是"对端撤了（410）"与
@@ -797,6 +800,10 @@ async fn run(
         .map_err(|e| format!("清单超出上限: {e}"))?;
 
     let config = state.config.lock().clone();
+    let inbox_root = invite
+        .root
+        .clone()
+        .unwrap_or_else(|| config.download_dir.clone());
     // 落点：
     // - 上传到共享项 → 共享项里的目标目录（自动收下，没有同意卡；同名文件恒覆盖）；
     // - 普通推送 → `<落盘目录>/<对端名字>`（S-12 关掉这层时就是落盘根本身）。
@@ -807,7 +814,7 @@ async fn run(
     // 单文件共享项根（`RootFile`）没有目录：`dir` 是文件的父目录，真正落点由下面的
     // `root_file` 直接钉在 `share.path` 上。
     let upload_target = match invite.dest.clone() {
-        Some(dest) => match super::resolve_upload_target(&state, &dest) {
+        Some(dest) => match super::resolve_upload_target(&state, &dest, &peer_id) {
             Ok(target) => Some(target),
             Err(reason) => {
                 push_job::fail_download(
@@ -835,7 +842,7 @@ async fn run(
                 .dest
                 .as_ref()
                 .ok_or_else(|| "上传目标丢失".to_string())?;
-            match super::ensure_upload_dir(&state, dest) {
+            match super::ensure_upload_dir(&state, dest, &peer_id) {
                 Ok(dir) => (dir, None),
                 Err(reason) => {
                     push_job::fail_download(
@@ -1192,6 +1199,26 @@ async fn run(
         }
     }
 
+    if invite.dest.is_none() {
+        let rels: Vec<String> = session
+            .files
+            .iter()
+            .filter(|fw| fw.finalized.load(Ordering::Relaxed))
+            .map(|fw| fw.rel.clone())
+            .collect();
+        if !rels.is_empty() {
+            state.inbox.record_paths(
+                &dir,
+                &inbox_root,
+                &invite.sender.name,
+                &peer_id,
+                &invite.invite_id,
+                "push",
+                &rels,
+            );
+        }
+    }
+
     let failed = session.failed.lock().clone();
     if failed.is_empty() {
         state.push.resume.drop_pending(&invite.invite_id);
@@ -1291,6 +1318,10 @@ async fn reporter(session: Arc<Session>) {
 
 fn report_progress(session: &Session) {
     let received = session.received.load(Ordering::Relaxed);
+    session
+        .state
+        .push
+        .note_invite_received(&session.invite_id, received);
     push_job::report_to_sender(
         &session.state,
         &session.peer_id,
@@ -1464,12 +1495,10 @@ mod tests {
     }
 
     fn session(files: Vec<Arc<FileWork>>) -> Session {
-        let dir = std::env::temp_dir().join(format!("orbdrop_dl_sess_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = Arc::new(AppState::new(
-            crate::config::Config::default(),
-            dir.join("config.toml"),
-        ));
+        let dir = crate::test_support::TestDir::new("dl_sess");
+        let app = AppState::new(crate::config::Config::default(), dir.join("config.toml"));
+        app.hold_test_dir(dir);
+        let state = Arc::new(app);
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
         Session {
             state,
@@ -1641,10 +1670,7 @@ mod tests {
     /// 条件提交：目标没变才放行；内容/版本/存在形态任何一项变了都必须拒绝。
     #[tokio::test]
     async fn conditional_commit_rejects_a_changed_target() {
-        let dir = std::env::temp_dir().join(format!(
-            "orbdrop_cond_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = crate::test_support::TestDir::new("cond");
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("a.txt");
         std::fs::write(&target, b"old").unwrap();

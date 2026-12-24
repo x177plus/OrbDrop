@@ -1,11 +1,13 @@
 {
   "name": "orbdrop",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "description": "OrbDrop — LAN file sharing tool",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "tauri dev",
+    "dev:web": "vite",
+    "build": "tauri build --no-bundle",
+    "build:web": "vite build",
     "dev:mobile": "vite --mode mobile",
     "build:mobile": "vite build --mode mobile",
     "tokens:gen": "node scripts/gen-color-tokens.mjs src/mobile/mobile.css && node scripts/gen-color-tokens.mjs src/styles/main.css",
@@ -14,7 +16,11 @@
     "check:i18n": "node scripts/check-i18n.mjs",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node scripts/run-frontend-tests.mjs",
     "test:snapshot": "node scripts/test-snapshot-order.mjs",
+    "test:search": "node scripts/test-search.mjs",
+    "test:smoke": "node scripts/smoke-web.mjs",
+    "measure:resource": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/measure-resource.ps1",
     "check:watch": "svelte-check --tsconfig ./tsconfig.json --watch",
     "clean:builds": "node scripts/clean-builds.mjs",
     "clean:builds:dry": "node scripts/clean-builds.mjs --dry-run",
@@ -32,6 +38,7 @@
     "android:release": "tauri android build --apk --target aarch64 && node scripts/install-android.mjs",
     "android:install": "node scripts/install-android.mjs",
     "bump": "node scripts/bump-version.mjs",
+    "version:check": "node scripts/bump-version.mjs --check",
     "release": "node scripts/release.mjs",
     "release:local": "node scripts/release.mjs --local --skip-build",
     "mirror": "node scripts/dev-mirror.mjs",
@@ -45,7 +52,8 @@
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2",
     "@tauri-apps/plugin-opener": "^2",
-    "@tauri-apps/plugin-shell": "^2"
+    "@tauri-apps/plugin-shell": "^2",
+    "pinyin-pro": "^3.29.5"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.1.2",

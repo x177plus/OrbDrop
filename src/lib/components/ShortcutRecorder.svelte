@@ -15,11 +15,14 @@
     value,
     onChanged,
     onToast,
+    active = $bindable(false),
   }: {
     open?: boolean;
     value: string;
     onChanged: (settings: AppSettings) => void;
     onToast: (msg: string) => void;
+    /** 当前快捷键是否真正注册成功（由后端状态决定；设置页把「已生效」画在标题行）。 */
+    active?: boolean;
   } = $props();
 
   let status = $state<ShortcutStatus | null>(null);
@@ -32,8 +35,10 @@
   async function refreshStatus(): Promise<void> {
     try {
       status = await getShortcutStatus();
+      active = !!(status.active && !status.error);
     } catch (e) {
       // 读状态失败不阻塞改键：按钮仍可录制，只是看不到"被占用"那一行。
+      active = false;
       console.error('读取快捷键状态失败:', e);
     }
   }
@@ -112,8 +117,9 @@
       await beginShortcutCapture();
       draft = '';
       // 后端 begin 成功后已经清掉旧错误；同时把本地状态里的旧错误藏起来，
-      // 别让"未生效"那行压在新一轮录制上。
+      // 别让"未生效"那行压在新一轮录制上。录制过程中先不显示「已生效」。
       status = status ? { ...status, error: null } : status;
+      active = false;
       capturing = true;
     } catch (e) {
       error = String(e);
@@ -305,8 +311,6 @@
 {/if}
 {#if errorText}
   <p class="status is-error" role="status">{t('未生效：{error}', { error: errorText })}</p>
-{:else if status?.active}
-  <p class="status" role="status">{t('已生效')}</p>
 {/if}
 
 <style>

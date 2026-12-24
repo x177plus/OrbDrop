@@ -386,6 +386,19 @@ pub fn strip_os_frame(window: &WebviewWindow) -> Result<(), String> {
     imp::strip_os_frame(window)
 }
 
+/// Windows：关闭 WebView2 的浏览器快捷键（`AreBrowserAcceleratorKeysEnabled = false`）。
+///
+/// 关掉的是 WebView2 作为「浏览器」提供的那组加速键：Ctrl+F 原生查找栏、Ctrl+P 打印、
+/// Ctrl+R / F5 刷新、缩放、开发者工具等；文本编辑快捷键（复制 / 粘贴 / 全选 / 撤销等）
+/// 由 WebView2 的编辑命令保留，不受影响。
+///
+/// 必须用原生设置而不是 JS `preventDefault`：WebView2 原生查找栏在页面事件之前就被浏览器层
+/// 吃掉，页面里拦不住。只在 `#[cfg(windows)]` 编译；失败由调用方记录日志，不阻断启动。
+#[cfg(windows)]
+pub fn disable_browser_accelerator_keys(window: &WebviewWindow) -> Result<(), String> {
+    imp::disable_browser_accelerator_keys(window)
+}
+
 #[cfg(windows)]
 mod imp {
     use super::{Rect, ScreenMetrics};
@@ -503,6 +516,33 @@ mod imp {
             )
             .map_err(|e| format!("SetWindowPos 失败: {e}"))
         }
+    }
+
+    pub fn disable_browser_accelerator_keys(window: &WebviewWindow) -> Result<(), String> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+        use windows_core::Interface as _;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .with_webview(move |webview| {
+                let result = (|| -> Result<(), String> {
+                    let controller = webview.controller();
+                    // 这些都是 COM 调用，必须在 WebView2 的 UI 线程（`with_webview` 回调）里做。
+                    let core = unsafe { controller.CoreWebView2() }
+                        .map_err(|e| format!("取 ICoreWebView2 失败: {e}"))?;
+                    let settings = unsafe { core.Settings() }
+                        .map_err(|e| format!("取 ICoreWebView2Settings 失败: {e}"))?;
+                    let settings3 = settings
+                        .cast::<ICoreWebView2Settings3>()
+                        .map_err(|e| format!("当前 WebView2 不支持关闭浏览器快捷键: {e}"))?;
+                    unsafe { settings3.SetAreBrowserAcceleratorKeysEnabled(false) }
+                        .map_err(|e| format!("关闭 WebView2 浏览器快捷键失败: {e}"))
+                })();
+                let _ = tx.send(result);
+            })
+            .map_err(|e| format!("调度 WebView2 设置失败: {e}"))?;
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| "等待 WebView2 设置结果超时".to_string())?
     }
 
     pub fn strip_os_frame(window: &WebviewWindow) -> Result<(), String> {

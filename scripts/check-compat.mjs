@@ -46,6 +46,12 @@ const isLegacySafe = (v) => !MODERN.test(v);
 const BEGIN = "生成区：高保真颜色";
 const END = "生成区结束";
 
+/** CI 或显式 `--strict` 时要求产物真实存在；本地未构建时跳过产物层并提示。 */
+const STRICT =
+  process.argv.includes("--strict") ||
+  (!!process.env.CI && !/^(0|false)$/i.test(String(process.env.CI)));
+const normalizeEol = (s) => String(s).replace(/\r\n?/g, "\n");
+
 const problems = [];
 const notes = [];
 
@@ -159,7 +165,11 @@ checkSheet("src/styles/main.css", fs.readFileSync(DESKTOP_CSS_PATH, "utf8"), {
 
 const distDir = path.resolve("dist-mobile/assets");
 if (fs.existsSync(distDir)) {
-  for (const file of fs.readdirSync(distDir)) {
+  const distFiles = fs.readdirSync(distDir);
+  if (STRICT && (!distFiles.some((f) => f.endsWith(".css")) || !distFiles.some((f) => f.endsWith(".js")))) {
+    problems.push("dist-mobile/assets 缺少 CSS/JS 产物：请先运行 `npm run build:mobile`");
+  }
+  for (const file of distFiles) {
     const full = path.join(distDir, file);
     const text = fs.readFileSync(full, "utf8");
     if (file.endsWith(".css")) checkSheet(`dist-mobile/assets/${file}`, text);
@@ -191,14 +201,20 @@ if (fs.existsSync(distDir)) {
       }
     }
   }
+} else if (STRICT) {
+  problems.push("dist-mobile/assets 不存在：严格模式下要求先构建移动端产物（`npm run build:mobile`）");
 } else {
-  notes.push("dist-mobile 不存在，跳过产物层检查（只查了源码）");
+  notes.push("dist-mobile 不存在，跳过产物层检查（只查了源码；CI / --strict 下会失败）");
 }
 
 // 桌面产物：只查 CSS（1–3）；JS 走现代目标，不套 Chrome 81 的门槛。
 const desktopDist = path.resolve("dist/assets");
 if (fs.existsSync(desktopDist)) {
-  for (const file of fs.readdirSync(desktopDist)) {
+  const desktopFiles = fs.readdirSync(desktopDist);
+  if (STRICT && !desktopFiles.some((f) => f.endsWith(".css"))) {
+    problems.push("dist/assets 缺少 CSS 产物：请先运行 `npm run build:web`");
+  }
+  for (const file of desktopFiles) {
     if (!file.endsWith(".css")) continue;
     const full = path.join(desktopDist, file);
     checkSheet(`dist/assets/${file}`, fs.readFileSync(full, "utf8"), {
@@ -206,8 +222,10 @@ if (fs.existsSync(desktopDist)) {
       floor: DESKTOP_FLOOR,
     });
   }
+} else if (STRICT) {
+  problems.push("dist/assets 不存在：严格模式下要求先构建桌面端产物（`npm run build:web`）");
 } else {
-  notes.push("dist 不存在，跳过桌面产物层检查（只查了源码）");
+  notes.push("dist 不存在，跳过桌面产物层检查（只查了源码；CI / --strict 下会失败）");
 }
 
 // 6：间距兜底表必须与 mobile.css 同步（生成器与门禁共用同一份实现，不靠人记得跑）
@@ -216,7 +234,7 @@ if (fs.existsSync(desktopDist)) {
   const want = renderLegacyGap(collected);
   const legacyPath = path.resolve("static/legacy-gap.css");
   const have = fs.existsSync(legacyPath) ? fs.readFileSync(legacyPath, "utf8") : "";
-  if (have !== want) {
+  if (normalizeEol(have) !== normalizeEol(want)) {
     problems.push("static/legacy-gap.css 与 src/mobile/mobile.css 不同步：跑 `npm run legacy:gen` 并提交结果");
   } else {
     notes.push(`间距兜底表已同步（${collected.rules.length} 条 flex 容器，${collected.notes.length} 条待人工核对）`);

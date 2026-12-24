@@ -60,13 +60,16 @@ fn allow_unpaired(ip: IpAddr) -> bool {
 /// ≤128），再进日志/验签/落账。少了这一道，一条 2MB 的 `sender.id` 会被当成会话键或
 /// `read_by` 的键写进 `chat.dat` / `groups.dat`（`upsert_peer` 只是跳过建设备行，不挡后面）。
 fn check_sender(sender: &PeerInfo) -> Result<(), (StatusCode, String)> {
-    if crate::ids::is_segment(&sender.id) {
+    if crate::ids::is_segment(&sender.id)
+        && sender.name.chars().count() <= crate::chat::MAX_NAME_CHARS
+    {
         return Ok(());
     }
-    // 只记长度：非法 id 本身可能就是几 MB，不能原样写进日志。
+    // 只记长度：非法 id/name 本身可能就是几 MB，不能原样写进日志。
     info!(
         id_len = sender.id.len(),
-        "会话请求被拒：发送方设备 id 不合法"
+        name_len = sender.name.len(),
+        "会话请求被拒：发送方身份或设备名不合法"
     );
     Err((StatusCode::BAD_REQUEST, "身份标识不合法".into()))
 }
@@ -113,6 +116,10 @@ pub async fn chat_message_handler(
     Json(body): Json<ChatMessageBody>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     check_sender(&body.sender)?;
+    if let Err(why) = crate::chat::validate_chat_text(&body.id, &body.text, &body.sender.name) {
+        info!(id_len = body.id.len(), text_len = body.text.len(), why, "会话消息被拒：超过大小上限或格式不合法");
+        return Err((StatusCode::BAD_REQUEST, why.into()));
+    }
     // 信封上的名字一并装进事件（长连接那条路只能从载荷里带名字，见 `ChatText::from_name`）：
     // 于是"填占位名"只有一处实现（`handle_inbound` 的 `ChatText` 臂），HTTP 与长连接两条
     // 路的收尾完全一致。
@@ -164,6 +171,12 @@ pub async fn chat_image_handler(
     Json(body): Json<ChatImageBody>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     check_sender(&body.sender)?;
+    if body.id.trim().is_empty()
+        || body.id.len() > crate::chat::MAX_ID_BYTES
+        || body.name.chars().count() > 512
+    {
+        return Err((StatusCode::BAD_REQUEST, "图片消息格式不合法".into()));
+    }
     let event = WsEvent::ChatImage {
         id: body.id,
         at: body.at,
@@ -407,6 +420,10 @@ pub async fn group_sync_ask_handler(
 ) -> Result<StatusCode, (StatusCode, String)> {
     // 这一条要在验签/写日志之前挡：非法 id 本身可能是几 MB，不能进签名计算和日志。
     check_sender(&body.sender)?;
+    if state.is_blocked(&body.sender.id) {
+        info!(sender = %body.sender.id, "补拉请求被拒：发送方已被拉黑");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
     let paired = state.is_paired(&body.sender.id);
     if paired {
         // 已配对：token 就是身份证明（老客户端没有签名也照常放行）。
@@ -484,6 +501,10 @@ pub async fn group_sync_post_handler(
     Json(body): Json<GroupSyncPostBody>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     check_sender(&body.sender)?;
+    if state.is_blocked(&body.sender.id) {
+        info!(sender = %body.sender.id, "补拉回答被拒：发送方已被拉黑");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
     let paired = state.is_paired(&body.sender.id);
     if !paired {
         crate::group::verify_sync_post(
@@ -623,6 +644,10 @@ async fn accept_with(
     // 所有公开会话路由的最后一道同门：handler 已各自校验（尤其是验签之前那两条），
     // 这里再挡一次，保证未来新增调用点也不会把超长/非法 id 带进落账。
     check_sender(sender)?;
+    if state.is_blocked(&sender.id) {
+        info!(sender = %sender.id, "会话请求被拒：发送方已被拉黑");
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "Offline".into()));
+    }
     // 地址簿里这台是不是"已绑定"（已配对）。
     let existing = state.get_peer(&sender.id);
     // 行与凭据库任一说已配对就是已配对（见 `AppState::is_paired`）：只信行会在
@@ -666,17 +691,27 @@ async fn accept_with(
             _ => (String::new(), 0, false),
         }
     };
-    state.upsert_peer(&PeerDevice {
-        id: sender.id.clone(),
-        name: sender.name.clone(),
-        ip,
-        port,
-        online,
-        paired,
-        auto_connect: false,
-        paused: false,
-        relay: None,
-    });
+    // 未配对且已有记录但证书连续性不匹配：不写回任何字段，尤其不能覆盖设备名
+    // （否则知道 id 的冒充者可以把老设备改名）。
+    if existing.is_some() && !addr_trusted {
+        debug!(
+            sender = %sender.id,
+            from = %addr.ip(),
+            "未配对来源身份不连续：不改写设备行（名字/地址保持不动）"
+        );
+    } else {
+        state.upsert_peer(&PeerDevice {
+            id: sender.id.clone(),
+            name: sender.name.clone(),
+            ip,
+            port,
+            online,
+            paired,
+            auto_connect: false,
+            paused: false,
+            relay: None,
+        });
+    }
     // 首次接触：把这条连接出示的证书记成这台设备的身份锚。之后它换 IP 时靠这枚
     // 证书判断"回来的还是不是它"。
     if !paired && existing.is_none() {
@@ -876,7 +911,7 @@ mod tests {
     /// TCP 来源改写。这就是"冒充成员 id 把历史引到自己身上"那条攻击链的第一环。
     #[tokio::test]
     async fn an_unproven_sync_ask_is_rejected_without_moving_the_address() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_sync_gate_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("sync_gate");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -962,7 +997,7 @@ mod tests {
     /// 非法/超长的自报 id 在进入验签与落账之前就被拒：它不能被当成会话键或 `read_by` 的键落盘。
     #[tokio::test]
     async fn an_invalid_sender_id_is_rejected_before_any_state_change() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bad_sender_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("bad_sender");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1041,7 +1076,7 @@ mod tests {
     /// 真 HTTP 路由上的同一条：未证明的 `/chat/group-sync` 必须在落地址之前被 403 掉。
     #[tokio::test]
     async fn the_http_route_refuses_an_unproven_sync_ask() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_sync_http_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("sync_http");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1129,7 +1164,7 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{Ed25519KeyPair, KeyPair};
 
-        let dir = std::env::temp_dir().join(format!("orbdrop_sync_ok_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("sync_ok");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1263,11 +1298,55 @@ mod tests {
         .expect("未配对会话消息应当收下")
     }
 
+    /// F-71：拉黑设备的入站会话请求必须在写设备行/落账之前按「离线」503 掉
+    /// （不能回 403 暴露拉黑状态）。
+    #[tokio::test]
+    async fn blocked_sender_chat_is_refused() {
+        let dir = crate::test_support::TestDir::new("block_chat");
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = Arc::new(AppState::new(
+            crate::config::test_config(),
+            dir.join("config.toml"),
+        ));
+        state
+            .config
+            .lock()
+            .block_peer(crate::config::BlockedPeer {
+                id: "blocked-peer".into(),
+                name: "Blocked".into(),
+                ..Default::default()
+            });
+        let body = ChatMessageBody {
+            id: "m-blocked".into(),
+            text: "你好".into(),
+            at: 1,
+            port: 5000,
+            quote: None,
+            sender: PeerInfo {
+                id: "blocked-peer".into(),
+                name: "Blocked".into(),
+            },
+        };
+        let refused = chat_message_handler(
+            State(state.clone()),
+            ConnectInfo("10.0.0.9:5555".parse::<SocketAddr>().unwrap()),
+            HeaderMap::new(),
+            None,
+            Json(body),
+        )
+        .await
+        .expect_err("已拉黑设备的会话消息必须拒绝");
+        assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(refused.1, "Offline");
+        assert!(state.get_peer("blocked-peer").is_none(), "不重建设备行");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 未配对的地址变更必须是**同一枚客户端证书**带来的：换一张证书就不改地址
     /// （消息照收），换回原证书才跟着走。这就是"手动添加的换 IP 自动纠正"的安全版本。
     #[tokio::test]
     async fn unpaired_address_change_requires_the_same_client_certificate() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_addr_gate_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("addr_gate");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1308,7 +1387,7 @@ mod tests {
     /// 首次接触没有旧地址可保护：接受这次观察，并把客户端证书钉成以后换 IP 的锚。
     #[tokio::test]
     async fn first_contact_pins_the_client_certificate_for_later_moves() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_addr_pin_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("addr_pin");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1335,7 +1414,7 @@ mod tests {
     /// 对端的已读回执反过来吃 401（真机 2026-11-09 13:47）。
     #[tokio::test]
     async fn a_valid_token_keeps_a_peer_paired_when_the_row_flag_was_lost() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_flag_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("flag");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
