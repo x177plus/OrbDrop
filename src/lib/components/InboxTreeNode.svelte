@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import Icon from '$lib/components/Icon.svelte';
   import FileIcon from '$lib/components/FileIcon.svelte';
   import TreeCollapse from '$lib/components/TreeCollapse.svelte';
@@ -8,6 +8,7 @@
   import { receivedFileMeta, type FsEntry } from '$lib/types';
   import { t } from '$lib/i18n.svelte';
   import { isKeyboardClick } from '$lib/keyboard';
+  import { TREE_PAGE_SIZE, autoMore } from '$lib/treePage';
 
   let {
     entry,
@@ -33,9 +34,14 @@
   const thumbVersion = $derived(`${entry.size}:${entry.modified ?? ''}`);
   let expanded = $state(false);
   let children = $state<FsEntry[]>([]);
+  let visibleCount = $state(TREE_PAGE_SIZE);
   let loaded = $state(false);
   let loading = $state(false);
   let error = $state<string | null>(null);
+  let moreButton = $state<HTMLButtonElement | null>(null);
+
+  const shownChildren = $derived(children.slice(0, visibleCount));
+  const remainingChildren = $derived(Math.max(0, children.length - visibleCount));
 
   async function loadChildren(): Promise<void> {
     loading = true;
@@ -45,6 +51,7 @@
       children = listing.entries
         .slice()
         .sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
+      if (!loaded) visibleCount = TREE_PAGE_SIZE;
       loaded = true;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -61,6 +68,18 @@
       return;
     }
     expanded = false;
+  }
+
+  async function showMore(): Promise<void> {
+    const button = moreButton;
+    const scope = button?.closest('.ua-inbox-children') ?? null;
+    const hadFocus = button !== null && document.activeElement === button;
+    const start = visibleCount;
+    visibleCount = Math.min(children.length, visibleCount + TREE_PAGE_SIZE);
+    if (!hadFocus || !scope) return;
+    await tick();
+    const rows = scope.querySelectorAll<HTMLElement>(`[data-roving-level="${level + 1}"]`);
+    rows[start]?.focus();
   }
 
   async function openFile(): Promise<void> {
@@ -170,9 +189,25 @@
       {:else if loaded && children.length === 0}
         <div class="ua-inbox-status">{t('空目录')}</div>
       {:else if loaded}
-        {#each children as child (child.path)}
+        {#each shownChildren as child (child.path)}
           <InboxTreeNode entry={child} {sender} showSender={false} compact level={level + 1} {refreshSignal} {onToast} />
         {/each}
+        {#if remainingChildren > 0}
+          <div class="ua-inbox-status ua-inbox-more">
+            <button
+              class="btn btn-ghost btn-sm tree-more-btn"
+              type="button"
+              tabindex="-1"
+              bind:this={moreButton}
+              data-roving-row
+              data-roving-level={level + 1}
+              use:autoMore
+              onclick={(e) => { e.stopPropagation(); void showMore(); }}
+            >
+              {t('显示更多（还有 {n} 项）', { n: remainingChildren })}
+            </button>
+          </div>
+        {/if}
       {/if}
     </div>
   </TreeCollapse>

@@ -720,7 +720,7 @@ mod tests {
     /// 不自报（老客户端）→ 200 且仍然按连接出示的证书钉住。
     #[tokio::test]
     async fn pairing_pins_the_certificate_seen_on_the_tls_connection() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_pair_bind_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("pair_bind");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -826,7 +826,7 @@ mod tests {
     /// 回 403），而不是像被挡掉那样立刻回 401。
     #[tokio::test]
     async fn a_repairing_peer_invite_reaches_the_user_instead_of_401() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_pair_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("pair_route");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -894,7 +894,7 @@ mod tests {
     /// - 同一台带上本机铸给它的那枚 token：放行（"重新添加一台已配对设备的地址"走这一档）。
     #[tokio::test]
     async fn the_hello_route_registers_the_adder_without_trusting_a_paired_claim() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_hello_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("hello_route");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -985,7 +985,7 @@ mod tests {
     /// 正常路径不受影响。
     #[tokio::test]
     async fn pairing_code_attempts_are_throttled_per_source() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_pair_thr_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("pair_thr");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1047,7 +1047,7 @@ mod tests {
     /// 地址变更。手动添加的对方换 IP 时证书不变 → 自动纠正；冒充者换证书 → 地址不动。
     #[tokio::test]
     async fn pair_hello_moves_a_known_address_only_with_the_same_certificate() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_hello_gate_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("hello_gate");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1113,7 +1113,7 @@ mod tests {
     /// 核实 A 的 id 与证书，并把行更新到新地址。
     #[tokio::test]
     async fn a_silent_peer_is_learned_from_its_probe_source() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_probe_src_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("probe_src");
         std::fs::create_dir_all(&dir).unwrap();
         let peer_dir = dir.join("peer");
         let own_dir = dir.join("own");

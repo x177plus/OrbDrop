@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn unique_path_does_not_overwrite() {
-        let dir = std::env::temp_dir().join(format!("orbdrop-ls-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("ls");
         std::fs::create_dir_all(&dir).unwrap();
         let mut taken = HashSet::new();
         let first = unique_path(&dir, Path::new("a.txt"), &taken);
@@ -151,7 +151,7 @@ mod tests {
     /// 同一份清单里的两个同名条目：盘上还什么都没有，也必须分到两个落点。
     #[test]
     fn duplicate_names_in_one_batch_get_distinct_targets() {
-        let dir = std::env::temp_dir().join(format!("orbdrop-ls-{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("ls");
         std::fs::create_dir_all(&dir).unwrap();
         let mut taken = HashSet::new();
         let a = unique_path(&dir, Path::new("报告.pdf"), &taken);
@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(a.file_name().unwrap().to_string_lossy(), "报告.pdf");
         assert_eq!(b.file_name().unwrap().to_string_lossy(), "报告 (1).pdf");
         assert_eq!(c.file_name().unwrap().to_string_lossy(), "报告 (2).pdf");
-        assert_eq!(a.parent(), Some(dir.as_path()));
+        assert_eq!(a.parent(), Some(dir.path()));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

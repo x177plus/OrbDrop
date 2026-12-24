@@ -463,10 +463,12 @@
       <div class="sec-label" use:stickyHead><span>{t("语言")}</span></div>
       <div class="card gcard lang-card">
         <div class="srow">
-          <label class="slabel" for="mLanguage">{t("界面语言")}</label>
+          <label class="slabel" for="mLanguage">{t("界面语言")}<Hint>
+            {t("界面正文、托盘菜单与通知栏会立刻切换。首次启动使用系统语言，系统语言不在支持列表里时使用英语。")}
+          </Hint></label>
           <LanguageSelect id="mLanguage" value={languagePref} ariaLabel={t("界面语言")} onChange={changeLanguage} />
           <p class="shelp">
-            {t("切换后立即生效。")}
+            {t("切换后立即生效，界面与通知同步")}
           </p>
         </div>
       </div>
@@ -492,9 +494,10 @@
               if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
             }}
           />
+          <p class="shelp">{t("局域网设备列表里显示的名字")}</p>
         </div>
         <div class="srow">
-          <label class="slabel" for="mPort">{t("监听端口")}</label>
+          <label class="slabel" for="mPort">{t("监听端口")}<Hint>{t("被占用时自动 +1 探测，实际端口显示在设备页。")}</Hint></label>
           <input
             class="input num"
             id="mPort"
@@ -510,7 +513,7 @@
               if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
             }}
           />
-          <p class="shelp">{t("默认 3890；被占用时自动探测 3891–3899。")}</p>
+          <p class="shelp">{t("默认 3890；被占用时自动探测 3891–3899")}</p>
         </div>
       </div>
     </div>
@@ -521,18 +524,23 @@
         <!-- 原型这行是「收件目录」：移动端的收件目录由后端定、不落配置，没有可编辑也没有可回填的值。
              唯一的落盘目录就是下载目录（手动下载与推送接收都写它）。 -->
         <div class="srow">
-          <label class="slabel" for="mDownloadDir">{t("下载目录")}</label>
-          <input class="input" id="mDownloadDir" value={saved.downloadDir} readonly aria-label={t("下载目录")} />
+          <label class="slabel" for="mDownloadDir">{t("下载目录")}<Hint>
+            {t("手动「下载到本地」和对端发来的文件都默认存这里（选了「每次选择位置」时，接收需要同意的文件会先让你挑一个目录，挑的那个就是这次接收的根）；接收到的文件默认落在 发送方名 目录下（可由下面那颗开关关掉），按你选中的那些项各自的名字展开（不会和下载的文件混在一层）。")}
+          </Hint></label>
+          <input class="input" id="mDownloadDir" value={saved.downloadDir} readonly aria-label={t("下载目录")} title={saved.downloadDir} />
         </div>
-        <div class="srow">
+        <div class="srow toggle-row">
           <div class="srow-top">
-            <label class="slabel" for="mDeviceSubdir">{t("推送按发送方分目录")}</label>
+            <label class="slabel" for="mDeviceSubdir">{t("文件按发送方分目录")}<Hint>
+              {t('打开（默认）：对端发来的文件落在 发送方名 那一层下面 —— 下载目录\\某某的电脑\\…。三件事跟着来：两台设备发同名文件不会互相顶掉；一批文件能按来源整体看、整体清；接收需要同意的文件时，那颗目录框只授权对方在根里 新建一个自己的目录，碰不到根里已经有的东西。')}<br />
+              {t('关掉：接收文件和手动下载的文件落在同一层。同名的照旧自动改名 xxx (1).ext；代价是别人发来的 D\\… 会并进你本来就有的 下载目录\\D（已配对设备发来的同名文件是校验通过后原子替换），「每次选择位置」下挑的那个目录也就等于直接让对方往那一层写文件名。')}
+            </Hint></label>
             <label class="switch">
               <input
                 id="mDeviceSubdir"
                 type="checkbox"
                 checked={deviceSubdir}
-                aria-label={t("推送按发送方分目录")}
+                aria-label={t("文件按发送方分目录")}
                 onchange={(e: Event) => {
                   deviceSubdir = (e.currentTarget as HTMLInputElement).checked;
                   scheduleSave();
@@ -541,13 +549,13 @@
               <span class="track"></span>
             </label>
           </div>
-          <p class="shelp">
-            {t("开启后按发送方分目录存放推送。")}
-          </p>
+          <p class="shelp">{t("接收文件时放进以发送方命名的子目录")}</p>
         </div>
-        <div class="srow">
+        <div class="srow toggle-row">
           <div class="srow-top">
-            <label class="slabel" for="mAutoAcceptPaired">{t("已配对设备自动接收")}</label>
+            <label class="slabel" for="mAutoAcceptPaired">{t("已配对设备自动接收")}<Hint>
+              {t("已配对且当前有长连接的设备发来的文件始终直接接收，不弹「接收」。这颗开关只管已配对但当前没有长连接的设备：开启后它们也免确认、直接保存到下载目录（此时下面的「保存位置」对这条不生效）；关闭（默认）时它们仍要你点「接收」，再按「保存位置」决定放到哪里。未配对设备始终需要你确认。")}
+            </Hint></label>
             <label class="switch">
               <input
                 id="mAutoAcceptPaired"
@@ -562,9 +570,7 @@
               <span class="track"></span>
             </label>
           </div>
-          <p class="shelp">
-            {t("已配对但没有长连接的设备也免确认直接接收。")}
-          </p>
+          <p class="shelp">{t("无长连接的已配对设备也免确认，直接落下载目录")}</p>
         </div>
         <div class="srow">
           <span class="slabel">{t("保存位置")}</span>
@@ -581,7 +587,7 @@
             />
             <span class="rmain">
               <span class="rname">{t("直接保存到下载目录")}</span>
-              <span class="rdesc">{t("手动下载直接存；接收推送也直接存到下载目录。")}</span>
+              <span class="rdesc">{t("手动下载直接存；接收文件也直接存到下载目录。")}</span>
             </span>
           </label>
           {#if !isAndroid}
@@ -597,7 +603,7 @@
             />
             <span class="rmain">
               <span class="rname">{t("每次选择位置")}</span>
-              <span class="rdesc">{t("手动下载前选择保存位置；接收推送仍保存到下载目录（手机没有可写的目录选择器）。")}</span>
+              <span class="rdesc">{t("手动下载前选择保存位置；接收文件仍保存到下载目录（手机没有可写的目录选择器）。")}</span>
             </span>
           </label>
           {:else}
@@ -613,7 +619,9 @@
       <div class="sec-label" use:stickyHead><span>{t("传输")}</span></div>
       <div class="card gcard">
         <div class="srow">
-          <label class="slabel" for="mTransferWorkers">{t("传输并发数")}</label>
+          <label class="slabel" for="mTransferWorkers">{t("传输并发数")}<Hint>
+            {t("一次接收同时跑几路传输（一块 / 一个文件算一路）。局域网上 4 就够把千兆喂饱，调到 8 以上只会把连接、句柄与磁盘队列都堆起来，反而互相拖。取值 1–8，超出范围会在保存时夹住。")}
+          </Hint></label>
           <input
             class="input num"
             id="mTransferWorkers"
@@ -629,10 +637,11 @@
               if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
             }}
           />
-          <p class="shelp">{t("取值 1–8，默认 4。")}</p>
         </div>
         <div class="srow">
-          <label class="slabel" for="mTransferBlockMb">{t("分块大小（MB）")}</label>
+          <label class="slabel" for="mTransferBlockMb">{t("分块大小（MB）")}<Hint>
+            {t("大文件按它切片、片与片之间并行。4MB 在千兆下约 33ms 一块 —— 取消 / 失败的可感知延迟就在这个尺度，同时「一块要重传」的代价也不大。取值 1–32，超出范围会在保存时夹住；再大就不是并行，而是「一次传半个文件」。")}
+          </Hint></label>
           <input
             class="input num"
             id="mTransferBlockMb"
@@ -648,7 +657,6 @@
               if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
             }}
           />
-          <p class="shelp">{t("取值 1–32，默认 4。")}</p>
         </div>
       </div>
     </div>
@@ -656,9 +664,12 @@
     <div class="sec">
       <div class="sec-label" use:stickyHead><span>{t("运行")}</span></div>
       <div class="card gcard">
-        <div class="srow">
+        <div class="srow toggle-row">
           <div class="srow-top">
-            <label class="slabel" for="mAutoBroadcast">{t("添加后自动共享")}</label>
+            <label class="slabel" for="mAutoBroadcast">{t("添加后自动共享")}<Hint>
+              {t("打开时：新添加的目录 / 文件自动打开广播开关，当场就对长连接设备可见（与每一项自己那个开关是同一个东西，加完随时可以单独关掉）。")}<br />
+              {t("默认关闭，只作用于之后添加的：已在列表里的共享项开关一个都不动 —— 手动改过的不会被这里翻回来。")}
+            </Hint></label>
             <label class="switch">
               <input
                 id="mAutoBroadcast"
@@ -673,11 +684,15 @@
               <span class="track"></span>
             </label>
           </div>
-          <p class="shelp">{t("只影响之后新添加的共享项；已经在列表里的开关一个都不动。")}</p>
+          <p class="shelp">{t("新添加的目录/文件自动开启共享")}</p>
         </div>
-        <div class="srow">
+        <div class="srow toggle-row">
           <div class="srow-top">
-            <label class="slabel" for="mStickerSuggest">{t("联网补足表情")}</label>
+            <label class="slabel" for="mStickerSuggest">{t("联网补足表情")}<Hint>
+              {t("本地 ChineseBQB 始终可用：在输入框上方先显示本地候选，点一张就按普通图片消息直接发送，不等网络。")}<br />
+              {t("打开后，本地候选先显示，斗图啦 HTML 搜索的结果随后追加在后面；不设数量上限（只读公开页面，可能受对方反爬影响；某些查询没有结果）。")}<br />
+              {t("默认关闭；关着时不会把输入发给任何站点，本地候选照常显示。首次使用会下载一次本地索引（约 3.3 MB，7 天缓存），与这颗开关无关。")}
+            </Hint></label>
             <label class="switch">
               <input
                 id="mStickerSuggest"
@@ -695,7 +710,7 @@
               <span class="track"></span>
             </label>
           </div>
-          <p class="shelp">{t("本地 ChineseBQB 始终可用并先显示；打开后联网搜索斗图啦，结果追加在后面。")}</p>
+          <p class="shelp">{t("本地候选之后追加联网结果")}</p>
         </div>
       </div>
     </div>
@@ -703,9 +718,14 @@
     <div class="sec">
       <div class="sec-label" use:stickyHead><span>{t("中转")}</span></div>
       <div class="card gcard">
-        <div class="srow">
+        <div class="srow toggle-row">
           <div class="srow-top">
-            <label class="slabel" for="mRelay">{t("允许中转")}</label>
+            <label class="slabel" for="mRelay">{t("允许中转")}<Hint>
+              {t("打开后本机替别人做事，两条路都在这一个开关里：")}<br />
+              {t('① 替其它设备盲转字节：两台设备在同一张 Wi-Fi 上互相连不上时（有些 AP 会把客户端之间的流量隔开），本机连着 A 也连着 B，就替它们搬字节 —— 能直连就直连，数据端到端加密，本机只搬字节、看不到内容。不限已配对设备：开着就允许，同网段里能到达本机的任意设备都可以借（强制保留的只有"到对方给的那个地址核实目标身份"这一关，少了它本机就成了给任意局域网地址开隧道的工具）。')}<br />
+              {t("② 替群聊中转消息：群里两个成员互相够不着时（跨网段、只有本机跟它们都连得上），本机替它们把消息转一份，最多 3 跳，同一份转过一次就不再转（不来回绕圈）。")}<br />
+              {t("默认打开：两条路都占本机上行带宽 —— 这笔开销该不该出由你定，首次启动就是开的，不想出这笔开销就关掉；对端之间直连得了时，这个开关开不开都一样。关闭会立刻收掉本机正在替别人转的每一条。")}
+            </Hint></label>
             <label class="switch">
               <input
                 id="mRelay"
@@ -720,13 +740,14 @@
               <span class="track"></span>
             </label>
           </div>
-          <p class="shelp">
-            {t("替够不着彼此的设备和同群成员转发数据，会占用本机上行带宽。")}
-          </p>
+          <p class="shelp">{t("本机替够不着彼此的其它设备搬字节、替够不着的同群成员转消息；会占用本机上行带宽")}</p>
         </div>
         <div class="srow">
           <div class="srow-top">
-            <label class="slabel" for="mLocalSend">{t("支持 LocalSend 协议")}</label>
+            <label class="slabel" for="mLocalSend">{t("支持 LocalSend 协议")}<Hint>
+              {t("默认关闭。打开且本机在线时，会加入 UDP 53317 组播，与局域网里的 LocalSend 设备互相发现并收发消息/文件；本机离线时自动停止，关掉后不再监听。")}<br />
+              {t("LocalSend 设备不配对、不进聊天群，只走一对一；文本和图片始终自动接收并显示在会话里，普通文件仍要你确认。")}
+            </Hint></label>
             <label class="switch">
               <input
                 id="mLocalSend"
@@ -741,9 +762,7 @@
               <span class="track"></span>
             </label>
           </div>
-          <p class="shelp">
-            {t("与局域网里的 LocalSend 设备互相发现、互传文件；设备不配对，普通文件仍需确认。")}
-          </p>
+          <p class="shelp">{t("开启后立即生效。53317 被占用时先回落主端口，端口空出后自动接管；不会因此自动关闭。")}</p>
           {#if localSendView}
             <div class="shelp-row">
               <p class="shelp tone-{localSendTone(localSendView.tone)}">
@@ -761,22 +780,19 @@
           {/if}
         </div>
         <div class="srow">
-          <span class="slabel">{t("中转流量")}</span>
+          <span class="slabel">{t("中转流量")}<Hint>
+            {t("本机替别人中转累计搬过的数据量（收发两个方向之和）与连接数 —— 中转方的代价就是上行带宽，这里就是这笔账。")}<br />
+            {t("只统计本机当中转方替别人搬的那部分：替其它设备盲转的字节，以及替群聊转发出去的消息。本机自己发出去、经别人中转，不在这个数里。")}<br />
+            {t("连接数只数盲转的连接（消息中转不算一条连接）。它是落了盘的记录（`config.toml` 的 `relayBytesTotal` / `relayConnsTotal`），重启接着算。")}
+          </Hint></span>
           {#if traffic && (traffic.bytes > 0 || traffic.connections > 0)}
             <p class="shelp">
-              {t(
-                "本机替别人中转累计 {size}{conn}（只算本机当中转方替别人搬的那部分，重启接着算）。",
-                {
-                  size: formatFileSize(traffic.bytes),
-                  conn:
-                    traffic.connections > 0
-                      ? " · " + t("{n} 条连接", { n: traffic.connections })
-                      : "",
-                },
-              )}
+              {traffic.connections > 0
+                ? t("累计 {size} · {n} 条连接", { size: formatFileSize(traffic.bytes), n: traffic.connections })
+                : t("累计 {size}", { size: formatFileSize(traffic.bytes) })}
             </p>
           {:else}
-            <p class="shelp">{t("还没有中转流量。")}</p>
+            <p class="shelp">{t("还没有替别人中转 —— 有设备借本机中转之后才会有")}</p>
           {/if}
         </div>
       </div>
@@ -820,22 +836,68 @@
            事说第二遍，小字则在出错时和真正的报错抢视线。 -->
       <div class="card gcard">
         <div class="srow">
-          <div class="srow-top">
-            <span class="slabel">{t("当前版本 v{version}", { version: update?.current ?? "…" })}</span>
-            <button
-              class="btn btn-secondary btn-sm"
-              type="button"
-              disabled={checking || updateBusy}
-              onclick={() => void checkUpdateNow()}
-            >
-              {checking ? t("检查中…") : t("检查更新")}
-            </button>
+          <div class="srow-top update-row">
+            <div class="sver-main">
+              <span class="slabel">{t("当前版本")}<Hint>
+                {t("更新包先试 GitHub、连不上或太慢（几 KB/s）自动切 Gitee，两条都是同一个包。")}<br />
+                {t("装之前会校验 sha256 与开发者签名：签名对不上的一律拒装（发布仓被换包也装不进来）。")}<br />
+                {t("桌面端是单文件 exe：更新时用新版本覆盖当前这个文件并自动重启，更新完依旧只有一个 exe（设置、日志、传输记录都在数据目录里，不受影响）。")}<br />
+                {t("安卓端下的是 APK，装的时候系统会弹一次确认 —— 非系统应用不能静默安装。")}
+              </Hint></span>
+              <span class="sver-meta">
+                <span class="sver num">v{update?.current ?? "…"}</span>
+                {#if update && ["checking", "uptodate", "verifying", "applying"].includes(update.phase)}
+                  <span class="sver-status">{updateStatusText(update)}</span>
+                {/if}
+              </span>
+            </div>
+            <div class="sver-side">
+              <button
+                class="btn btn-secondary btn-sm"
+                type="button"
+                disabled={checking || updateBusy}
+                onclick={() => void checkUpdateNow()}
+              >
+                {checking ? t("检查中…") : t("检查更新")}
+              </button>
+              {#if update?.phase === "available"}
+                <button
+                  class="btn btn-primary btn-sm"
+                  type="button"
+                  disabled={upd.isApplying()}
+                  onclick={() => void installUpdateNow()}
+                >
+                  {upd.isApplying() ? t("准备中…") : t("立即更新")}
+                </button>
+              {/if}
+            </div>
           </div>
+          {#if update?.phase === "available"}
+            <p class="shelp">
+              {update.size
+                ? t("有新版 v{version} · {size}", { version: update.version ?? "", size: formatFileSize(update.size) })
+                : t("有新版 v{version}", { version: update.version ?? "" })}
+            </p>
+            <UpdateNotes
+              notes={update.notes}
+              empty={t("下载完会打开系统安装器，需要你确认一次安装（非系统应用不能静默安装）。")}
+            />
+          {/if}
+          {#if update?.phase === "downloading" || update?.phase === "verifying"}
+            <div class="pbar"><i style="width:{updatePct}%"></i></div>
+          {/if}
+          {#if update && (update.phase === "downloading" || update.phase === "error") && updateStatusText(update)}
+            <p class="shelp" class:tone-danger={update.phase === "error"}>
+              {updateStatusText(update)}
+            </p>
+          {/if}
         </div>
         <!-- 项目 GitHub 仓库：与「当前版本」同一张卡，按钮只画 GitHub 商标，地址在下面一行。 -->
         <div class="srow">
           <div class="srow-top">
-            <span class="slabel">{t("GitHub 仓库")}</span>
+            <span class="slabel">{t("GitHub 仓库")}<Hint>
+              {t("在浏览器里打开本项目的 GitHub 仓库（源码、发行版与问题反馈）：{url}", { url: PROJECT_GITHUB_URL })}
+            </Hint></span>
             <button
               class="btn btn-secondary btn-sm"
               type="button"
@@ -847,42 +909,11 @@
           </div>
           <p class="shelp">{PROJECT_GITHUB_URL}</p>
         </div>
-        {#if update?.phase === "available"}
-          <div class="srow">
-            <div class="srow-top">
-              <span class="slabel">v{update.version}{update.size ? ` · ${formatFileSize(update.size)}` : ""}</span>
-              <button
-                class="btn btn-primary btn-sm"
-                type="button"
-                disabled={upd.isApplying()}
-                onclick={() => void installUpdateNow()}
-              >
-                {upd.isApplying() ? t("准备中…") : t("下载并安装")}
-              </button>
-            </div>
-            <UpdateNotes
-              notes={update.notes}
-              empty={t("下载完会打开系统安装器，需要你确认一次安装（非系统应用不能静默安装）。")}
-            />
-          </div>
-        {/if}
-        {#if update?.phase === "downloading" || update?.phase === "verifying"}
-          <div class="srow">
-            <div class="pbar"><i style="width:{updatePct}%"></i></div>
-          </div>
-        {/if}
-        {#if update && updateStatusText(update)}
-          <div class="srow">
-            <p class="shelp" class:tone-danger={update.phase === "error"}>
-              {updateStatusText(update)}
-            </p>
-          </div>
-        {/if}
       </div>
     </div>
 
     {#if blocked.length > 0}
-      <div class="sec">
+      <div class="sec ua-set-sec-gap">
         <div class="card gcard">
           <button
             class="srow srow-link"

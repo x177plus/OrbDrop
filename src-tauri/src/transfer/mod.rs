@@ -10,8 +10,53 @@ pub mod watch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// 全进程同时真正在跑的接收会话上限。
+///
+/// 每个会话内部还会按 `transfer_workers`（1..=8）并行拉块；如果不限制会话数，多台设备
+/// 同时推大目录时连接/句柄/磁盘队列会相乘。超出的会话在 `download::spawn` 里排队等位。
+pub(crate) const MAX_RECEIVE_SESSIONS: usize = 2;
+
+/// 同一对端只允许一条接收会话（按 `peer_id` 串行），避免一台设备同时塞多个批次。
+const MAX_RECEIVE_PER_PEER: usize = 1;
+
+static RECEIVE_GLOBAL: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(MAX_RECEIVE_SESSIONS)));
+static RECEIVE_PER_PEER: LazyLock<parking_lot::Mutex<HashMap<String, Arc<Semaphore>>>> =
+    LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+
+/// 一次接收会话持有的槽位：同对端 1 个 + 全局 1 个。
+pub(crate) struct ReceiveSlots {
+    _peer: OwnedSemaphorePermit,
+    _global: OwnedSemaphorePermit,
+}
+
+/// 等待并占用接收槽位。先拿对端槽再拿全局槽，释放由 RAII 自动完成。
+pub(crate) async fn acquire_receive_slots(peer_id: &str) -> ReceiveSlots {
+    let peer_sem = {
+        let mut guard = RECEIVE_PER_PEER.lock();
+        guard
+            .entry(peer_id.to_string())
+            .or_insert_with(|| Arc::new(Semaphore::new(MAX_RECEIVE_PER_PEER)))
+            .clone()
+    };
+    let peer = peer_sem
+        .acquire_owned()
+        .await
+        .expect("receive peer semaphore closed");
+    let global = RECEIVE_GLOBAL
+        .clone()
+        .acquire_owned()
+        .await
+        .expect("receive global semaphore closed");
+    ReceiveSlots {
+        _peer: peer,
+        _global: global,
+    }
+}
 
 use tracing::{debug, info, warn};
 
@@ -36,7 +81,7 @@ pub const INVITE_TTL: Duration = Duration::from_secs(60);
 /// `Missing`），而撤销、收尾、**它那台重启过**、它自己把这条判失败 —— 这四件事在线上长得一模
 /// 一样。特别是"两端都重启过"那条路：接收端会自动来续传（见 `resume_pending`），撞上的正是
 /// 它，写成"已取消"就是一句假话（用户会以为对面点了取消，其实对面只是关了一次应用）。
-pub const SENDER_GONE: &str = "发送方已不再提供这份推送（它可能重启过，也可能已取消）";
+pub const SENDER_GONE: &str = "发送方已不再提供这份文件（它可能重启过，也可能已取消）";
 
 /// 老对端那条 HTTP 邀请请求的**网络**时限（不是"等用户"的时限）。
 ///
@@ -107,13 +152,17 @@ pub enum UploadTarget {
     RootFile(PathBuf),
 }
 
-/// 找到共享项并返回它（上传面只认**开着广播**的共享项）。
+/// 找到共享项并返回它（上传面只认**开着广播**、且允许该设备写回的共享项）。
 ///
 /// 长连接由调用方保证：`/push/upload/invite` 在受理前已经验过 `ws.has_connection(caller)`
 /// （共享项只对长连接设备可见，与 `/dav` 同一口径）。这里不重复查，是因为**续传**也走它 ——
-/// 传到一半长连接抖一下不该把已经开始的落盘判死。共享项关掉广播 = 用户不想再暴露它，
-/// 邀请与续传都必须当场失败。
-fn upload_share(state: &AppState, dest: &UploadDest) -> Result<crate::config::ShareItem, String> {
+/// 传到一半长连接抖一下不该把已经开始的落盘判死。共享项关掉广播、把设备移出范围或把该设备
+/// 设为只读 = 邀请与续传都必须当场失败。
+fn upload_share(
+    state: &AppState,
+    dest: &UploadDest,
+    peer_id: &str,
+) -> Result<(crate::config::ShareItem, crate::config::ShareAccess), String> {
     if !crate::ids::is_segment(&dest.share_id) {
         return Err("上传目标不合法".into());
     }
@@ -126,10 +175,13 @@ fn upload_share(state: &AppState, dest: &UploadDest) -> Result<crate::config::Sh
             .cloned()
     };
     let share = share.ok_or_else(|| "共享项不存在或已关闭广播".to_string())?;
-    if !share.allow_write_back {
+    let access = share
+        .peer_access_for(peer_id)
+        .ok_or_else(|| "共享项不存在或不在共享范围内".to_string())?;
+    if !access.allow_write_back {
         return Err("共享项为只读，已关闭写回".to_string());
     }
-    Ok(share)
+    Ok((share, access))
 }
 
 /// 把 `dest.path` 解析成共享项内的真实上传目标。
@@ -140,8 +192,9 @@ fn upload_share(state: &AppState, dest: &UploadDest) -> Result<crate::config::Sh
 pub fn resolve_upload_target(
     state: &AppState,
     dest: &UploadDest,
+    peer_id: &str,
 ) -> Result<UploadTarget, String> {
-    let share = upload_share(state, dest)?;
+    let (share, access) = upload_share(state, dest, peer_id)?;
     let root = share
         .path
         .canonicalize()
@@ -149,7 +202,7 @@ pub fn resolve_upload_target(
     if !crate::server::safe_relative_share_path(&dest.path) {
         return Err("上传目录不合法".into());
     }
-    if !crate::server::share_rel_path_visible(&dest.path, share.include_hidden) {
+    if !crate::server::share_rel_path_visible(&dest.path, access.include_hidden) {
         return Err("共享项未开启「包含隐藏文件」，不能访问隐藏路径".into());
     }
     let rel = crate::server::normalized_share_path(&dest.path);
@@ -197,8 +250,12 @@ pub fn resolve_upload_target(
 ///
 /// 单文件共享项的根不是目录：它走 [`resolve_upload_target`] 的 `RootFile`，
 /// 这里明确拒绝。
-pub fn resolve_upload_dir(state: &AppState, dest: &UploadDest) -> Result<PathBuf, String> {
-    match resolve_upload_target(state, dest)? {
+pub fn resolve_upload_dir(
+    state: &AppState,
+    dest: &UploadDest,
+    peer_id: &str,
+) -> Result<PathBuf, String> {
+    match resolve_upload_target(state, dest, peer_id)? {
         UploadTarget::Dir(dir) => Ok(dir),
         UploadTarget::RootFile(_) => Err("共享项不是一个目录".into()),
     }
@@ -227,10 +284,15 @@ pub fn create_dirs_within(base: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 邀请到达时的轻量校验：共享项存在、开着广播、目标路径合法。返回共享项显示名。
-pub fn validate_upload_dest(state: &AppState, dest: &UploadDest) -> Result<String, String> {
-    let share = upload_share(state, dest)?;
-    resolve_upload_target(state, dest)?;
+/// 邀请到达时的轻量校验：共享项存在、开着广播、该设备在范围内且有写回权、目标路径合法。
+/// 返回共享项显示名。
+pub fn validate_upload_dest(
+    state: &AppState,
+    dest: &UploadDest,
+    peer_id: &str,
+) -> Result<String, String> {
+    let (share, _) = upload_share(state, dest, peer_id)?;
+    resolve_upload_target(state, dest, peer_id)?;
     Ok(share.name)
 }
 
@@ -242,8 +304,12 @@ pub fn validate_upload_dest(state: &AppState, dest: &UploadDest) -> Result<Strin
 /// 一律拒绝，而不是 `create_dir_all` 跟过去。
 ///
 /// 单文件共享项根（`RootFile`）没有目录要建：返回文件的父目录，父目录必须已经存在。
-pub fn ensure_upload_dir(state: &AppState, dest: &UploadDest) -> Result<PathBuf, String> {
-    let dir = match resolve_upload_target(state, dest)? {
+pub fn ensure_upload_dir(
+    state: &AppState,
+    dest: &UploadDest,
+    peer_id: &str,
+) -> Result<PathBuf, String> {
+    let dir = match resolve_upload_target(state, dest, peer_id)? {
         UploadTarget::RootFile(file) => {
             return file
                 .parent()
@@ -252,7 +318,7 @@ pub fn ensure_upload_dir(state: &AppState, dest: &UploadDest) -> Result<PathBuf,
         }
         UploadTarget::Dir(dir) => dir,
     };
-    let share = upload_share(state, dest)?;
+    let (share, _) = upload_share(state, dest, peer_id)?;
     let root = share
         .path
         .canonicalize()
@@ -481,13 +547,13 @@ fn data_dir_source_allowed(
     mirror_root: &Path,
 ) -> Result<(), String> {
     if crate::unsendable::is_mirror_path(path, mirror_root) && !trusted {
-        return Err("镜像目录（拖放用的本地占位符）不能推送".into());
+        return Err("镜像目录（拖放用的本地占位符）不能发送".into());
     }
     // 数据目录**整棵子树**都不行：只挡"数据目录本身"会漏掉 `credentials.dat` 这类
     // （见 `unsendable::is_own_data_path`），那等于直接把本机凭据推给对端。
     // 写回是唯一例外，而且只放行登记表交回来的那一份副本（`trusted`）。
     if crate::unsendable::is_own_data_path(path, own_data_dir) && !trusted {
-        return Err("OrbDrop 自己的数据目录不能推送（里面是本机的设置与凭据）".into());
+        return Err("OrbDrop 自己的数据目录不能发送（里面是本机的设置与凭据）".into());
     }
     Ok(())
 }
@@ -499,7 +565,7 @@ async fn manifest_for_named_paths_trusting(
     trusted_source: Option<&Path>,
 ) -> Result<PushSource, String> {
     if items.is_empty() {
-        return Err("没有可推送的文件".into());
+        return Err("没有可发送的文件".into());
     }
 
     let name = if items.len() == 1 {
@@ -543,10 +609,10 @@ async fn manifest_for_named_paths_trusting(
             .await
             .map_err(|e| format!("无法访问 {}: {e}", path.display()))?;
         if crate::unsendable::is_link(&meta.file_type()) {
-            return Err(format!("「{base}」是一个链接，不能作为推送源"));
+            return Err(format!("「{base}」是一个链接，不能作为发送源"));
         }
         if crate::unsendable::is_system_name(&base, crate::unsendable::sits_in_volume_root(path)) {
-            return Err(format!("「{base}」是系统自己的目录/文件，不能推送"));
+            return Err(format!("「{base}」是系统自己的目录/文件，不能发送"));
         }
         let trusted = trusted_source.is_some_and(|trusted| same_path(trusted, path));
         data_dir_source_allowed(path, trusted, &own_data_dir, &crate::mirror::root())?;
@@ -941,7 +1007,7 @@ async fn push_paths_with_dest(
     let source =
         manifest_for_named_paths_trusting(&items, trusted_source.as_deref()).await?;
     if source.files.is_empty() {
-        return Err("没有可推送的文件".into());
+        return Err("没有可发送的文件".into());
     }
 
     let (device_id, self_name) = {
@@ -965,7 +1031,7 @@ async fn push_paths_with_dest(
                 .map(|p| p.name)
                 .or_else(|| state.localsend.get(peer_id).map(|p| p.alias))
                 .unwrap_or_else(|| peer_id.clone());
-            let reason = format!("「{name}」已被拉黑，推送未发送");
+            let reason = format!("「{name}」已被拉黑，文件未发送");
             first_reason.get_or_insert(reason.clone());
             targets.push(push_job::BatchTarget {
                 peer_id: peer_id.clone(),
@@ -1014,7 +1080,7 @@ async fn push_paths_with_dest(
                     queued_count += 1;
                     continue;
                 }
-                let reason = format!("「{}」不在网上，推送未发送", peer.name);
+                let reason = format!("「{}」不在网上，文件未发送", peer.name);
                 first_reason.get_or_insert(reason.clone());
                 targets.push(push_job::BatchTarget {
                     peer_id: peer.id.clone(),
@@ -1062,7 +1128,7 @@ async fn push_paths_with_dest(
             pending.push((peer, invite_id));
         } else if let Some(peer) = state.localsend.get(peer_id) {
             if !peer.alive() || peer.ip.is_empty() || peer.port == 0 {
-                let reason = format!("「{}」不在 LocalSend 网上，推送未发送", peer.alias);
+                let reason = format!("「{}」不在 LocalSend 网上，文件未发送", peer.alias);
                 first_reason.get_or_insert(reason.clone());
                 targets.push(push_job::BatchTarget {
                     peer_id: peer.id.clone(),
@@ -1108,10 +1174,10 @@ async fn push_paths_with_dest(
         // 一台都派不出去（上传到共享项 / LocalSend 离线 / 设备不存在）：界面弹一条提示，不建卡片。
         // 单台时沿用原来那句原话，多台时给一句能概括的。
         return Err(if ids.len() == 1 {
-            first_reason.unwrap_or_else(|| "推送未发送".into())
+            first_reason.unwrap_or_else(|| "文件未发送".into())
         } else {
             format!(
-                "所选 {} 台设备都收不了（不在网上或设备不存在），推送未发送",
+                "所选 {} 台设备都收不了（不在网上或设备不存在），文件未发送",
                 ids.len()
             )
         });
@@ -1124,6 +1190,10 @@ async fn push_paths_with_dest(
         skipped: source.skipped,
         per_target_total: source.total,
         dest: dest.clone(),
+        roots: roots
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
         targets,
         last_emit: Instant::now(),
     };
@@ -1240,7 +1310,7 @@ fn spawn_invite_delivery(
     let peer_name = peer.name.clone();
     let paired = state.is_paired(&peer_id);
     if state.is_blocked(&peer_id) {
-        fail_invite(&state, &invite_id, "对方已被拉黑，推送未发送");
+        fail_invite(&state, &invite_id, "对方已被拉黑，文件未发送");
         return;
     }
     crate::task::spawn("push invite", async move {
@@ -1502,7 +1572,7 @@ async fn deliver_invite_http(
         }
         let status = resp.status();
         let msg = format!(
-            "「{}」没能接收这次推送（HTTP {}）",
+            "「{}」没能接收这次发送（HTTP {}）",
             peer.name,
             status.as_u16()
         );
@@ -1558,7 +1628,7 @@ fn cancel_push_with(
     let job = state
         .push
         .job(invite_id)
-        .ok_or_else(|| "推送不存在".to_string())?;
+        .ok_or_else(|| "文件发送不存在".to_string())?;
     // 排队中的目标还没把邀请发给对端：只在本机撤掉，别凭空给对端发一条它不认识的取消。
     let queued = state
         .push
@@ -1613,7 +1683,7 @@ pub fn cancel_push_batch_with(
     let targets = state
         .push
         .batch_targets(batch_id)
-        .ok_or_else(|| "推送不存在".to_string())?;
+        .ok_or_else(|| "文件发送不存在".to_string())?;
     for target in targets {
         if target.transport == crate::config::PeerTransport::LocalSend {
             crate::localsend::client::cancel(state, &target.invite_id);
@@ -1688,7 +1758,7 @@ fn same_manifest(fresh: &PushSource, job: &PushJob) -> bool {
 /// 新增（目录）都对不上 → 这条排队推送取消（调用方落「源文件已变化，本机已取消」）。
 async fn validate_queued_job(job: &PushJob) -> Result<PushSource, String> {
     if job.items.is_empty() || job.manifest.is_empty() {
-        return Err("排队推送缺少源清单".into());
+        return Err("排队的文件发送缺少清单".into());
     }
     let fresh = manifest_for_named_paths(&job.items).await?;
     if !same_manifest(&fresh, job) {
@@ -1859,7 +1929,7 @@ pub fn accept_invite(
         let inbound = state.push.inbound.lock();
         let inv = inbound
             .get(invite_id)
-            .ok_or_else(|| "推送不存在或已超时".to_string())?;
+            .ok_or_else(|| "文件发送不存在或已超时".to_string())?;
         // 重复点击/重复触发「接收」已经是同一条活动接收：直接成功返回，不重新校验、
         // 不再次 put_pending、不启动第二条下载（否则第二条会失败并把第一条从 inbound 清掉）。
         if inv.accepted {
@@ -1904,10 +1974,10 @@ pub fn accept_invite(
     if let Some(dest) = invite.dest.clone() {
         // 共享项目录：逐段校验 + 建目录（不跟随链接），建完 `resolve_upload_conflicts` 才有东西可查。
         // 单文件共享项根不是目录：目标就是那个文件本身，只允许一个清单项，不做改名/跳过。
-        let target = resolve_upload_target(&state, &dest)?;
+        let target = resolve_upload_target(&state, &dest, &sender_id)?;
         if matches!(&target, UploadTarget::Dir(_)) {
-            let share = upload_share(&state, &dest)?;
-            if !share.include_hidden {
+            let (_share, access) = upload_share(&state, &dest, &sender_id)?;
+            if !access.include_hidden {
                 if let Some(hidden) = invite
                     .files
                     .iter()
@@ -1920,7 +1990,7 @@ pub fn accept_invite(
                 }
             }
         }
-        let dir = ensure_upload_dir(&state, &dest)?;
+        let dir = ensure_upload_dir(&state, &dest, &sender_id)?;
         let policy = conflict.unwrap_or_default();
         match target {
             UploadTarget::RootFile(_) => {
@@ -1975,7 +2045,7 @@ pub fn accept_invite(
     {
         let mut inbound = state.push.inbound.lock();
         let Some(inv) = inbound.get_mut(invite_id) else {
-            return Err("推送已被取消".into());
+            return Err("文件发送已被取消".into());
         };
         if inv.accepted {
             return Ok(());
@@ -2315,7 +2385,7 @@ pub fn apply_push_states(
                     Some(
                         s.reason
                             .clone()
-                            .unwrap_or_else(|| "对方拒绝了这次推送".into()),
+                            .unwrap_or_else(|| "对方拒绝了这次发送".into()),
                     ),
                     true,
                 );
@@ -2382,11 +2452,8 @@ mod tests {
     use super::*;
     use tokio::sync::mpsc;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_manifest_{tag}_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("manifest_{tag}"))
     }
 
     /// 镜像/数据目录这两个闸门只有**登记过的那一份写回源**能过；普通文件照旧放行，
@@ -2402,7 +2469,8 @@ mod tests {
             "登记过的镜像副本是写回的唯一例外"
         );
 
-        let normal = temp_dir("guard_normal").join("a.txt");
+        let normal_root = temp_dir("guard_normal");
+        let normal = normal_root.join("a.txt");
         assert!(data_dir_source_allowed(&normal, false, &root, &mirror).is_ok());
 
         std::fs::remove_dir_all(&root).unwrap();
@@ -2414,10 +2482,9 @@ mod tests {
         let dir = temp_dir(tag);
         let share = dir.join("share");
         std::fs::create_dir_all(&share).unwrap();
-        let state = Arc::new(AppState::new(
-            crate::config::test_config(),
-            dir.join("config.toml"),
-        ));
+        let app = AppState::new(crate::config::test_config(), dir.join("config.toml"));
+        app.hold_test_dir(dir.clone());
+        let state = Arc::new(app);
         state.config.lock().shares.push(crate::config::ShareItem {
             id: "share-1".into(),
             name: "共享项".into(),
@@ -2426,8 +2493,9 @@ mod tests {
             broadcast_enabled: true,
             include_hidden: false,
             allow_write_back: true,
+            peer_access: None,
         });
-        (state, dir)
+        (state, dir.pathbuf())
     }
 
     fn upload_dest(path: &str) -> UploadDest {
@@ -2470,18 +2538,57 @@ mod tests {
     #[test]
     fn upload_dir_cannot_escape_the_share() {
         let (state, dir) = upload_state("upload_escape");
-        assert!(resolve_upload_dir(&state, &upload_dest("../outside")).is_err());
-        assert!(resolve_upload_dir(&state, &upload_dest("ok/../outside")).is_err());
+        assert!(resolve_upload_dir(&state, &upload_dest("../outside"), "peer-t").is_err());
+        assert!(resolve_upload_dir(&state, &upload_dest("ok/../outside"), "peer-t").is_err());
 
-        let made = ensure_upload_dir(&state, &upload_dest("sub/dir")).unwrap();
+        let made = ensure_upload_dir(&state, &upload_dest("sub/dir"), "peer-t").unwrap();
         assert!(made.is_dir(), "不存在的目标目录要逐段建出来");
         assert!(made.starts_with(dir.join("share").canonicalize().unwrap()));
 
         // 同名文件挡在路径上：不能把它当成目录继续建。
         std::fs::write(dir.join("share").join("blocked"), b"x").unwrap();
-        assert!(ensure_upload_dir(&state, &upload_dest("blocked")).is_err());
+        assert!(ensure_upload_dir(&state, &upload_dest("blocked"), "peer-t").is_err());
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 上传落点按设备鉴权：范围外设备不可见、只读设备不能上传、含隐藏按设备生效。
+    #[test]
+    fn upload_respects_per_device_scope_write_back_and_hidden() {
+        let (state, dir) = upload_state("upload_scope");
+        state.config.lock().shares[0].peer_access = Some(vec![
+            crate::config::SharePeerGrant {
+                peer_id: "peer-w".into(),
+                allow_write_back: true,
+                include_hidden: false,
+            },
+            crate::config::SharePeerGrant {
+                peer_id: "peer-r".into(),
+                allow_write_back: false,
+                include_hidden: false,
+            },
+        ]);
+        let root = upload_dest("");
+        assert!(validate_upload_dest(&state, &root, "peer-w").is_ok());
+        let err = validate_upload_dest(&state, &root, "peer-r").unwrap_err();
+        assert!(err.contains("只读"), "只读设备要明确报只读: {err}");
+        let err = validate_upload_dest(&state, &root, "peer-x").unwrap_err();
+        assert!(err.contains("不在共享范围"), "范围外设备不可见: {err}");
+
+        let hidden = upload_dest(".env");
+        assert!(
+            validate_upload_dest(&state, &hidden, "peer-w").is_err(),
+            "默认不含隐藏时不能上传到隐藏路径"
+        );
+        state.config.lock().shares[0].peer_access.as_mut().unwrap()[0].include_hidden = true;
+        assert!(
+            validate_upload_dest(&state, &hidden, "peer-w").is_ok(),
+            "该设备开含隐藏后可以写到隐藏路径"
+        );
+        let err = validate_upload_dest(&state, &hidden, "peer-r").unwrap_err();
+        assert!(err.contains("只读"), "只读设备即使没隐藏问题也先被写回拦住: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 共享根本身是一个文件时，`dest.path == ""` 表示“覆盖这个文件本身”，不是“写进
@@ -2496,20 +2603,20 @@ mod tests {
         let canonical = share.canonicalize().unwrap();
 
         assert_eq!(
-            resolve_upload_target(&state, &dest).unwrap(),
+            resolve_upload_target(&state, &dest, "peer-t").unwrap(),
             UploadTarget::RootFile(canonical.clone())
         );
-        assert!(resolve_upload_dir(&state, &dest).is_err(), "文件根不是目录");
+        assert!(resolve_upload_dir(&state, &dest, "peer-t").is_err(), "文件根不是目录");
         assert_eq!(
-            ensure_upload_dir(&state, &dest).unwrap(),
+            ensure_upload_dir(&state, &dest, "peer-t").unwrap(),
             canonical.parent().unwrap().to_path_buf(),
             "文件根没有目录要建，只返回父目录"
         );
-        assert_eq!(validate_upload_dest(&state, &dest).unwrap(), "共享项");
+        assert_eq!(validate_upload_dest(&state, &dest, "peer-t").unwrap(), "共享项");
 
         let mut sub = dest;
         sub.path = "sub".into();
-        assert!(resolve_upload_target(&state, &sub).is_err());
+        assert!(resolve_upload_target(&state, &sub, "peer-t").is_err());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2710,7 +2817,7 @@ mod tests {
         let dir = temp_dir("denied_root");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-        let Err(err) = manifest_for_paths(&[dir.clone()]).await else {
+        let Err(err) = manifest_for_paths(&[dir.pathbuf()]).await else {
             panic!("源目录读不到必须整条失败");
         };
         assert!(err.contains("读取目录失败"), "实际：{err}");
@@ -2733,7 +2840,7 @@ mod tests {
             return;
         }
 
-        let source = manifest_for_paths(&[dir.clone()]).await.unwrap();
+        let source = manifest_for_paths(&[dir.pathbuf()]).await.unwrap();
         assert_eq!(source.skipped, 1);
         assert_eq!(source.files.len(), 1);
         assert!(source.is_dir, "有清单的推送才是目录语义");
@@ -2915,13 +3022,10 @@ mod tests {
 
     /// 一台临时状态：对账的落账要真的批次与真的 store。
     fn reconcile_state() -> Arc<AppState> {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_push_reconcile_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Arc::new(AppState::new(
-            crate::config::Config::default(),
-            dir.join("config.toml"),
-        ))
+        let dir = crate::test_support::TestDir::new("push_reconcile");
+        let state = AppState::new(crate::config::Config::default(), dir.join("config.toml"));
+        state.hold_test_dir(dir);
+        Arc::new(state)
     }
 
     fn batch_with(targets: Vec<push_job::BatchTarget>) -> push_job::PushBatch {
@@ -2932,6 +3036,7 @@ mod tests {
             skipped: 0,
             per_target_total: 10,
             dest: None,
+            roots: Vec::new(),
             targets,
             last_emit: Instant::now(),
         }

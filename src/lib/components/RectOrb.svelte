@@ -84,8 +84,10 @@
 
   /** 与 `main.css` 的 `--rq-flip` 同一个数：整卡翻页动画的时长。 */
   const FLIP_MS = 400;
-  /** 滚轮累积到这么多像素才翻页（原型同值）：先让列表自己滚，到底/到顶才换页。 */
-  const FLIP_AT = 40;
+  /** 到边后累积到这么多像素才翻页：先让列表自己滚，到底/到顶再滚一段才换页。 */
+  const FLIP_AT = 80;
+  /** 连续滚轮/触控板惯性按手势间隔：到边后停手超过这么久，下一次滚动才算新的「到边再滚」。 */
+  const WHEEL_GESTURE_GAP_MS = 260;
   /**
    * “滚到底”的判定余量（px）。
    *
@@ -132,6 +134,10 @@
   let lastWheelDir = 0;
   let locking = false;
   let rafId: number | null = null;
+  /** 一轮连续滚轮/触控板手势：这轮里滚过列表后，到边的剩余惯性不再翻页；一轮最多翻一页。 */
+  let wheelGestureTimer: ReturnType<typeof setTimeout> | null = null;
+  let wheelGestureScrolled = false;
+  let wheelGestureFlipped = false;
   /** 每一页列表的滚动目标（缓动滚动的落点）；`scrollers` 与它同下标。 */
   const targets: number[] = [];
   let rowStep = 33;   // 行高 + 行距，挂载时从 CSS 变量读（原型同样是从 `--rq-row-*` 算）
@@ -276,9 +282,27 @@
     if (acc >= FLIP_AT) {
       acc = 0;
       locking = true;
+      wheelGestureFlipped = true;
       lockTimer = window.setTimeout(() => { locking = false; lockTimer = null; }, LOCK_MS);
       void goto(idx + dir, dir);
     }
+  }
+
+  /** 标记滚轮事件：同一轮连续事件共用一个手势；停手超过间隔才开下一轮。 */
+  function noteWheelGesture() {
+    if (wheelGestureTimer !== null) {
+      clearTimeout(wheelGestureTimer);
+    } else {
+      wheelGestureScrolled = false;
+      wheelGestureFlipped = false;
+    }
+    wheelGestureTimer = window.setTimeout(() => {
+      wheelGestureTimer = null;
+      wheelGestureScrolled = false;
+      wheelGestureFlipped = false;
+      acc = 0;
+      lastDir = 0;
+    }, WHEEL_GESTURE_GAP_MS);
   }
 
   function normDelta(e: WheelEvent) {
@@ -295,6 +319,7 @@
     if (!el) return;
     const d = normDelta(e);
     const dir = d > 0 ? 1 : -1;
+    noteWheelGesture();
     const max = maxScroll(el);
     // 缓动滚动仍在跑时，target 是“这次要滚到哪”，不是当前视口。没有动画时
     // 以真实 scrollTop 为锚点；反向时取消旧动画并重锚，避免上一次向下的
@@ -313,6 +338,7 @@
       const next = Math.min(max, Math.max(0, target + d));
       targets[idx] = next;
       lastWheelDir = dir;
+      wheelGestureScrolled = true;
       acc = 0;
       lastDir = 0;
       if (REDUCED) {
@@ -324,6 +350,13 @@
       return;
     }
     lastWheelDir = 0;
+    // 阻尼：这一段手势已经把列表滚到了边（比如刚把最后一项滚出来），
+    // 剩下的惯性不再顺势翻页；停手后再滚一次才换页。同一手势最多翻一页。
+    if (wheelGestureScrolled || wheelGestureFlipped) {
+      acc = 0;
+      lastDir = 0;
+      return;
+    }
     queueFlip(dir, d);
   }
 
@@ -499,6 +532,7 @@
     if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
     if (flipTimer !== null) { clearTimeout(flipTimer); flipTimer = null; }
     if (lockTimer !== null) { clearTimeout(lockTimer); lockTimer = null; }
+    if (wheelGestureTimer !== null) { clearTimeout(wheelGestureTimer); wheelGestureTimer = null; }
   });
 </script>
 

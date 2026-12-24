@@ -834,6 +834,10 @@ async fn events_ws_handler(
 
 /// 起监听。**真实用法**：绑 `0.0.0.0` —— 对端要能拨进来。
 pub async fn start_server(state: Arc<AppState>, base_port: u16) -> Result<u16, String> {
+    // 测量模式强制只绑回环：资源采样脚本不应把临时实例暴露到局域网。
+    if crate::config::measure_mode() {
+        return start_server_at(state, base_port, IpAddr::V4(Ipv4Addr::LOCALHOST)).await;
+    }
     start_server_at(state, base_port, IpAddr::V4(Ipv4Addr::UNSPECIFIED)).await
 }
 
@@ -938,25 +942,26 @@ mod tests {
     use crate::state::AppState;
     use reqwest::StatusCode;
 
-    fn temp_share_dir() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("orbdrop_test_{}", uuid::Uuid::new_v4()));
+    fn temp_share_dir() -> crate::test_support::TestDir {
+        let dir = crate::test_support::TestDir::new("test");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("hello.txt"), b"hello world").unwrap();
         std::fs::write(dir.join("sub").join("nested.txt"), b"nested content").unwrap();
         dir
     }
 
-    fn make_state(root: std::path::PathBuf) -> Arc<AppState> {
+    fn make_state(root: impl AsRef<std::path::Path>) -> Arc<AppState> {
         // 身份走 `test_config`：`Config::default()` 的设备名就是本机名（见那一份说明）。
         let mut config = test_config();
-        let share = ShareItem::new(root);
+        let share = ShareItem::new(root.as_ref().to_path_buf());
         config.shares.push(share);
-        let config_path =
-            std::env::temp_dir().join(format!("orbdrop_test_config_{}.toml", uuid::Uuid::new_v4()));
-        Arc::new(AppState::new(config, config_path))
+        let cfg = crate::test_support::TestFile::new("test_config", "config.toml");
+        let state = AppState::new(config, cfg.pathbuf());
+        state.hold_test_dir(cfg.guard());
+        Arc::new(state)
     }
 
-    async fn start_test_server() -> (Arc<AppState>, u16, std::path::PathBuf) {
+    async fn start_test_server() -> (Arc<AppState>, u16, crate::test_support::TestDir) {
         let root = temp_share_dir();
         let state = make_state(root.clone());
         let port = start_server_loopback(state.clone(), 3990)
@@ -1305,9 +1310,8 @@ mod tests {
         let mut config = test_config();
         config.localsend_enabled = true;
         let name = config.device_name.clone();
-        let config_path =
-            std::env::temp_dir().join(format!("orbdrop_ls_cfg_{}.toml", uuid::Uuid::new_v4()));
-        let state = Arc::new(AppState::new(config, config_path));
+        let cfg = crate::test_support::TestFile::new("ls_cfg", "config.toml");
+        let state = Arc::new(AppState::new(config, cfg.pathbuf()));
         let port = start_server_loopback(state.clone(), 4390)
             .await
             .expect("server start");
@@ -1377,16 +1381,14 @@ mod tests {
     /// 用回环明文（同一套公开路由），证明会话、token、流式写盘这条链路是通的。
     #[tokio::test]
     async fn localsend_prepare_upload_round_trip() {
-        let download =
-            std::env::temp_dir().join(format!("orbdrop_ls_dl_{}", uuid::Uuid::new_v4()));
+        let download = crate::test_support::TestDir::new("ls_dl");
         std::fs::create_dir_all(&download).unwrap();
         let mut config = test_config();
         config.localsend_enabled = true;
-        config.download_dir = download.clone();
+        config.download_dir = download.pathbuf();
         config.device_subdir = false;
-        let config_path =
-            std::env::temp_dir().join(format!("orbdrop_ls_cfg_{}.toml", uuid::Uuid::new_v4()));
-        let state = Arc::new(AppState::new(config, config_path));
+        let cfg = crate::test_support::TestFile::new("ls_cfg", "config.toml");
+        let state = Arc::new(AppState::new(config, cfg.pathbuf()));
         let port = start_server_loopback(state.clone(), 4391)
             .await
             .expect("server start");
@@ -1467,7 +1469,7 @@ mod tests {
     /// 文本消息**始终自动落进会话**：不建 pending、不需要用户点接收。
     #[tokio::test]
     async fn localsend_auto_accepts_text_into_the_conversation() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_ls_text_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("ls_text");
         std::fs::create_dir_all(&dir).unwrap();
         let mut config = test_config();
         config.localsend_enabled = true;
@@ -1533,7 +1535,7 @@ mod tests {
     /// 整批图片自动接收：返回上传 token，收完后落成图片消息（不是文件卡）。
     #[tokio::test]
     async fn localsend_auto_accepts_images_as_messages() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_ls_img_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("ls_img");
         std::fs::create_dir_all(&dir).unwrap();
         let mut config = test_config();
         config.localsend_enabled = true;
@@ -1615,17 +1617,14 @@ mod tests {
     /// id 的“第二台设备”。
     #[tokio::test]
     async fn localsend_inbound_identity_reuses_the_discovered_endpoint() {
-        let download =
-            std::env::temp_dir().join(format!("orbdrop_ls_id_{}", uuid::Uuid::new_v4()));
+        let download = crate::test_support::TestDir::new("ls_id");
         std::fs::create_dir_all(&download).unwrap();
         let mut config = test_config();
         config.localsend_enabled = true;
-        config.download_dir = download.clone();
+        config.download_dir = download.pathbuf();
         config.device_subdir = false;
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_ls_id_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let cfg = crate::test_support::TestFile::new("ls_id_cfg", "config.toml");
+        let state = Arc::new(AppState::new(config, cfg.pathbuf()));
         let port = start_server_loopback(state.clone(), 4397)
             .await
             .expect("server start");
@@ -1723,10 +1722,8 @@ mod tests {
     /// 两个 `AppState` 在同一进程里，接收端仍走真实的 HTTPS 服务与同一套会话/token。
     #[tokio::test]
     async fn localsend_outbound_round_trip() {
-        let download =
-            std::env::temp_dir().join(format!("orbdrop_ls_out_{}", uuid::Uuid::new_v4()));
-        let src_dir =
-            std::env::temp_dir().join(format!("orbdrop_ls_src_{}", uuid::Uuid::new_v4()));
+        let download = crate::test_support::TestDir::new("ls_out");
+        let src_dir = crate::test_support::TestDir::new("ls_src");
         std::fs::create_dir_all(&download).unwrap();
         std::fs::create_dir_all(&src_dir).unwrap();
         let src = src_dir.join("hello.txt");
@@ -1734,22 +1731,18 @@ mod tests {
 
         let mut rcfg = test_config();
         rcfg.localsend_enabled = true;
-        rcfg.download_dir = download.clone();
+        rcfg.download_dir = download.pathbuf();
         rcfg.device_subdir = false;
-        let receiver = Arc::new(AppState::new(
-            rcfg,
-            std::env::temp_dir().join(format!("orbdrop_ls_rcv_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let rcfg_file = crate::test_support::TestFile::new("ls_rcv_cfg", "config.toml");
+        let receiver = Arc::new(AppState::new(rcfg, rcfg_file.pathbuf()));
         let rport = start_server_loopback(receiver.clone(), 4392)
             .await
             .expect("receiver server start");
 
         let mut scfg = test_config();
         scfg.localsend_enabled = true;
-        let sender = Arc::new(AppState::new(
-            scfg,
-            std::env::temp_dir().join(format!("orbdrop_ls_snd_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let scfg_file = crate::test_support::TestFile::new("ls_snd_cfg", "config.toml");
+        let sender = Arc::new(AppState::new(scfg, scfg_file.pathbuf()));
 
         // 同一进程共用 identity.pem：指纹一致；这里只手动塞一条“对端”行，不经过发现。
         let fp = crate::net::local_fingerprint().unwrap().to_ascii_lowercase();
@@ -1825,7 +1818,7 @@ mod tests {
     /// 出站文本：官方形状（`preview`）→ 接收端自动接收并落进会话。
     #[tokio::test]
     async fn localsend_outbound_text_uses_preview_and_lands_in_the_conversation() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_ls_txt_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("ls_txt");
         std::fs::create_dir_all(&dir).unwrap();
         let mut rcfg = test_config();
         rcfg.localsend_enabled = true;
@@ -1882,8 +1875,7 @@ mod tests {
     /// 这里直接盯 lane：同一台设备的 job 不重叠，接收端看到的顺序与发送顺序一致。
     #[tokio::test]
     async fn localsend_outbound_text_is_serialized_per_peer() {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_ls_serial_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("ls_serial");
         std::fs::create_dir_all(&dir).unwrap();
         let mut rcfg = test_config();
         rcfg.localsend_enabled = true;
@@ -1982,7 +1974,7 @@ mod tests {
     /// 出站图片：LocalSend 文件传输 → 接收端自动接收为图片消息（无文件卡）。
     #[tokio::test]
     async fn localsend_outbound_image_lands_as_an_image_message() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_ls_oimg_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("ls_oimg");
         std::fs::create_dir_all(&dir).unwrap();
         let mut rcfg = test_config();
         rcfg.localsend_enabled = true;

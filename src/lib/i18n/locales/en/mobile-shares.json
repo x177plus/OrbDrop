@@ -34,5 +34,15 @@
   "复制手机上的完整路径。": "Copy the full path on this device.",
   "从手机磁盘上删除这一项，无法恢复。": "Delete this item from your phone's disk. This can't be undone.",
   "切换「包含隐藏文件」": "Toggle “Include hidden files”",
-  "开启后，点开头的隐藏文件/目录也会出现在远程浏览、下载链接、WebDAV 和上传中。": "When on, dot-prefixed hidden files and folders also appear in remote browsing, download links, WebDAV and uploads."
+  "开启后，点开头的隐藏文件/目录也会出现在远程浏览、下载链接、WebDAV 和上传中。": "When on, dot-prefixed hidden files and folders also appear in remote browsing, download links, WebDAV and uploads.",
+  "仅指定设备 · {n} 台": "Selected devices only · {n}",
+  "切换失败": "Could not change setting",
+  "移动共享项": "Move shared item",
+  "在本机共享列表里往前移一位。": "Move up one place in the shared list.",
+  "在本机共享列表里往后移一位。": "Move down one place in the shared list.",
+  "停止向长连接设备广播这一项。": "Stop broadcasting this item to live-connected devices.",
+  "打开广播后，长连接设备才能看到并下载。": "Turn on broadcasting so live-connected devices can see and download it.",
+  "复制本机地址": "Copy local address",
+  "复制本机地址 {addr}": "Copy local address {addr}",
+  "点击复制": "Tap to copy"
 }

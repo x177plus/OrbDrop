@@ -105,6 +105,26 @@ impl PeerTransport {
     }
 }
 
+/// 共享项对某一台设备的授权（仅在 `ShareItem::peer_access` 为 `Some` 时生效）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharePeerGrant {
+    pub peer_id: String,
+    /// 允许这台设备上传 / 删除 / WebDAV 写回（默认允许，保持旧行为）。
+    #[serde(default = "default_allow_write_back")]
+    pub allow_write_back: bool,
+    /// 允许这台设备看到点开头的隐藏项（默认关；只有显式打开的设备才看得到）。
+    #[serde(default)]
+    pub include_hidden: bool,
+}
+
+/// 一台对端对某个共享项实际生效的权限（`Caller::access_to` 与 watcher 共用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShareAccess {
+    pub allow_write_back: bool,
+    pub include_hidden: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareItem {
@@ -126,6 +146,12 @@ pub struct ShareItem {
     /// 都在服务端拦截。本机自己的操作不受影响。
     #[serde(default = "default_allow_write_back")]
     pub allow_write_back: bool,
+    /// 指定设备范围：`None` = 所有处于长连接的已配对设备（旧行为）；
+    /// `Some(list)` = 仅列表里的设备可见（仍需长连接），每台各自带写回 / 隐藏文件权限。
+    ///
+    /// 旧配置没有这一项时按 `None` 读；`Some(vec![])` 是合法状态（指定了设备但一台都没选）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_access: Option<Vec<SharePeerGrant>>,
 }
 
 /// 本机为"直连够不着的对端"开好的**中转端点**（F-106）。
@@ -1404,6 +1430,21 @@ pub fn data_dir() -> PathBuf {
         .join("OrbDrop")
 }
 
+/// 测量模式能力标记：资源采样脚本启动前会在 exe 字节里查找它，运行时再与
+/// `measure-state.json` 的 `capability` 字段核对。测量隔离契约变化（不兼容）时必须递增。
+pub const MEASURE_CAPABILITY: &str = "orbdrop-measure-capability-v2";
+
+/// 资源采样脚本使用的测量模式（`ORBDROP_MEASURE_MODE=1`）。
+///
+/// 开启后只影响自动采样场景的隔离性：服务只监听回环、跳过真实 BC 配置预写/清理、
+/// 不写系统自启动项、不注册镜像 CFAPI 同步根、不注册系统全局快捷键、不清理普通用户
+/// 粘贴暂存目录、不启动自动更新与局域网发现等后台网络任务。默认关闭，正常启动行为不变。
+pub fn measure_mode() -> bool {
+    std::env::var("ORBDROP_MEASURE_MODE")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
 /// 原子写：先写同目录的临时文件，再 `rename` 覆盖目标。
 ///
 /// 写到一半被打断（崩溃、断电、被杀）**不会**留下半截目标文件 —— 凭据文件和 BC 的
@@ -1904,6 +1945,35 @@ pub fn register_share(shares: &mut Vec<ShareItem>, item: ShareItem) -> (bool, Sh
     }
 }
 
+/// 按给定 id 顺序重排共享项（本机列表的拖动/上下移）。
+///
+/// `ids` 必须是当前 `shares` 的一个**排列**：数量一致、不重复、每一条都在库里。
+/// 对不上（排序期间别处新增或移除了共享项）就原样不动并报错，由界面重新拉取后再来 ——
+/// 不做「尽量排」，否则并发添加的新项会被悄悄漏掉或挤掉。
+pub fn reorder_shares(shares: &mut Vec<ShareItem>, ids: &[String]) -> Result<(), String> {
+    if ids.len() != shares.len() {
+        return Err("共享项列表已变化，请重试".into());
+    }
+    let mut seen: HashSet<&str> = HashSet::with_capacity(ids.len());
+    for id in ids {
+        if !seen.insert(id.as_str()) {
+            return Err("共享项列表已变化，请重试".into());
+        }
+    }
+    if !shares.iter().all(|s| seen.contains(s.id.as_str())) {
+        return Err("共享项列表已变化，请重试".into());
+    }
+    let mut ordered = Vec::with_capacity(shares.len());
+    for id in ids {
+        // 上面的校验已经保证每条 id 都在库里且不重复；这里仍按查到的位置取，避免 unwrap。
+        if let Some(pos) = shares.iter().position(|s| s.id == *id) {
+            ordered.push(shares.remove(pos));
+        }
+    }
+    *shares = ordered;
+    Ok(())
+}
+
 /// 丢掉设备 id 不合法（不是单一安全路径段）的地址簿行。
 ///
 /// 这些 id 全是对端自报的（配对请求 / 邀请 / mDNS 公告）；合法值只有本机生成的 UUID 一种
@@ -1992,7 +2062,38 @@ impl ShareItem {
             broadcast_enabled: false,
             include_hidden: false,
             allow_write_back: true,
+            peer_access: None,
         }
+    }
+
+    /// 共享项级口径（「所有设备」模式统一权限；本机回环也读这一份做隐藏过滤）。
+    pub fn default_access(&self) -> ShareAccess {
+        ShareAccess {
+            allow_write_back: self.allow_write_back,
+            include_hidden: self.include_hidden,
+        }
+    }
+
+    /// 这台对端对共享项的有效权限；`None` = 不在可见范围内。
+    ///
+    /// `peer_access == None` 时所有对端共用共享项级权限（旧行为）；
+    /// `Some(list)` 时只认列表里的条目，列表外的一律不可见。
+    pub fn peer_access_for(&self, peer_id: &str) -> Option<ShareAccess> {
+        match &self.peer_access {
+            None => Some(self.default_access()),
+            Some(grants) => grants
+                .iter()
+                .find(|grant| grant.peer_id == peer_id)
+                .map(|grant| ShareAccess {
+                    allow_write_back: grant.allow_write_back,
+                    include_hidden: grant.include_hidden,
+                }),
+        }
+    }
+
+    /// 是否处于「仅指定设备」模式（含选空）。
+    pub fn scoped_to_devices(&self) -> bool {
+        self.peer_access.is_some()
     }
 }
 
@@ -2006,6 +2107,41 @@ mod tests {
     fn toggle_shortcut_defaults_when_missing() {
         let config: Config = toml::from_str("deviceId = \"device-1\"\n").unwrap();
         assert_eq!(config.toggle_shortcut, default_toggle_shortcut());
+    }
+
+    /// 指定设备范围与权限：旧配置缺省为 `None`（所有设备）；`Some` 列表逐台落盘并原样读回。
+    #[test]
+    fn share_peer_access_defaults_and_roundtrips() {
+        let mut share = ShareItem::new(PathBuf::from("C:/share"));
+        assert_eq!(share.peer_access, None, "旧配置/新共享项默认共享给所有设备");
+        assert_eq!(
+            share.peer_access_for("any-peer"),
+            Some(share.default_access()),
+            "未指定设备时所有对端共用共享项级权限"
+        );
+
+        share.peer_access = Some(vec![SharePeerGrant {
+            peer_id: "peer-a".into(),
+            allow_write_back: false,
+            include_hidden: true,
+        }]);
+        let raw = toml::to_string(&share).unwrap();
+        let back: ShareItem = toml::from_str(&raw).unwrap();
+        assert_eq!(back.peer_access, share.peer_access, "按设备授权跨重启保留");
+        assert_eq!(
+            back.peer_access_for("peer-a"),
+            Some(ShareAccess {
+                allow_write_back: false,
+                include_hidden: true
+            })
+        );
+        assert_eq!(back.peer_access_for("peer-b"), None, "列表外的设备不可见");
+
+        share.peer_access = Some(vec![]);
+        let raw = toml::to_string(&share).unwrap();
+        let back: ShareItem = toml::from_str(&raw).unwrap();
+        assert_eq!(back.peer_access, Some(vec![]), "选空也是一种合法的仅指定设备状态");
+        assert!(back.scoped_to_devices());
     }
 
     /// F-71：拉黑名单缺省为空、按 id 覆盖/解除；旧配置没有这一项也能正常解析。
@@ -2055,7 +2191,7 @@ mod tests {
     #[test]
     fn private_atomic_write_is_0600() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("orbdrop_priv_{}", Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("priv");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("identity.pem");
         write_atomic_private(&path, b"secret").unwrap();
@@ -2070,7 +2206,7 @@ mod tests {
     /// 而父目录与子目录是两条不同的共享项，不能误判成重复。
     #[test]
     fn find_share_by_path_dedupes_by_path_not_spelling() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_dedupe_{}", Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("cfg_dedupe");
         let inner = dir.join("inner");
         std::fs::create_dir_all(&inner).unwrap();
         let shares = vec![ShareItem {
@@ -2081,6 +2217,7 @@ mod tests {
             broadcast_enabled: false,
             include_hidden: false,
             allow_write_back: true,
+            peer_access: None,
         }];
 
         assert!(find_share_by_path(&shares, &inner).is_some(), "同一条路径");
@@ -2120,6 +2257,7 @@ mod tests {
             broadcast_enabled: false,
             include_hidden: false,
             allow_write_back: true,
+            peer_access: None,
         }];
         assert!(
             find_share_by_path(&stale, &gone).is_some(),
@@ -2139,7 +2277,7 @@ mod tests {
     /// 再留着那几条重复。
     #[test]
     fn load_config_drops_duplicate_share_paths() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_dupshares_{}", Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("dupshares");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         std::fs::write(
@@ -2193,7 +2331,7 @@ mod tests {
     /// 没有重复时不写回：`load_config_at` 不会每启动一次就重写一遍用户的配置文件。
     #[test]
     fn load_config_leaves_clean_shares_untouched() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_cleanshares_{}", Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("cleanshares");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         let original = "deviceId = \"device-1\"\nschemaVersion = 1\n\n[[shares]]\nid = \"only\"\nname = \"one\"\npath = 'C:/One'\nbroadcastEnabled = false\ncreatedAt = \"2026-09-01T00:00:00Z\"\n";
@@ -2219,7 +2357,7 @@ mod tests {
     /// URL 路径段用，坏值等于让对端决定本机往哪写。只丢那一行，别的行与整份配置都不受影响。
     #[test]
     fn load_config_drops_rows_with_an_invalid_device_id() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_badid_{}", Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("badid");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         std::fs::write(
@@ -2250,7 +2388,7 @@ mod tests {
     /// 广播开关都保持原样。用户看到的是"没有多出一项"，而不是"多出一项、还把旧的顶掉"。
     #[test]
     fn register_share_keeps_the_first_entry_and_reports_not_created() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_reg_{}", Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("reg");
         let path = dir.join("p");
         std::fs::create_dir_all(&path).unwrap();
 
@@ -2263,6 +2401,7 @@ mod tests {
             broadcast_enabled: true,
             include_hidden: false,
             allow_write_back: true,
+            peer_access: None,
         };
         let (created, stored) = register_share(&mut shares, first.clone());
         assert!(created, "第一次登记是新增");
@@ -2276,6 +2415,7 @@ mod tests {
             broadcast_enabled: false,
             include_hidden: false,
             allow_write_back: true,
+            peer_access: None,
         };
         let (created, stored) = register_share(&mut shares, again);
         assert!(!created, "同一条路径不该再插一条");
@@ -2295,12 +2435,57 @@ mod tests {
                 broadcast_enabled: false,
                 include_hidden: false,
                 allow_write_back: true,
+                peer_access: None,
             },
         );
         assert!(!created);
         assert_eq!(shares.len(), 1);
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 共享项重排（拖动排序）：只改数组顺序，条目本身（名字/开关/时间）原样保留；
+    /// 传入的 id 不是当前集合的完整排列时，整份列表保持不动并报错。
+    #[test]
+    fn reorder_shares_reorders_only_when_ids_are_a_full_permutation() {
+        let make = |id: &str, name: &str, broadcast: bool| ShareItem {
+            id: id.into(),
+            name: name.into(),
+            path: PathBuf::from(format!("C:/{id}")),
+            created_at: Utc::now(),
+            broadcast_enabled: broadcast,
+            include_hidden: false,
+            allow_write_back: true,
+            peer_access: None,
+        };
+        let mut shares = vec![
+            make("a", "Alpha", false),
+            make("b", "Beta", true),
+            make("c", "Gamma", false),
+        ];
+        let ids = |s: &[ShareItem]| s.iter().map(|x| x.id.clone()).collect::<Vec<_>>();
+
+        reorder_shares(&mut shares, &["c", "a", "b"].map(String::from)).unwrap();
+        assert_eq!(ids(&shares), ["c", "a", "b"]);
+        assert_eq!(shares[0].name, "Gamma", "条目内容跟着 id 走，不是重建");
+        assert_eq!(shares[0].path, PathBuf::from("C:/c"));
+        assert!(shares[2].broadcast_enabled, "原条目上的开关保持原样");
+
+        // 少一条 / 多一条未知 id / 重复 id：都拒绝，且原列表保持不动。
+        let before = ids(&shares);
+        for bad in [
+            vec!["c".to_string(), "a".to_string()],
+            vec!["c".to_string(), "a".to_string(), "x".to_string()],
+            vec!["a".to_string(), "a".to_string(), "b".to_string()],
+        ] {
+            assert!(reorder_shares(&mut shares, &bad).is_err(), "非法排列必须拒绝: {bad:?}");
+            assert_eq!(ids(&shares), before, "拒绝时不能改到一半");
+        }
+
+        // 空清单 + 空 ids 是合法的 no-op。
+        let mut empty: Vec<ShareItem> = Vec::new();
+        reorder_shares(&mut empty, &[]).unwrap();
+        assert!(empty.is_empty());
     }
 
     /// 旧配置里的共享项没有 `includeHidden`：必须按 `false` 读回来，不能因此丢整份配置。
@@ -2332,7 +2517,7 @@ broadcastEnabled = false
     /// This is the persistence contract behind "重启后共享项/设置恢复".
     #[test]
     fn config_round_trip_preserves_shares_and_settings() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_cfg_test_{}", Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("cfg_test");
         std::fs::create_dir_all(&dir).unwrap();
 
         let config = Config {
@@ -2442,6 +2627,7 @@ broadcastEnabled = false
                 broadcast_enabled: true,
                 include_hidden: true,
                 allow_write_back: true,
+                peer_access: None,
             }],
         };
 
@@ -2639,7 +2825,7 @@ broadcastEnabled = false
     /// 一次性翻成「每次选择位置」，并立刻落盘；翻过之后用户改回 `Direct` 不会再被翻。
     #[test]
     fn an_old_config_migrates_download_mode_exactly_once() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_cfg_migrate_{}", Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("cfg_migrate");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         std::fs::write(
@@ -2704,7 +2890,7 @@ broadcastEnabled = false
         assert!(view.allow_relay && view.group_relay);
 
         // 首次启动实打实走一遍：没有配置文件 → `load_config_at` 落一份默认并原样返回。
-        let dir = std::env::temp_dir().join(format!("orbdrop_relaydefault_{}", Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("relaydefault");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         let fresh = load_config_at(&path);
@@ -2724,7 +2910,7 @@ broadcastEnabled = false
     /// 当成新设备，token/指纹全部对不上。
     #[test]
     fn corrupt_config_keeps_the_device_id_sidecar() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_cfgid_{}", Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("cfgid");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
 
@@ -3009,29 +3195,29 @@ broadcastEnabled = false
     /// S-01: same-name downloads get "xxx (1).ext" style renames.
     #[test]
     fn unique_path_appends_counter() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_uniq_test_{}", Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("uniq_test");
         std::fs::create_dir_all(&dir).unwrap();
 
         // Nothing exists → base name.
-        let p1 = unique_path(&dir, "report.txt");
+        let p1 = unique_path(&dir.pathbuf(), "report.txt");
         assert_eq!(p1.file_name().unwrap(), "report.txt");
 
         std::fs::write(&p1, "x").unwrap();
 
         // Exists → "report (1).txt"
-        let p2 = unique_path(&dir, "report.txt");
+        let p2 = unique_path(&dir.pathbuf(), "report.txt");
         assert_eq!(p2.file_name().unwrap(), "report (1).txt");
         std::fs::write(&p2, "x").unwrap();
 
         // Both exist → "report (2).txt"
-        let p3 = unique_path(&dir, "report.txt");
+        let p3 = unique_path(&dir.pathbuf(), "report.txt");
         assert_eq!(p3.file_name().unwrap(), "report (2).txt");
 
         // No-extension files still get suffixes.
-        let p4 = unique_path(&dir, "README");
+        let p4 = unique_path(&dir.pathbuf(), "README");
         assert_eq!(p4.file_name().unwrap(), "README");
         std::fs::write(&p4, "x").unwrap();
-        let p5 = unique_path(&dir, "README");
+        let p5 = unique_path(&dir.pathbuf(), "README");
         assert_eq!(p5.file_name().unwrap(), "README (1)");
 
         std::fs::remove_dir_all(&dir).unwrap();

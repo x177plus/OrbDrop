@@ -159,7 +159,8 @@ function toSrgb(color) {
 }
 
 // ── 源码读取：主 :root 的 sRGB + 生成区里的现代值（后者是重算依据，优先）──────────
-const source = fs.readFileSync(CSS_PATH, "utf8");
+// 统一成 LF 再解析/比较：Windows 检出的 CRLF 不应被当成生成漂移（生成结果始终写 LF）。
+const source = fs.readFileSync(CSS_PATH, "utf8").replace(/\r\n?/g, "\n");
 
 const readTokenMap = (text) => {
   const out = {};

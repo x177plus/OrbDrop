@@ -31,17 +31,24 @@
   let busy = $state(false);
 
   const many = $derived(picked.length > 1);
+  const sheetTitle = $derived(
+    many ? (mode === "broadcast" ? t("新建群发") : t("新建群聊")) : t("新建会话"),
+  );
   /** 标题预览里那串设备名（原型 `ids.map(devName).join('、')`）——**短名**（F-101：有备注就是备注本身）。 */
   const pickedNames = $derived(candidates.filter((d) => picked.includes(d.id)).map((d) => deviceShortName(d)));
   const preview = $derived(
     mode === "broadcast"
       ? t("群发 · {name}", { name: name.trim() || t("未命名群发") })
-      : t("群聊 · {name}", { name: name.trim() || pickedNames.join(t("、")) || t("未选择设备") }),
+      : t("群聊 · {name}", { name: name.trim() || pickedNames.join(t("、")) || t("各设备名称") }),
   );
   const actionLabel = $derived(many ? (mode === "broadcast" ? t("进入群发") : t("进入群聊")) : t("进入会话"));
 
   function toggle(id: string, on: boolean): void {
     picked = on ? [...picked, id] : picked.filter((x) => x !== id);
+  }
+
+  function toggleAll(): void {
+    picked = picked.length === candidates.length ? [] : candidates.map((d) => d.id);
   }
 
   /**
@@ -82,7 +89,7 @@
 </script>
 
 {#snippet sheetDesc()}
-  {t("选一台建立一对一；两台以上可用群发或群聊。")}
+  {t("勾选一台设备时为单独会话；勾选两台以上才启用模式。")}
   <Hint>
     <b>{t("单向群发")}</b>
     {t("只显示你发出的消息；每台设备各自收到一条单独的一对一消息 —— 互相看不到，对方的回复也不会回到这里（各自回到它和你的会话里）。每台设备要分别点一次同意（已配对且长连接在线，或已配对且开着「自动接收」的除外）。")}
@@ -93,7 +100,7 @@
 {/snippet}
 
 <Sheet
-  title={t("新建会话")}
+  title={sheetTitle}
   desc={sheetDesc}
   onClose={onClose}
   tall
@@ -147,16 +154,22 @@
     />
     <p class="field-hint" title={many ? preview : undefined}>
       {#if many}
-        {t("显示为")} <b>{preview}</b>
+        {t("会话标题显示为「{title}」", { title: preview })}
       {:else}
         {t("单独会话直接使用设备名称")}
       {/if}
     </p>
   </div>
 
-  <!-- 底板里这行不留自己的下边距（`.sheet-body` 的 gap 已经排了），走 `.flush` 这一档。 -->
-  <div class="sec-label flush">
-    <span>{t("选择设备")}</span><span class="num">{t("已选 {n} 台", { n: picked.length })}</span>
+  <!-- 与桌面 `.recip-tools` 同一行：左侧「全选 / 取消全选」小按钮，右侧已选台数。 -->
+  <div class="sec-label flush convo-pick-tools">
+    <button
+      class="btn btn-ghost btn-sm"
+      type="button"
+      disabled={!candidates.length}
+      onclick={toggleAll}
+    >{t("全选 / 取消全选")}</button>
+    <span class="num">{t("已选 {n} 台", { n: picked.length })}</span>
   </div>
   {#if candidates.length === 0}
     <div class="card list">
@@ -164,7 +177,7 @@
         framed={false}
         icon="devices"
         title={t("还没有设备")}
-        sub={t("等局域网里的设备出现，或到「设备」页手动添加。")}
+        sub={t("还没有设备：先到「设备」页添加，或等局域网里的设备出现。")}
       />
     </div>
   {:else}
@@ -182,7 +195,7 @@
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <span class="fname2" title={deviceShortName(d)} onclick={(e) => handleNameTipClick(e, deviceShortName(d))}>{deviceShortName(d)}</span>
-            <span class="fmeta num">{d.ip}</span>
+            <span class="fmeta num">{d.ip}:{d.port}</span>
           </span>
           {#if chip}
             <span class="state-chip {chip.tone}" title={chip.label}>

@@ -117,6 +117,23 @@ fn validate(shortcut: &Shortcut) -> Result<(), String> {
         }
         // Alt+F4 在 Windows 上是关闭当前窗口；全局抢走它会让用户没法正常关窗。
         Code::F4 if mods.contains(Modifiers::ALT) => Err("Alt+F4 是系统关闭窗口快捷键".into()),
+        // Ctrl+K / ⌘K 是应用内「搜索聊天记录」、Ctrl+F / ⌘F 是「搜索当前页面」的固定快捷键。
+        // 注册成系统级全局键会先被系统层截走、WebView 收不到，搜索与显隐互相打架。
+        // 带 Alt/Shift 的组合（如 Ctrl+Shift+F、Alt+F）及带 Alt/Shift 的 K 不冲突，放行。
+        Code::KeyK
+            if mods.contains(Modifiers::CONTROL)
+                && !mods.contains(Modifiers::ALT)
+                && !mods.contains(Modifiers::SHIFT) =>
+        {
+            Err("Ctrl+K 保留给搜索会话/聊天记录（macOS 为 ⌘K；Ctrl+F/⌘F 保留给搜索当前页面），请换一个组合".into())
+        }
+        Code::KeyF
+            if mods.contains(Modifiers::CONTROL)
+                && !mods.contains(Modifiers::ALT)
+                && !mods.contains(Modifiers::SHIFT) =>
+        {
+            Err("Ctrl+F 保留给搜索当前页面（macOS 为 ⌘F；Ctrl+K/⌘K 保留给搜索聊天记录），请换一个组合".into())
+        }
         _ => Ok(()),
     }
 }
@@ -431,6 +448,28 @@ mod tests {
             normalize("Control+Meta+Backquote").is_err(),
             "不允许 Win/Command"
         );
+    }
+
+    #[test]
+    fn rejects_search_shortcut_conflict() {
+        assert!(
+            normalize("Control+K").is_err(),
+            "Ctrl+K 是应用内搜索会话快捷键，不能注册为全局显隐键"
+        );
+        assert!(
+            normalize("Control+F").is_err(),
+            "Ctrl+F 是应用内搜索当前页面快捷键，不能注册为全局显隐键"
+        );
+        assert!(
+            normalize("Control+Shift+K").is_ok(),
+            "带额外修饰键的 Ctrl+Shift+K 不与搜索冲突"
+        );
+        assert!(normalize("Alt+K").is_ok(), "Alt+K 不与搜索冲突");
+        assert!(
+            normalize("Control+Shift+F").is_ok(),
+            "带额外修饰键的 Ctrl+Shift+F 不与搜索冲突"
+        );
+        assert!(normalize("Alt+F").is_ok(), "Alt+F 不与搜索冲突");
     }
 
     #[test]

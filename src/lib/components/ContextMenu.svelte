@@ -38,14 +38,14 @@
     onDeleteEntry,
     onCopy,
     onCopyUrl,
-    includeHidden = false,
-    onToggleIncludeHidden,
+    onShareSettings,
+    onRenameShare,
     shareBroadcast = false,
     shareBroadcastDisabled = false,
     onToggleBroadcast,
-    shareAllowWriteBack = true,
-    onToggleAllowWriteBack,
     onRemove,
+    onMoveShareUp,
+    onMoveShareDown,
     onConnect,
     onDisconnect,
     onPair,
@@ -76,6 +76,8 @@
     onChatQuote,
     onChatSticker,
     onConvoFiles,
+    onConvoSearch,
+    onConvoExport,
     onConvoEdit,
     onConvoClear,
     onConvoExit,
@@ -165,20 +167,19 @@
      * （后端 `/s/<shareId>` 的 gate 就是同一个字段）。不传 = 不画这一项。
      */
     onCopyUrl?: () => void;
-    /** 本机共享项：当前是否已向远程面开放隐藏项（点开头文件/目录）。 */
-    includeHidden?: boolean;
-    /** 本机共享项：切换「包含隐藏文件」；不传 = 不画这一项。 */
-    onToggleIncludeHidden?: () => void;
+    /** 本机共享项根：打开「共享设置」（范围 + 每台设备的写回 / 含隐藏）；不传 = 不画。 */
+    onShareSettings?: () => void;
+    /** 本机共享项根：只改共享项显示名（不动磁盘文件名）；不传 = 不画。 */
+    onRenameShare?: () => void;
     /** 本机共享项根：当前是否开启广播（行内开关的键盘/菜单等价入口）。 */
     shareBroadcast?: boolean;
     shareBroadcastDisabled?: boolean;
     /** 本机共享项根：切换广播；不传 = 不画这一项。 */
     onToggleBroadcast?: () => void;
-    /** 本机共享项根：当前是否允许对端写回；缺省按允许。 */
-    shareAllowWriteBack?: boolean;
-    /** 本机共享项根：切换「允许对端写回」；不传 = 不画这一项。 */
-    onToggleAllowWriteBack?: () => void;
     onRemove: () => void;
+    /** 本机共享项根：在列表里上移 / 下移一位（拖动排序的菜单/键盘等价入口）。不传 = 不画。 */
+    onMoveShareUp?: () => void;
+    onMoveShareDown?: () => void;
     onConnect: () => void;
     onDisconnect: () => void;
     onPair: () => void;
@@ -220,6 +221,10 @@
     onChatSticker?: () => void;
     /** 会话菜单：切到那台设备的文件标签页（一对一才有）。 */
     onConvoFiles: () => void;
+    /** 会话菜单：查找这个会话的聊天记录（桌面右键与右上角共用）。不传 = 不画。 */
+    onConvoSearch?: () => void;
+    /** 会话菜单：导出这个会话的聊天记录（JSON / HTML，不含附件本体）。不传 = 不画。 */
+    onConvoExport?: () => void;
     /** 会话菜单：编辑收件人与名字（多台会话才有）。 */
     onConvoEdit: () => void;
     /** 会话菜单：清空群聊的本地记录（**不退群**）。 */
@@ -340,7 +345,7 @@
     <button class="ctx-item" disabled title={compact ? leftText : undefined}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/></svg>
       {#if compact}
-        <span class="ctx-elide">{leftText}</span>
+        <span class="ctx-label ctx-elide">{leftText}</span>
       {:else}
         {leftText}
       {/if}
@@ -348,15 +353,17 @@
   {/if}
   <button class="ctx-item" disabled={!bcCompareEnabled} onclick={() => handleItem(onBcCompare)}>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/></svg>
-    {compact
-      ? t('BC 比较')
-      : bcCompareLabel
-        ? t('用 BeyondCompare 比较 · 与左侧：{label}', { label: bcCompareLabel })
-        : t('用 BeyondCompare 比较')}
+    <span class="ctx-label">
+      {compact
+        ? t('BC 比较')
+        : bcCompareLabel
+          ? t('用 BeyondCompare 比较 · 与左侧：{label}', { label: bcCompareLabel })
+          : t('用 BeyondCompare 比较')}
+    </span>
   </button>
   <button class="ctx-item" onclick={() => handleItem(onBcAddLeft)}>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12H4M10 6l-6 6 6 6"/></svg>
-    {compact ? t('BC 加到左侧') : t('添加到左侧比较位')}
+    <span class="ctx-label">{compact ? t('BC 加到左侧') : t('添加到左侧比较位')}</span>
   </button>
 {/snippet}
 
@@ -401,6 +408,25 @@
       </button>
     {/if}
   {:else if kind === 'convo'}
+    {#if onConvoSearch}
+      <button class="ctx-item" onclick={() => handleItem(onConvoSearch)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        {t('查找聊天历史记录')}
+      </button>
+    {/if}
+    {#if onConvoExport}
+      <button
+        class="ctx-item"
+        title={t('导出为 JSON 或 HTML 文件；不含图片与文件本体')}
+        onclick={() => handleItem(onConvoExport)}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="m8 7 4-4 4 4"/><path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>
+        {t('导出聊天记录')}
+      </button>
+    {/if}
+    {#if onConvoSearch || onConvoExport}
+      <div class="ctx-sep"></div>
+    {/if}
     <!-- 一对一那条会话也摆着**设备那两项**（修改备注 / 配对·重新配对），与设备右键菜单
          同一份处理函数（`onRemark` / `onPair` 读的是 `ctxState.deviceId`，见 `App.openConvoCtx`）：
          会话正是"看着这台设备"的地方，要改对它的叫法或重新配对，不该先退回设备页去右键那一行。
@@ -490,7 +516,7 @@
     {#if onPeerOpen}
       <button class="ctx-item" onclick={() => handleItem(onPeerOpen)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>
-        {t('打开')}
+        <span class="ctx-label">{t('打开')}</span>
       </button>
     {/if}
     <!-- 文件：打开本机工作副本所在的文件夹（与「打开」同一份本地副本）；目录的「打开」
@@ -498,21 +524,23 @@
     {#if onPeerOpenFolder && !isDir}
       <button class="ctx-item" onclick={() => handleItem(onPeerOpenFolder)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2 2 0 0 1 5 5.5h4l2 2.4h6a2 2 0 0 1 2 2v8.6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-        {compact ? t('打开文件夹') : t('打开所在文件夹')}
+        <span class="ctx-label">{compact ? t('打开文件夹') : t('打开所在文件夹')}</span>
       </button>
     {/if}
-    <!-- 卡片上的这一档已经由页头写着设备名（那一页就是它），文案不再重复一次。 -->
-    <button class="ctx-item" onclick={() => handleItem(onPeerDownload)}>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 19h14"/></svg>
-      {compact ? t('下载到本地') : peerName ? t('下载到本地 · 来自「{name}」', { name: peerName }) : t('下载到本地')}
-    </button>
+    <!-- 只给文件：对端目录的一键整包下载后端尚不支持，手机端操作表也只给文件下载。 -->
+    {#if !isDir}
+      <button class="ctx-item" onclick={() => handleItem(onPeerDownload)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 19h14"/></svg>
+        <span class="ctx-label">{compact ? t('下载到本地') : peerName ? t('下载到本地 · 来自「{name}」', { name: peerName }) : t('下载到本地')}</span>
+      </button>
+    {/if}
     <!-- 卡片这一档不摆「上传到此文件夹…」与「更新记录…」：挑本机文件/目录的选择框、历史浮层
          都长在**展开的面板**里，折起来时 236×162 的窗口装不下（点了界面也出不来）—— 要用就
          先展开主界面。面板里那两处入口照旧。 -->
     {#if onPeerUpload && isDir && !compact}
       <button class="ctx-item" onclick={() => handleItem(onPeerUpload)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21V9M7 14l5-5 5 5M5 5h14"/></svg>
-        {t('上传到此文件夹…')}
+        <span class="ctx-label">{t('上传到此文件夹…')}</span>
       </button>
     {/if}
     <!-- 自动写回负责正常保存；手动只留冲突时的「强制写回」。普通写回和"用远端覆盖"
@@ -520,13 +548,13 @@
     {#if onPeerForceWriteback && !isDir && !compact}
       <button class="ctx-item danger" title={t('不核对对端是否在打开后变过；用本地副本直接覆盖（可能丢掉对方的修改）')} onclick={() => handleItem(onPeerForceWriteback)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v6M12 18h.01"/></svg>
-        {compact ? t('强制写回') : t('强制写回（覆盖远端更新）')}
+        <span class="ctx-label">{compact ? t('强制写回') : t('强制写回（覆盖远端更新）')}</span>
       </button>
     {/if}
     {#if onShareHistory && !compact}
       <button class="ctx-item" onclick={() => handleItem(onShareHistory)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        {t('更新记录…')}
+        <span class="ctx-label">{t('更新记录…')}</span>
       </button>
     {/if}
     <!-- 删除放第一组的最后（本机 / 对端同一位置），红色。共享项根（单文件共享 / 树根，
@@ -539,9 +567,11 @@
         onclick={() => handleItem(onDeleteEntry)}
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
-        {isDir
-          ? (compact ? t('删除文件夹') : t('删除文件夹…'))
-          : (compact ? t('删除文件') : t('删除文件…'))}
+        <span class="ctx-label">
+          {isDir
+            ? (compact ? t('删除文件夹') : t('删除文件夹…'))
+            : (compact ? t('删除文件') : t('删除文件…'))}
+        </span>
       </button>
     {/if}
     {#if bcAvailable}{@render bcSection()}{/if}
@@ -551,29 +581,41 @@
     {#if onOpenLocal}
       <button class="ctx-item" onclick={() => handleItem(onOpenLocal)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>
-        {t('打开')}
+        <span class="ctx-label">{t('打开')}</span>
       </button>
     {/if}
     {#if !isDir}
       <button class="ctx-item" onclick={() => handleItem(onOpen)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2 2 0 0 1 5 5.5h4l2 2.4h6a2 2 0 0 1 2 2v8.6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-        {compact ? t('打开文件夹') : t('打开所在文件夹')}
+        <span class="ctx-label">{compact ? t('打开文件夹') : t('打开所在文件夹')}</span>
       </button>
     {/if}
     {#if !compact && !isDir}
       <button class="ctx-item" onclick={() => handleItem(onDownload)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 19h14"/></svg>
-        {t('下载到本地')}
+        <span class="ctx-label">{t('下载到本地')}</span>
       </button>
     {/if}
     <button class="ctx-item" onclick={() => handleItem(onCopy)}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11v13H4z"/><path d="M8 4h12v12"/></svg>
-      {compact ? t('复制路径') : t('复制共享路径')}
+      <span class="ctx-label">{compact ? t('复制路径') : t('复制共享路径')}</span>
     </button>
     {#if onCopyUrl}
       <button class="ctx-item" title={t('复制到其他设备的下载链接；用浏览器打开即开始下载')} onclick={() => onCopyUrl?.()}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z"/></svg>
-        {compact ? t('复制链接') : t('复制下载链接')}
+        <span class="ctx-label">{compact ? t('复制链接') : t('复制下载链接')}</span>
+      </button>
+    {/if}
+    {#if onShareSettings && !path}
+      <button class="ctx-item" onclick={() => handleItem(onShareSettings)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+        <span class="ctx-label">{t('共享设置…')}</span>
+      </button>
+    {/if}
+    {#if onRenameShare && !path}
+      <button class="ctx-item" onclick={() => handleItem(onRenameShare)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10-4-4L4 16Z"/><path d="M13 7l4 4"/></svg>
+        <span class="ctx-label">{t('重命名…')}</span>
       </button>
     {/if}
     {#if onToggleBroadcast && !path}
@@ -584,36 +626,14 @@
         onclick={() => handleItem(onToggleBroadcast)}
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9 9 0 0 0 0 13M18.5 5.5a9 9 0 0 1 0 13"/></svg>
-        {shareBroadcast ? t('停止广播') : t('开启广播')}
-        {#if shareBroadcast}<span class="ctx-current">{t('已开启')}</span>{/if}
-      </button>
-    {/if}
-    {#if onToggleIncludeHidden}
-      <button
-        class="ctx-item"
-        title={t('开启后，隐藏项（.env、.git 等）会出现在远程浏览、下载链接、WebDAV 和上传中；关闭时共享项根不受影响。')}
-        onclick={() => handleItem(onToggleIncludeHidden)}
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></svg>
-        {t('包含隐藏文件')}
-        {#if includeHidden}<span class="ctx-current">{t('已开启')}</span>{/if}
-      </button>
-    {/if}
-    {#if onToggleAllowWriteBack && !path}
-      <button
-        class="ctx-item"
-        title={t('关闭后，已连接设备仍可浏览和下载，但不能上传、删除或通过 WebDAV / Beyond Compare 写回这个共享项。')}
-        onclick={() => handleItem(onToggleAllowWriteBack)}
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
-        {t('允许对端写回')}
-        <span class="ctx-current">{shareAllowWriteBack ? t('已开启') : t('只读')}</span>
+        <span class="ctx-label">{shareBroadcast ? t('停止广播') : t('开启广播')}</span>
+        {#if shareBroadcast && !compact}<span class="ctx-current">{t('已开启')}</span>{/if}
       </button>
     {/if}
     {#if onShareHistory && !compact}
       <button class="ctx-item" onclick={() => handleItem(onShareHistory)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        {t('更新记录…')}
+        <span class="ctx-label">{t('更新记录…')}</span>
       </button>
     {/if}
     <!-- 删除放第一组的最后，红色；共享项根（path 为空）不给。 -->
@@ -624,15 +644,29 @@
         onclick={() => handleItem(onDeleteEntry)}
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
-        {isDir
-          ? (compact ? t('删除文件夹') : t('删除文件夹…'))
-          : (compact ? t('删除文件') : t('删除文件…'))}
+        <span class="ctx-label">
+          {isDir
+            ? (compact ? t('删除文件夹') : t('删除文件夹…'))
+            : (compact ? t('删除文件') : t('删除文件…'))}
+        </span>
+      </button>
+    {/if}
+    {#if onMoveShareUp}
+      <button class="ctx-item" onclick={() => handleItem(onMoveShareUp)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+        <span class="ctx-label">{t('上移')}</span>
+      </button>
+    {/if}
+    {#if onMoveShareDown}
+      <button class="ctx-item" onclick={() => handleItem(onMoveShareDown)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+        <span class="ctx-label">{t('下移')}</span>
       </button>
     {/if}
     <div class="ctx-sep"></div>
     <button class="ctx-item danger" onclick={() => handleItem(onRemove)}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
-      {compact ? t('移除共享') : t('移除共享项')}
+      <span class="ctx-label">{compact ? t('移除共享') : t('移除共享项')}</span>
     </button>
     {#if bcAvailable}{@render bcSection()}{/if}
   {:else}
@@ -727,19 +761,20 @@
      shrink-to-fit —— 菜单还没定好落点时（`pending`）正好摆在指针那一格，右边剩多少它就缩多窄，
      量出来的尺寸是"被窗口挤过的那一份"，撑窗与落点全跟着错（实测：97px 的菜单量成 63×272）。
      `max-content` 与摆在哪儿无关。 */
-  .ctx.is-compact { min-width: 0; width: max-content; padding: 4px; }
-  .ctx.is-compact .ctx-item { gap: 6px; padding: 4px 7px; font-size: var(--fs-xxs); }
+  /* `max-width: 106px` 是硬护栏：卡片这一档的窗口只有 236px，菜单一旦超过 106px，
+     「右边不够 → 翻到指针左侧」时左缘就会顶出窗口，`placeOrbMenu` 只能搬窗口原点 ——
+     那一搬（先藏卡片再挪窗）就是用户看到的闪烁。文案长短不能是唯一防线：
+     这一档的标签统一走 `.ctx-label` 截断，宽度封顶在 106px。 */
+  .ctx.is-compact { min-width: 0; width: max-content; max-width: 106px; padding: 3px; }
+  .ctx.is-compact .ctx-item { gap: 6px; padding: 4px 6px; font-size: var(--fs-xxs); }
   .ctx.is-compact .ctx-item svg { width: 12px; height: 12px; }
+  /* 可截断的菜单标签：flex 行里能缩到 0 才会让出位置给省略号（面板那一档宽度够，
+     自然尺寸下不会触发截断；只有卡片这一档撞到上面那条 106px 上限才会）。 */
+  .ctx-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* 左槽那行的文件名：卡片这一档只有 236px 窗口，菜单必须窄到能整条摆在指针左侧
      （`placeOrbMenu` 才不会去搬窗口原点 —— 那一下正是闪烁的来源）。整行截断，全名在 title 里；
      面板那一档不截断。 */
-  .ctx.is-compact .ctx-elide {
-    min-width: 0;
-    max-width: 40px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .ctx.is-compact .ctx-elide { max-width: 40px; }
   .ctx.is-compact .ctx-sep { margin: 4px 5px; }
 
   /* 删除：红色（`.danger` 是这套配色里"关系出问题"的琥珀色；删除这一条用户要求用红）。

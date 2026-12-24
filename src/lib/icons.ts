@@ -675,6 +675,25 @@ export const ICONS = {
         }
       }
     ]
+  },
+  "search": {
+    "viewBox": "0 0 24 24",
+    "prims": [
+      {
+        "tag": "circle",
+        "attrs": {
+          "cx": "11",
+          "cy": "11",
+          "r": "6.5"
+        }
+      },
+      {
+        "tag": "path",
+        "attrs": {
+          "d": "m16 16 4.5 4.5"
+        }
+      }
+    ]
   }
 } as const satisfies Record<string, IconDef>;
 

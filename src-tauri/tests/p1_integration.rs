@@ -25,67 +25,62 @@ use orbdrop_lib::state::{AppState, LinkIntent};
 use orbdrop_lib::transfer;
 use orbdrop_lib::ws::{LinkState, StopReason};
 
+mod common;
+use common::{Held, TestDir};
+
 /// 给测试一个"便携版"假 BeyondCompare：预写 profile 只会写进这个临时目录，
 /// 不会碰用户真实的 BC 配置（`AppState::new` 之后的配对流程会触发预写）。
-fn hermetic_bc_exe() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("orbdrop_it_bc_{}", uuid::Uuid::new_v4()));
+fn hermetic_bc_exe(base: &std::path::Path) -> std::path::PathBuf {
+    let dir = base.join(format!("bc-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("BCompare.exe"), b"stub").unwrap();
     std::fs::write(dir.join("BCState.xml"), b"<BCState/>").unwrap();
     dir.join("BCompare.exe")
 }
 
-/// 数据目录（连带凭据库）指到临时目录：**别碰用户真实那份**。
+/// 进程级共享测试资源（凭据库、本机身份、`net::Trust`）的整用例互斥锁。
 ///
-/// 文件头一直写着"不污染真实配对"，但这一步以前**没实现**（那句话是靠"就算写进去也不影响
-/// 读路径"兜的，而它会影响读路径）：`credential::set_peer` 写的是 `data_dir()` 下的
-/// `credentials.dat` —— **真实那份**。于是同一台机器上**跑过一遍之后**，`AppState::new`
-/// 会先按凭据合成一行（在 `add_peer_book` 之前），例如 C 眼里 A 变成"已配对"、不再走未绑定
-/// 那条免认证的路 → 推送当场 `HTTP 401`。表现就是那条多设备用例"干净机器上第一遍绿、
-/// 之后必红"（而它自己收尾的 `credential::remove_peer` 在 panic 时根本走不到）。
-///
-/// `LazyLock`：环境变量是进程级的，同一个测试二进制里只设一次（多线程反复 `set_var` 是
-/// 未定义行为，这里让第一个到达的用例设、其余复用）。
-fn isolate_data_dir() {
-    static INIT: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
-        // 目录名带随机后缀：只用 pid 时，上一次测试进程异常退出留下的
-        // credentials.dat 会在 pid 被系统复用后污染新一轮测试（表现为设备莫名"已配对"）。
-        let dir = std::env::temp_dir().join(format!(
-            "orbdrop_it_data_{}_{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).expect("建临时数据目录");
-        std::env::set_var("ORBDROP_DATA_DIR", &dir);
-    });
-    std::sync::LazyLock::force(&INIT);
+/// `ORBDROP_DATA_DIR` 隔离凭据库与 TLS 身份；`net::Trust` 是进程级全局表，`refresh_trust`
+/// / 配对 / 学习都会整表重灌。用例并行时彼此清掉对方钉住的指纹（同一局域网 IP 上表现为
+/// 随机的 TLS 拒绝），所以每个涉及这些状态的用例从头持锁到尾，并且在**用例开头**清一次表
+/// （不在一个用例的多个状态之间清，避免中间状态把先前状态建好的信任抹掉）。
+static GLOBAL_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 用例入口调用：在接触任何凭据 / 身份 / Trust 之前隔离数据目录，并串行化整条用例。
+/// 必须用 `let _serial = serial_test();` 把守卫持有到用例结束。
+fn serial_test() -> std::sync::MutexGuard<'static, ()> {
+    common::isolate_data_dir();
+    let guard = GLOBAL_STATE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    orbdrop_lib::net::trust().seed(std::iter::empty());
+    guard
 }
 
 fn make_state(
     port: u16,
     device_id: &str,
     device_name: &str,
-    save_dir: std::path::PathBuf,
-) -> Arc<AppState> {
-    // 必须在任何凭据访问之前（每个用例都是先 `make_state` 再动 `credential`）。
-    isolate_data_dir();
+    save_dir: impl AsRef<std::path::Path>,
+) -> Held<Arc<AppState>> {
+    // 必须在任何凭据访问之前（单独运行某个用例时尤其容易漏掉这一步）。
+    common::isolate_data_dir();
     let mut config = Config::default();
     config.port = port;
     config.device_id = device_id.to_string();
     config.device_name = device_name.to_string();
     // 落盘根（手动下载 + 推送接收共用同一个目录）。
-    config.download_dir = save_dir.clone();
-    config.bc_exe_path = Some(hermetic_bc_exe());
+    config.download_dir = save_dir.as_ref().to_path_buf();
     // 每个状态一个**自己的目录**：`AppState::new` 会把会话/群聊落在 config 旁边，
     // 共用 `%TEMP%` 会让并行/串行跑的用例互相搬走对方的 chat-vault。
-    let state_dir = std::env::temp_dir().join(format!("orbdrop_it_state_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&state_dir).unwrap();
+    let state_dir = TestDir::new("it_state");
+    config.bc_exe_path = Some(hermetic_bc_exe(&state_dir));
     let config_path = state_dir.join("config.toml");
-    Arc::new(AppState::new(config, config_path))
+    Held::new(Arc::new(AppState::new(config, config_path)), vec![state_dir])
 }
 
-fn temp_share_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("orbdrop_it_{}_{}", name, uuid::Uuid::new_v4()));
+fn temp_share_dir(name: &str) -> TestDir {
+    let dir = TestDir::new(&format!("it_{name}"));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("hello.txt"), b"hello world from A").unwrap();
     std::fs::write(dir.join("sub").join("nested.txt"), b"nested content").unwrap();
@@ -96,6 +91,19 @@ fn temp_share_dir(name: &str) -> std::path::PathBuf {
 ///
 /// 只能 async：`#[tokio::test]` 跑在单线程运行时上，`std::thread::sleep` 会把
 /// 唯一的 worker 线程焊死，被测的 WS/拨号任务根本没机会推进。
+/// 确定性等待：等到墙上时钟严格越过 `prev_at`（毫秒），避免用固定 sleep 赌时钟推进。
+/// 超时（时钟被回拨等异常）直接失败，不静默接受同毫秒碰撞。
+async fn wait_next_tick(prev_at: u64) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while orbdrop_lib::chat::now_ms() <= prev_at {
+        assert!(
+            Instant::now() < deadline,
+            "等待墙上时钟越过上一条消息时间戳 {prev_at} 超时"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
 async fn wait_until<F: Fn() -> bool>(what: &str, ok: F) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
@@ -146,8 +154,9 @@ fn read_config(path: &std::path::Path) -> Config {
 
 #[tokio::test]
 async fn pairing_then_push_transfers_file_to_receiver() {
+    let _serial = serial_test();
     let root = temp_share_dir("A");
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_save_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("it_save");
     std::fs::create_dir_all(&save_dir).unwrap();
 
     // Two instances (same process): A and B.
@@ -162,7 +171,7 @@ async fn pairing_then_push_transfers_file_to_receiver() {
         .config
         .lock()
         .shares
-        .push(ShareItem::new(root.clone()));
+        .push(ShareItem::new(root.pathbuf()));
 
     // Start both servers.
     let port_a = orbdrop_lib::server::start_server_loopback(state_a.clone(), 3990)
@@ -354,8 +363,6 @@ async fn pairing_then_push_transfers_file_to_receiver() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-a").ok();
     credential::remove_peer("device-b").ok();
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 未绑定（没配对、两边都没有 token）的设备照样能被推送（F-50）：邀请走 HTTP 直达，
@@ -365,8 +372,9 @@ async fn pairing_then_push_transfers_file_to_receiver() {
 /// 这两种设备上的「推送」按钮必然报"对方离线"。
 #[tokio::test]
 async fn push_to_unpaired_peer_rides_http() {
+    let _serial = serial_test();
     let src = temp_share_dir("U");
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_usave_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("it_usave");
     std::fs::create_dir_all(&save_dir).unwrap();
     let (port_a, port_b) = two_free_ports();
     let state_a = make_state(port_a, "device-ua", "PC-UA", save_dir.clone());
@@ -547,8 +555,6 @@ async fn push_to_unpaired_peer_rides_http() {
 
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// **等对方点头的邀请没有时钟**：没人处理时它不会自己作废，发送方那边也不会被
@@ -560,12 +566,13 @@ async fn push_to_unpaired_peer_rides_http() {
 #[tokio::test]
 #[ignore = "要等过 60 秒（老行为的自动拒绝点），只在真的验证这条语义时跑"]
 async fn a_waiting_invite_never_expires_on_its_own() {
-    let src_dir = std::env::temp_dir().join(format!("orbdrop_it_nx_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    let src_dir = TestDir::new("it_nx");
     std::fs::create_dir_all(&src_dir).unwrap();
     let file = src_dir.join("wait.txt");
     std::fs::write(&file, b"waited long enough").unwrap();
 
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_nxsave_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("it_nxsave");
     std::fs::create_dir_all(&save_dir).unwrap();
     let (port_a, port_b) = two_free_ports();
     let state_a = make_state(port_a, "device-nxa", "PC-NXA", save_dir.clone());
@@ -627,8 +634,6 @@ async fn a_waiting_invite_never_expires_on_its_own() {
 
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
-    let _ = std::fs::remove_dir_all(&src_dir);
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 已绑定（已配对）、开着「已配对设备自动接收」、但**没建长连接**的设备：推送走 HTTP
@@ -636,8 +641,9 @@ async fn a_waiting_invite_never_expires_on_its_own() {
 /// （`ws::session` 的 `push_invite` 分支 / `routes_push::push_invite_handler`），两条都得测。
 #[tokio::test]
 async fn paired_push_without_a_long_connection_skips_consent_http() {
+    let _serial = serial_test();
     let src = temp_share_dir("PH");
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_phsave_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("it_phsave");
     std::fs::create_dir_all(&save_dir).unwrap();
     let (port_a, port_b) = two_free_ports();
     let state_a = make_state(port_a, "device-pha", "PC-PHA", save_dir.clone());
@@ -720,8 +726,6 @@ async fn paired_push_without_a_long_connection_skips_consent_http() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-pha").ok();
     credential::remove_peer("device-phb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 已配对但**没有长连接**、也没开「已配对设备自动接收」（新默认）：邀请和未绑定设备一样
@@ -731,10 +735,11 @@ async fn paired_push_without_a_long_connection_skips_consent_http() {
 /// 信任，和共享项写入同一口径；开关只对"已配对但没有长连接"那一档有意义。
 #[tokio::test]
 async fn paired_push_needs_consent_without_a_link_and_auto_receives_with_one() {
+    let _serial = serial_test();
     let src = temp_share_dir("PCA");
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_it_pcasave_{}", uuid::Uuid::new_v4()));
-    let chosen = std::env::temp_dir().join(format!("orbdrop_it_pcapick_{}", uuid::Uuid::new_v4()));
+        TestDir::new("it_pcasave");
+    let chosen = TestDir::new("it_pcapick");
     std::fs::create_dir_all(&save_dir).unwrap();
     let (port_a, port_b) = two_free_ports();
     let state_a = make_state(port_a, "device-pca", "PC-PCA", save_dir.clone());
@@ -801,7 +806,7 @@ async fn paired_push_needs_consent_without_a_link_and_auto_receives_with_one() {
         "没点接收之前不该有任何文件落盘"
     );
 
-    transfer::accept_invite(state_b.clone(), &invite_id, Some(chosen.clone()), None).expect("B 同意");
+    transfer::accept_invite(state_b.clone(), &invite_id, Some(chosen.pathbuf()), None).expect("B 同意");
     let name = src.file_name().unwrap().to_string_lossy().to_string();
     let expected = chosen.join("PC-PCA").join(&name).join("hello.txt");
     wait_until("同意后收进挑的那个根", || {
@@ -847,9 +852,6 @@ async fn paired_push_needs_consent_without_a_link_and_auto_receives_with_one() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-pca").ok();
     credential::remove_peer("device-pcb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save_dir);
-    let _ = std::fs::remove_dir_all(&chosen);
 }
 
 /// 「每次询问」（S-02）选定的落盘根：未绑定设备那条同意路上，用户在目录选择框里挑的目录就是
@@ -859,9 +861,10 @@ async fn paired_push_needs_consent_without_a_link_and_auto_receives_with_one() {
 /// 再点一次「接收」），而不是把卡片吃掉、让发送方在那儿干等。
 #[tokio::test]
 async fn consent_push_lands_in_the_chosen_root() {
+    let _serial = serial_test();
     let src = temp_share_dir("R");
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_rsave_{}", uuid::Uuid::new_v4()));
-    let chosen = std::env::temp_dir().join(format!("orbdrop_it_rpick_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("it_rsave");
+    let chosen = TestDir::new("it_rpick");
     std::fs::create_dir_all(&save_dir).unwrap();
     let (port_a, port_b) = two_free_ports();
     let state_a = make_state(port_a, "device-ra", "PC-RA", save_dir.clone());
@@ -911,7 +914,7 @@ async fn consent_push_lands_in_the_chosen_root() {
         "校验不过不该把邀请吃掉（用户还能换个目录重来）"
     );
 
-    transfer::accept_invite(state_b.clone(), &invite_id, Some(chosen.clone()), None).expect("B 同意");
+    transfer::accept_invite(state_b.clone(), &invite_id, Some(chosen.pathbuf()), None).expect("B 同意");
 
     let name = src.file_name().unwrap().to_string_lossy().to_string();
     let expected = chosen.join("PC-RA").join(&name).join("hello.txt");
@@ -931,9 +934,6 @@ async fn consent_push_lands_in_the_chosen_root() {
 
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save_dir);
-    let _ = std::fs::remove_dir_all(&chosen);
 }
 
 /// n 个互不相同的空闲端口（每次分配都会立刻放掉）。
@@ -955,16 +955,20 @@ fn free_ports(n: usize) -> Vec<u16> {
 /// - **一份清单**：两台收到的邀请内容一字不差（不是各建一份，落盘路径也就一致）；
 /// - **整批的实时状态**：每台的成败/在途都落在同一批快照里，批次活到最后一台结束。
 ///
-/// "还差几台"这件事靠**按住 C 的同意**测：C 未绑定，不点同意就不开始 —— 于是
+/// "还差几台"这件事靠**按住 C 的同意**测：C 不点同意就不开始 —— 于是
 /// "B 成了、C 还在等"这一刻是确定性的窗口，快照里的 成功/等待/失败 三个数可以逐一对上。
+/// B 同样由本机代点同意（不是自动接收）：单进程里三台设备共用一份进程级凭据库，给
+/// B 写配对 token 会让 C 也按凭据库把 A 当成已配对、要求未绑定的 A 出示 token（HTTP 401），
+/// 这里不放任何凭据，让 B/C 都走未绑定同意这条路；已配对自动接收由专门用例覆盖。
 #[tokio::test]
 async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
+    let _serial = serial_test();
     let src = temp_share_dir("MD");
     let big = src.join("big.bin");
     let big_len: u64 = 32 * 1024 * 1024;
     std::fs::write(&big, vec![0x5Au8; big_len as usize]).unwrap();
-    let save_b = std::env::temp_dir().join(format!("orbdrop_it_mdb_{}", uuid::Uuid::new_v4()));
-    let save_c = std::env::temp_dir().join(format!("orbdrop_it_mdc_{}", uuid::Uuid::new_v4()));
+    let save_b = TestDir::new("it_mdb");
+    let save_c = TestDir::new("it_mdc");
     std::fs::create_dir_all(&save_b).unwrap();
     std::fs::create_dir_all(&save_c).unwrap();
 
@@ -972,8 +976,6 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
     let (port_a, port_b, port_c) = (ports[0], ports[1], ports[2]);
     let state_a = make_state(port_a, "device-mda", "PC-MDA", save_b.clone());
     let state_b = make_state(port_b, "device-mdb", "PC-MDB", save_b.clone());
-    // B 这条"收到就收、不问人"的前提是打开了「已配对设备自动接收」（默认关）。
-    state_b.config.lock().auto_accept_paired = true;
     let state_c = make_state(port_c, "device-mdc", "PC-MDC", save_c.clone());
     let port_a = orbdrop_lib::server::start_server_loopback(state_a.clone(), port_a)
         .await
@@ -985,10 +987,7 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
         .await
         .expect("C server");
 
-    // B 已配对（收到就收，不问人）、C 未绑定（要它自己点头）、D 已配对但离线。
-    const SHARED_TOKEN: &str = "fedcba9876543210fedcba9876543210";
-    credential::set_peer("device-mdb", SHARED_TOKEN).unwrap();
-    credential::set_peer("device-mda", SHARED_TOKEN).unwrap();
+    // B/C 未绑定（各自点头）、D 已配对但离线（排队）。凭据库留空：见函数头。
     let peer = |id: &str, name: &str, port: u16, online: bool, paired: bool| PeerDevice {
         id: id.into(),
         name: name.into(),
@@ -1004,10 +1003,10 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
         paused: false,
         relay: None,
     };
-    state_a.add_peer_book(peer("device-mdb", "PC-MDB", port_b, true, true));
+    state_a.add_peer_book(peer("device-mdb", "PC-MDB", port_b, true, false));
     state_a.add_peer_book(peer("device-mdc", "PC-MDC", port_c, true, false));
     state_a.add_peer_book(peer("device-mdd", "PC-MDD", 0, false, true));
-    state_b.add_peer_book(peer("device-mda", "PC-MDA", port_a, true, true));
+    state_b.add_peer_book(peer("device-mda", "PC-MDA", port_a, true, false));
     state_c.add_peer_book(peer("device-mda", "PC-MDA", port_a, true, false));
     assert!(
         !state_a.ws.has_connection("device-mdb"),
@@ -1099,6 +1098,9 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
         "B 那条邀请还在（下载循环拿它当'没被取消'的标志）"
     );
     assert_eq!(mb, mc, "两台收到的清单必须完全一致（清单只建一次）");
+
+    // B 先点头（本机代点），C 的同意仍按住：造出"B 在传、C 在等"的窗口。
+    transfer::accept_invite(state_b.clone(), &invite_b, None, None).expect("B 同意");
 
     // ── 传输中：整批快照里出现"传输中"那一档（界面那张卡的实时数字就是它） ──
     let mut saw_sending = false;
@@ -1204,18 +1206,14 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
     orbdrop_lib::server::stop_server(&state_c).await;
-    credential::remove_peer("device-mda").ok();
-    credential::remove_peer("device-mdb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save_b);
-    let _ = std::fs::remove_dir_all(&save_c);
 }
 
 /// 离线文件推送：对端离线先排队；重启后从 `push_out` 恢复队列；对端上线且源未变 →
 /// 自动重发邀请并把文件送过去。
 #[tokio::test]
 async fn offline_file_push_queues_survives_restart_and_sends_when_peer_comes_online() {
-    let dir = std::env::temp_dir().join(format!("orbdrop_it_qpush_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    let dir = TestDir::new("it_qpush");
     let src_dir = dir.join("src");
     let save_a = dir.join("save_a");
     let save_b = dir.join("save_b");
@@ -1321,14 +1319,14 @@ async fn offline_file_push_queues_survives_restart_and_sends_when_peer_comes_onl
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer(&id_a).ok();
     credential::remove_peer(&id_b).ok();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 排队期间源文件变了（监视没抓到的那条路：发邀请前还会再重建清单核对一次）→
 /// 对端上线也不发，直接把这一批取消并清掉任务。
 #[tokio::test]
 async fn offline_file_push_cancels_when_source_changes_before_peer_online() {
-    let dir = std::env::temp_dir().join(format!("orbdrop_it_qchange_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    let dir = TestDir::new("it_qchange");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("changing.txt");
     std::fs::write(&file, b"v1").unwrap();
@@ -1398,14 +1396,14 @@ async fn offline_file_push_cancels_when_source_changes_before_peer_online() {
         !state_a.push.out.snapshot().0.iter().any(|j| j.id == invite_id),
         "落盘的排队任务也清掉"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 对端标着在线、但邀请根本送不到（线路抖了一下）：普通推送应退回「等待发送」，
 /// 不再把这一台直接落成失败。
 #[tokio::test]
 async fn an_undelivered_invite_falls_back_to_the_offline_queue() {
-    let dir = std::env::temp_dir().join(format!("orbdrop_it_qretry_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    let dir = TestDir::new("it_qretry");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("retry.txt");
     std::fs::write(&file, b"retry me").unwrap();
@@ -1445,14 +1443,14 @@ async fn an_undelivered_invite_falls_back_to_the_offline_queue() {
     .await;
     // 收掉队列任务与源监视，别让临时目录删掉后的监视事件悬着。
     transfer::cancel_push(&state_a, &view.targets[0].invite_id).ok();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 多选推送（F-50）：选中的几项合并成**一条**推送 —— 对端只收到一张邀请卡、只同意一次，
 /// 落盘仍是一棵完整的树（每个源各占一个顶层前缀），同名源自动去重。
 #[tokio::test]
 async fn multi_select_push_is_one_job_with_one_consent() {
-    let base = std::env::temp_dir().join(format!("orbdrop_it_multi_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    let base = TestDir::new("it_multi");
     let (dir_a, dir_x, dir_y) = (base.join("甲目录"), base.join("x"), base.join("y"));
     for d in [&dir_a, &dir_x, &dir_y] {
         std::fs::create_dir_all(d.join("sub")).unwrap();
@@ -1466,7 +1464,7 @@ async fn multi_select_push_is_one_job_with_one_consent() {
     std::fs::write(&same_x, b"same name from x").unwrap();
     std::fs::write(&same_y, b"same name from y").unwrap();
 
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_msave_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("it_msave");
     std::fs::create_dir_all(&save_dir).unwrap();
     let (port_a, port_b) = two_free_ports();
     let state_a = make_state(port_a, "device-ua", "PC-UM", save_dir.clone());
@@ -1562,8 +1560,6 @@ async fn multi_select_push_is_one_job_with_one_consent() {
 
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
-    let _ = std::fs::remove_dir_all(&base);
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 单台推送 = 一批只有一台的推送：测试要的是那条邀请 id（`BatchView.targets[0]`）。
@@ -1617,13 +1613,14 @@ async fn run_one_push(
 /// 断言不仅"文件落对了位置"，还包括"逃逸目标一个都没被创建"。
 #[tokio::test]
 async fn a_hostile_sender_name_still_lands_inside_the_download_dir() {
-    let base = std::env::temp_dir().join(format!("orbdrop_it_evil_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    let base = TestDir::new("it_evil");
     let save_dir = base.join("dl");
     std::fs::create_dir_all(&save_dir).unwrap();
     // 源文件放在 base **之外**：base 里只应有下载目录，这样"下载目录之外一个 A.txt 都没有"
     // 才是一条能直接断言的判据。
     let src_dir =
-        std::env::temp_dir().join(format!("orbdrop_it_evil_src_{}", uuid::Uuid::new_v4()));
+        TestDir::new("it_evil_src");
     std::fs::create_dir_all(&src_dir).unwrap();
     let file = src_dir.join("A.txt");
     std::fs::write(&file, b"hostile name body").unwrap();
@@ -1734,8 +1731,6 @@ async fn a_hostile_sender_name_still_lands_inside_the_download_dir() {
     orbdrop_lib::server::stop_server(&state_a1).await;
     orbdrop_lib::server::stop_server(&state_a2).await;
     orbdrop_lib::server::stop_server(&state_b).await;
-    let _ = std::fs::remove_dir_all(&base);
-    let _ = std::fs::remove_dir_all(&src_dir);
 }
 
 /// 在 `root` 下（含子目录）找第一个叫 `name` 的文件。
@@ -1761,12 +1756,13 @@ fn find_file_under(root: &std::path::Path, name: &str) -> Option<std::path::Path
 /// 不是 `<下载目录>/<发送方名>/A.txt/A.txt`（那一层子目录只对"目录 / 多项"推送有分组意义）。
 #[tokio::test]
 async fn a_single_pushed_file_lands_as_a_file() {
-    let src_dir = std::env::temp_dir().join(format!("orbdrop_it_one_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    let src_dir = TestDir::new("it_one");
     std::fs::create_dir_all(&src_dir).unwrap();
     let file = src_dir.join("A.txt");
     std::fs::write(&file, b"single file body").unwrap();
 
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_osave_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("it_osave");
     std::fs::create_dir_all(&save_dir).unwrap();
     let (port_a, port_b) = two_free_ports();
     let state_a = make_state(port_a, "device-ua", "PC-UO", save_dir.clone());
@@ -1816,8 +1812,6 @@ async fn a_single_pushed_file_lands_as_a_file() {
 
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
-    let _ = std::fs::remove_dir_all(&src_dir);
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// **同步上下文**里点「同意接收」也必须真的开始下载。
@@ -1827,8 +1821,9 @@ async fn a_single_pushed_file_lands_as_a_file() {
 /// 日志里只有一行 `no tokio runtime here; task skipped task="push download"`。
 #[tokio::test]
 async fn accepting_a_push_from_a_sync_context_still_downloads() {
+    let _serial = serial_test();
     let src = temp_share_dir("S");
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_ssave_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("it_ssave");
     std::fs::create_dir_all(&save_dir).unwrap();
     let (port_a, port_b) = two_free_ports();
     let state_a = make_state(port_a, "device-ua", "PC-US", save_dir.clone());
@@ -1889,14 +1884,13 @@ async fn accepting_a_push_from_a_sync_context_still_downloads() {
 
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 端口被占时服务会顺延，`/pair/info` 必须报**实际**监听端口 —— 对端会把这里
 /// 报的端口存下来当拨号地址，报错就等于让它去连别的进程（或连不上）。
 #[tokio::test]
 async fn pair_info_reports_the_port_actually_serving() {
+    let _serial = serial_test();
     // 占位的那条监听要**和被测服务器绑同一个地址**：服务器现在绑回环（`start_server_loopback`），
     // 而 Windows 允许"通配地址已占用"时再绑一个具体地址 —— 拿 `0.0.0.0:3995` 占位，
     // 回环那一个照样能绑上，这条用例就成了假绿/假红。
@@ -1927,14 +1921,13 @@ async fn pair_info_reports_the_port_actually_serving() {
 /// 启动/任意时刻的 panic 必须留痕：`record_crash` 同步追加，不经 tracing 的异步刷盘。
 #[test]
 fn crash_recorder_appends_synchronously() {
-    let dir = std::env::temp_dir().join(format!("orbdrop_crash_{}", uuid::Uuid::new_v4()));
+    let dir = TestDir::new("crash");
     let path = dir.join("nested").join("crash.log");
     orbdrop_lib::log::record_crash(&path, "boom-1");
     orbdrop_lib::log::record_crash(&path, "boom-2");
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(text.lines().count(), 2, "每次崩溃一行、追加而不是覆盖");
     assert!(text.contains("boom-1") && text.contains("boom-2"));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 解除配对（F-14）必须是**双向**的，而且不能把设备行抹掉：对方还在网络上看得见，
@@ -1944,10 +1937,11 @@ fn crash_recorder_appends_synchronously() {
 /// 的 drop_peer 会把它一起丢掉，链路不通时更是必然丢 —— 对端就一直停在"已配对"。
 #[tokio::test]
 async fn unpair_clears_both_sides_and_keeps_the_device_listed() {
+    let _serial = serial_test();
     credential::remove_peer("device-ua").ok();
     credential::remove_peer("device-ub").ok();
 
-    let dir = std::env::temp_dir().join(format!("orbdrop_unpair_{}", uuid::Uuid::new_v4()));
+    let dir = TestDir::new("unpair");
     std::fs::create_dir_all(&dir).unwrap();
     let state_a = make_state(3998, "device-ua", "PC-UA", dir.clone());
     let state_b = make_state(3999, "device-ub", "PC-UB", dir.clone());
@@ -2085,7 +2079,6 @@ async fn unpair_clears_both_sides_and_keeps_the_device_listed() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-ua").ok();
     credential::remove_peer("device-ub").ok();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 解除配对**不等对端**：本机动作先做完，那条通知甩到后台（F-14「本机动作为主」）。
@@ -2095,9 +2088,10 @@ async fn unpair_clears_both_sides_and_keeps_the_device_listed() {
 /// 干等好几秒（对端离线时必现，离线对端连 TCP 都拨不通）。
 #[tokio::test]
 async fn unpair_does_not_wait_for_an_unresponsive_peer() {
+    let _serial = serial_test();
     credential::remove_peer("device-us").ok();
 
-    let dir = std::env::temp_dir().join(format!("orbdrop_unpair_fast_{}", uuid::Uuid::new_v4()));
+    let dir = TestDir::new("unpair_fast");
     std::fs::create_dir_all(&dir).unwrap();
     // 端口取**没人用的 4xxx 段**：`pair_info_reports_the_port_actually_serving` 拿 3995 当"被占"
     // 的例子、顺延正好落在 3996 上（`long_connection_is_restored_after_a_restart` 也占着 3996）
@@ -2156,7 +2150,6 @@ async fn unpair_does_not_wait_for_an_unresponsive_peer() {
     })
     .await;
 
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// NAT 后面的对端（安卓模拟器）：**来源地址不能当对端地址记**，可达性只能由长连接说话。
@@ -2173,6 +2166,7 @@ async fn unpair_does_not_wait_for_an_unresponsive_peer() {
 /// mDNS 都够不着它，链路是唯一的证据）。
 #[tokio::test]
 async fn nat_peer_keeps_no_address_and_its_liveness_follows_the_link() {
+    let _serial = serial_test();
     // 凭据库是机器级的：先抹掉上一轮（尤其是跑挂的那轮）留下的 token。
     credential::remove_peer("device-nat").ok();
     let save_dir = temp_share_dir("nat_save");
@@ -2265,7 +2259,6 @@ async fn nat_peer_keeps_no_address_and_its_liveness_follows_the_link() {
 
     orbdrop_lib::server::stop_server(&state).await;
     credential::remove_peer("device-nat").ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 对端换过网段之后经长连接拨进来：地址簿里的旧 IP 必须被这条连接纠正。
@@ -2277,6 +2270,7 @@ async fn nat_peer_keeps_no_address_and_its_liveness_follows_the_link() {
 /// ① 内存行与地址簿都改成"TCP 来源 + 自报端口"；② 没变的那次连接不重复落盘。
 #[tokio::test]
 async fn an_inbound_link_corrects_the_peers_stale_address() {
+    let _serial = serial_test();
     credential::remove_peer("device-roam").ok();
     let save_dir = temp_share_dir("roam_save");
     let port = free_port();
@@ -2297,12 +2291,8 @@ async fn an_inbound_link_corrects_the_peers_stale_address() {
     // （经中转拨入的来源是中转方，不能直接写进地址簿）。起一台同证书、id 为 device-roam
     // 的回环服务顶替那台手机。
     let peer_port = free_port();
-    let peer_state = make_state(
-        peer_port,
-        "device-roam",
-        "Phone",
-        temp_share_dir("roam_peer_save"),
-    );
+    let peer_save = temp_share_dir("roam_peer_save");
+    let peer_state = make_state(peer_port, "device-roam", "Phone", peer_save.clone());
     let peer_serving = orbdrop_lib::server::start_server_loopback(peer_state.clone(), peer_port)
         .await
         .expect("peer server");
@@ -2348,7 +2338,6 @@ async fn an_inbound_link_corrects_the_peers_stale_address() {
     orbdrop_lib::server::stop_server(&state).await;
     orbdrop_lib::server::stop_server(&peer_state).await;
     credential::remove_peer("device-roam").ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 本机的局域网地址：用来模拟"来自另一台设备"的请求（回环会被当成本机 UI 免鉴权）。
@@ -2371,9 +2360,10 @@ fn local_lan_ip() -> Option<std::net::IpAddr> {
 /// 这条测试跑在普通 `#[test]` 里，正是那个没有 reactor 的场景。
 #[test]
 fn button_tasks_without_a_tokio_runtime_do_not_panic() {
+    let _serial = serial_test();
     credential::remove_peer("device-zb").ok();
 
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_nort_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("nort");
     std::fs::create_dir_all(&save_dir).unwrap();
     // 点「连接」必然走到 spawn 那一步（拨号只由这个入口发起）。
     let state = make_state(3994, "device-za", "PC-ZA", save_dir.clone());
@@ -2426,7 +2416,6 @@ fn button_tasks_without_a_tokio_runtime_do_not_panic() {
     orbdrop_lib::transfer::accept_invite(state.clone(), "nort-invite", None, None).expect("accept");
 
     credential::remove_peer("device-zb").ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// F-16 回归：配对只到"已配对"——**配对本身不建长连接**，谁都不许自己拨号。
@@ -2439,13 +2428,14 @@ fn button_tasks_without_a_tokio_runtime_do_not_panic() {
 /// 后半段是「连接 / 断开」两个按钮的既有语义（与自动建链无关，仍然必须成立）。
 #[tokio::test]
 async fn pairing_stops_at_paired_until_the_user_clicks_connect() {
+    let _serial = serial_test();
     // 凭据库是机器级的，进程结束也不会清：先抹掉上一轮（尤其是跑挂的那轮）留下的
     // token，否则 A 一启动就从凭据库重建出 B 的条目，"从未见过 B" 这个前提不成立。
     credential::remove_peer("device-aa").ok();
     credential::remove_peer("device-ab").ok();
 
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_auto_save_dir_{}", uuid::Uuid::new_v4()));
+        TestDir::new("auto_save_dir");
     std::fs::create_dir_all(&save_dir).unwrap();
 
     let state_a = make_state(3992, "device-aa", "PC-AA", save_dir.clone());
@@ -2644,7 +2634,6 @@ async fn pairing_stops_at_paired_until_the_user_clicks_connect() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-aa").ok();
     credential::remove_peer("device-ab").ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// F-16 回归：关机时处于长连接的设备，重启后必须自己把链路接回来。
@@ -2656,12 +2645,13 @@ async fn pairing_stops_at_paired_until_the_user_clicks_connect() {
 /// 反向同样要成立：点过「断开」的设备，重启后不许自己连回来（那个意图也跨重启）。
 #[tokio::test]
 async fn long_connection_is_restored_after_a_restart() {
+    let _serial = serial_test();
     // 凭据库是机器级的：先抹掉上一轮（尤其是跑挂的那轮）留下的 token。
     credential::remove_peer("device-ra").ok();
     credential::remove_peer("device-rb").ok();
 
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_restore_save_dir_{}", uuid::Uuid::new_v4()));
+        TestDir::new("restore_save_dir");
     std::fs::create_dir_all(&save_dir).unwrap();
 
     // 端口挪到没人用的 4xxx 段：3995/3996 与 `pair_info_reports_the_port_actually_serving` 那条
@@ -2774,8 +2764,6 @@ async fn long_connection_is_restored_after_a_restart() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-ra").ok();
     credential::remove_peer("device-rb").ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
-    let _ = std::fs::remove_file(&config_path);
 }
 
 // ---------------------------------------------------------------------------
@@ -2796,12 +2784,13 @@ async fn long_connection_is_restored_after_a_restart() {
 /// 撤销暂停）。
 #[tokio::test]
 async fn a_disconnect_also_survives_a_restart_against_the_peers_memory() {
+    let _serial = serial_test();
     let tag = &uuid::Uuid::new_v4().simple().to_string()[..8];
     let id_a = format!("d-hb-a-{tag}");
     let id_b = format!("d-hb-b-{tag}");
 
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_hb_save_dir_{}", uuid::Uuid::new_v4()));
+        TestDir::new("hb_save_dir");
     std::fs::create_dir_all(&save_dir).unwrap();
     let (port_a, port_b) = two_free_ports();
     let state_a = make_state(port_a, &id_a, "PC-HBA", save_dir.clone());
@@ -2949,9 +2938,6 @@ async fn a_disconnect_also_survives_a_restart_against_the_peers_memory() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer(&id_a).ok();
     credential::remove_peer(&id_b).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
-    let _ = std::fs::remove_file(&config_path_a);
-    let _ = std::fs::remove_file(&config_path_b);
 }
 
 // ---------------------------------------------------------------------------
@@ -2966,6 +2952,7 @@ async fn a_disconnect_also_survives_a_restart_against_the_peers_memory() {
 /// 每次都等满超时（10060）；等它出现在网上再拨才准。
 #[tokio::test]
 async fn auto_restore_connects_once_the_peer_shows_up() {
+    let _serial = serial_test();
     // device id 带短后缀：机器级凭据库是所有测试共用的，固定 id 会被别的用例的收尾
     // `remove_peer` 顺手抹掉（表现为"没有 token"这种莫名其妙的失败）。别用整条 uuid ——
     // Windows 单条凭据只有 2.5KB，测试条目越长，并行跑时越容易顶到上限（见 requirements 风险表）。
@@ -2974,7 +2961,7 @@ async fn auto_restore_connects_once_the_peer_shows_up() {
     let id_b = format!("d-on-b-{tag}");
 
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_online_save_dir_{}", uuid::Uuid::new_v4()));
+        TestDir::new("online_save_dir");
     std::fs::create_dir_all(&save_dir).unwrap();
     // 端口也让内核现挑（配置里的端口只在真的起服务时用，这里 A 不起服务）。
     let state_a = make_state(0, &id_a, "PC-SA", save_dir.clone());
@@ -3047,8 +3034,6 @@ async fn auto_restore_connects_once_the_peer_shows_up() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer(&id_a).ok();
     credential::remove_peer(&id_b).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
-    let _ = std::fs::remove_file(&config_path);
 }
 
 // ---------------------------------------------------------------------------
@@ -3061,6 +3046,7 @@ async fn auto_restore_connects_once_the_peer_shows_up() {
 /// 恢复有两条路：对端点「连接」经 `/link/request` 获得本机接受，或本机点「连接」。
 #[tokio::test]
 async fn a_peer_that_said_disconnect_stops_the_retry_loop() {
+    let _serial = serial_test();
     let tag = &uuid::Uuid::new_v4().simple().to_string()[..8];
     let id_a = format!("d-st-a-{tag}");
     let id_b = format!("d-st-b-{tag}");
@@ -3068,7 +3054,7 @@ async fn a_peer_that_said_disconnect_stops_the_retry_loop() {
     credential::remove_peer(&id_b).ok();
 
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_stop_save_dir_{}", uuid::Uuid::new_v4()));
+        TestDir::new("stop_save_dir");
     std::fs::create_dir_all(&save_dir).unwrap();
     let state_a = make_state(0, &id_a, "PC-SA", save_dir.clone());
     let state_b = make_state(0, &id_b, "PC-SB", save_dir.clone());
@@ -3158,13 +3144,13 @@ async fn a_peer_that_said_disconnect_stops_the_retry_loop() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer(&id_a).ok();
     credential::remove_peer(&id_b).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 对端不认本机的 token（它清过数据 / 已解除配对）= 401：同样必须停手，理由要能
 /// 让界面说清"得重新配对"（继续拨到天荒地老也不会变成连接）。
 #[tokio::test]
 async fn a_peer_that_rejects_our_token_stops_the_retry_loop() {
+    let _serial = serial_test();
     let tag = &uuid::Uuid::new_v4().simple().to_string()[..8];
     let id_a = format!("d-tk-a-{tag}");
     let id_b = format!("d-tk-b-{tag}");
@@ -3172,7 +3158,7 @@ async fn a_peer_that_rejects_our_token_stops_the_retry_loop() {
     credential::remove_peer(&id_b).ok();
 
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_tok_save_dir_{}", uuid::Uuid::new_v4()));
+        TestDir::new("tok_save_dir");
     std::fs::create_dir_all(&save_dir).unwrap();
     let state_a = make_state(0, &id_a, "PC-TA", save_dir.clone());
     let state_b = make_state(0, &id_b, "PC-TB", save_dir.clone());
@@ -3230,13 +3216,13 @@ async fn a_peer_that_rejects_our_token_stops_the_retry_loop() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer(&id_a).ok();
     credential::remove_peer(&id_b).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 #[tokio::test]
 async fn pair_info_answers_who_it_recognises_the_caller_as() {
+    let _serial = serial_test();
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_info_save_dir_{}", uuid::Uuid::new_v4()));
+        TestDir::new("info_save_dir");
     std::fs::create_dir_all(&save_dir).unwrap();
     let state = make_state(3993, "device-info", "PC-INFO", save_dir.clone());
     let port = orbdrop_lib::server::start_server_loopback(state.clone(), 3993)
@@ -3296,7 +3282,6 @@ async fn pair_info_answers_who_it_recognises_the_caller_as() {
 
     orbdrop_lib::server::stop_server(&state).await;
     credential::remove_peer(&caller).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 用户在界面上看到的那种"两台同名设备"：地址上已经是对方的新身份，旧行却因为
@@ -3304,8 +3289,9 @@ async fn pair_info_answers_who_it_recognises_the_caller_as() {
 /// 列表里只剩它真正的新身份，而配对记录与凭据一点都不能丢。
 #[tokio::test]
 async fn probe_hides_a_row_whose_address_answers_with_another_device_id() {
+    let _serial = serial_test();
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_probe_save_dir_{}", uuid::Uuid::new_v4()));
+        TestDir::new("probe_save_dir");
     std::fs::create_dir_all(&save_dir).unwrap();
     let state_b = make_state(3999, "device-b-new", "PC-B", save_dir.clone());
     let port_b = orbdrop_lib::server::start_server_loopback(state_b.clone(), 3999)
@@ -3348,7 +3334,6 @@ async fn probe_hides_a_row_whose_address_answers_with_another_device_id() {
 
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-b-old").ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 回归（用户报的"设备列表里那台华为设备显示的是 deviceid"）：**占位名要能被探活问出的
@@ -3360,8 +3345,9 @@ async fn probe_hides_a_row_whose_address_answers_with_another_device_id() {
 /// 那一问的回话于是成了唯一的真名来源，而此前探活只拿它判死活，名字随手丢掉。
 #[tokio::test]
 async fn probe_fills_a_placeholder_name_from_the_pair_info_answer() {
+    let _serial = serial_test();
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_probe_name_{}", uuid::Uuid::new_v4()));
+        TestDir::new("probe_name");
     std::fs::create_dir_all(&save_dir).unwrap();
 
     let uniq = uuid::Uuid::new_v4().to_string();
@@ -3389,15 +3375,15 @@ async fn probe_fills_a_placeholder_name_from_the_pair_info_answer() {
     assert!(row.online, "同一拍里它当然是在线的");
 
     orbdrop_lib::server::stop_server(&state_b).await;
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 对端清过一部分状态、本机手里那条凭据还有效：本机两行（旧 id 已配对 + 新 id 未绑定）
 /// 必须收敛成**一行**，而且配对状态跟着新 id 走 —— 用户不用重新配对。
 #[test]
 fn peer_reset_with_surviving_credential_migrates_the_row_to_the_new_id() {
+    let _serial = serial_test();
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_migrate_save_dir_{}", uuid::Uuid::new_v4()));
+        TestDir::new("migrate_save_dir");
     std::fs::create_dir_all(&save_dir).unwrap();
     let state = make_state(3997, "own-device-mig", "PC-OWN", save_dir.clone());
     let config_path = state.config_path.clone();
@@ -3487,8 +3473,6 @@ fn peer_reset_with_surviving_credential_migrates_the_row_to_the_new_id() {
     );
 
     credential::remove_peer(&new_id).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
-    let _ = std::fs::remove_file(&config_path);
 }
 
 /// 对端清数据时把凭据库一起清了：配对关系已经断了。这一行必须**从列表里消失**
@@ -3496,8 +3480,9 @@ fn peer_reset_with_surviving_credential_migrates_the_row_to_the_new_id() {
 /// 拿原 id 回来时这一行还得能用。
 #[test]
 fn peer_reset_without_our_credential_hides_the_stale_row() {
+    let _serial = serial_test();
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_stale_save_dir_{}", uuid::Uuid::new_v4()));
+        TestDir::new("stale_save_dir");
     std::fs::create_dir_all(&save_dir).unwrap();
     let state = make_state(3998, "own-device-stale", "PC-OWN", save_dir.clone());
     let config_path = state.config_path.clone();
@@ -3576,8 +3561,6 @@ fn peer_reset_without_our_credential_hides_the_stale_row() {
     );
 
     credential::remove_peer(&old_id).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
-    let _ = std::fs::remove_file(&config_path);
 }
 
 /// 重新配对必须把上一次留下的"停手理由"清掉。
@@ -3588,9 +3571,9 @@ fn peer_reset_without_our_credential_hides_the_stale_row() {
 /// 「需配对」并继续给「配对」按钮 —— 配对明明成功了，界面却还在叫他重新配对。
 #[test]
 fn re_pairing_clears_the_stale_stop_reason() {
+    let _serial = serial_test();
     let save_dir = temp_share_dir("repair_save_dir");
     let state = make_state(3977, "device-repair", "PC-REPAIR", save_dir.clone());
-    let config_path = state.config_path.clone();
     let dead = PeerDevice {
         id: "device-dead-token".to_string(),
         name: "PC-DEAD".to_string(),
@@ -3629,8 +3612,6 @@ fn re_pairing_clears_the_stale_stop_reason() {
     assert!(state.get_peer(&dead.id).expect("设备行还在").paired);
 
     credential::remove_peer(&dead.id).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
-    let _ = std::fs::remove_file(&config_path);
 }
 
 /// 配对邀请（F-12 免配对码那条路）：A 点「发起邀请」→ 邀请作为一次 HTTP POST 推到 B，
@@ -3642,7 +3623,8 @@ fn re_pairing_clears_the_stale_stop_reason() {
 /// "已配对"；自称已配对设备却不带 token 的邀请必须被拒。
 #[tokio::test]
 async fn pair_invite_swaps_tokens_without_typing_a_code() {
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_invite_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    let save_dir = TestDir::new("it_invite");
     std::fs::create_dir_all(&save_dir).unwrap();
     // 上一次跑到中途失败会留下凭据（AppState::new 会按凭据库里的 id 合成一行：
     // 没有地址、离线）—— 先把这两台清干净，测试才不依赖上一次跑成什么样。
@@ -3797,9 +3779,6 @@ async fn pair_invite_swaps_tokens_without_typing_a_code() {
 
     credential::remove_peer("device-inv-a").ok();
     credential::remove_peer("device-inv-b").ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
-    let _ = std::fs::remove_file(&state_a.config_path);
-    let _ = std::fs::remove_file(&state_b.config_path);
 }
 
 /// 「离线」（隐身）把**一切**入站请求挡在门外，切回在线立刻恢复。
@@ -3809,7 +3788,8 @@ async fn pair_invite_swaps_tokens_without_typing_a_code() {
 /// WS 升级（`/events`）同样在公开路由上，也必须在升级之前被拦下。
 #[tokio::test]
 async fn offline_refuses_every_inbound_request() {
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_off_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    let save_dir = TestDir::new("it_off");
     std::fs::create_dir_all(&save_dir).unwrap();
     let state = make_state(4190, "device-off", "PC-Off", save_dir.clone());
     let port = orbdrop_lib::server::start_server_loopback(state.clone(), 4190)
@@ -3849,8 +3829,6 @@ async fn offline_refuses_every_inbound_request() {
         "切回在线立刻恢复"
     );
 
-    let _ = std::fs::remove_dir_all(&save_dir);
-    let _ = std::fs::remove_file(&state.config_path);
 }
 
 /// 跨网段发现（F-10 延伸）的服务端契约：已配对的对端来问「本机此刻看得见的设备」，
@@ -3859,11 +3837,12 @@ async fn offline_refuses_every_inbound_request() {
 /// 多跳），一个都不回。
 #[tokio::test]
 async fn discover_reports_the_whole_view_and_needs_a_paired_token() {
+    let _serial = serial_test();
     let Some(lan_ip) = local_lan_ip() else {
         eprintln!("跳过：本机没有局域网地址，模拟不出「来自另一台设备」的请求");
         return;
     };
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_disc_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("it_disc");
     std::fs::create_dir_all(&save_dir).unwrap();
 
     // 凭据库是**全局共享**的（一个数据目录一份），而测试是并行跑的：id 必须带 uuid，
@@ -3986,7 +3965,6 @@ async fn discover_reports_the_whole_view_and_needs_a_paired_token() {
 
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer(&a_id).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// `/discover` 除了报视野，还必须把**调用方自己**的拨号地址学下来。
@@ -3996,12 +3974,13 @@ async fn discover_reports_the_whole_view_and_needs_a_paired_token() {
 /// 消息（那条路会学地址）。现在来源地址 + 自报端口在 `/discover` 这一问里就写回去。
 #[tokio::test]
 async fn discover_learns_the_callers_dial_address() {
+    let _serial = serial_test();
     let Some(lan_ip) = local_lan_ip() else {
         eprintln!("跳过：本机没有局域网地址，模拟不出「来自另一台设备」的请求");
         return;
     };
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_it_disc_addr_{}", uuid::Uuid::new_v4()));
+        TestDir::new("it_disc_addr");
     std::fs::create_dir_all(&save_dir).unwrap();
 
     let tag = &uuid::Uuid::new_v4().to_string()[..8];
@@ -4070,7 +4049,6 @@ async fn discover_learns_the_callers_dial_address() {
 
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer(&a_id).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 请求方那半边（F-106）：目标**直连探不通**时，向一台"已配对 + 自报可中转 + 在线"的设备
@@ -4078,11 +4056,12 @@ async fn discover_learns_the_callers_dial_address() {
 /// 再收起。这条用例同时钉住"请求方不需要自己的开关"和"只挑自报愿意中转的那台"。
 #[tokio::test]
 async fn requester_opens_a_relay_only_for_an_unreachable_peer() {
-    isolate_data_dir();
+    let _serial = serial_test();
+    common::isolate_data_dir();
     let Some(lan_ip) = local_lan_ip() else {
         return; // 没有局域网地址的机器：这条路上"拨谁"本身就没有答案
     };
-    let root = std::env::temp_dir().join(format!("orbdrop_it_relay_req_{}", uuid::Uuid::new_v4()));
+    let root = TestDir::new("it_relay_req");
     std::fs::create_dir_all(&root).unwrap();
 
     let relay_id = format!("relay-node-{}", uuid::Uuid::new_v4());
@@ -4223,7 +4202,6 @@ async fn requester_opens_a_relay_only_for_an_unreachable_peer() {
     credential::remove_peer(&relay_id).ok();
     credential::remove_peer(&silent_id).ok();
     credential::remove_peer(&requester_id).ok();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// 中转方**不认识**目标时的那一条路（跨网段常见：mDNS 跨不过路由、手动加的还可能是旧 id，
@@ -4231,11 +4209,12 @@ async fn requester_opens_a_relay_only_for_an_unreachable_peer() {
 /// 核实这一关不能省 —— 不然中转方就成了"给任意局域网地址开隧道"的工具。
 #[tokio::test]
 async fn relay_open_accepts_a_verified_address_for_an_unknown_target() {
-    isolate_data_dir();
+    let _serial = serial_test();
+    common::isolate_data_dir();
     let Some(lan_ip) = local_lan_ip() else {
         return;
     };
-    let root = std::env::temp_dir().join(format!("orbdrop_it_relay_hint_{}", uuid::Uuid::new_v4()));
+    let root = TestDir::new("it_relay_hint");
     std::fs::create_dir_all(&root).unwrap();
 
     let relay_id = format!("relay-hint-{}", uuid::Uuid::new_v4());
@@ -4339,15 +4318,15 @@ async fn relay_open_accepts_a_verified_address_for_an_unknown_target() {
     orbdrop_lib::server::stop_server(&goal_state).await;
     orbdrop_lib::server::stop_server(&relay_state).await;
     credential::remove_peer(&caller_id).ok();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// 「看得见」与「连得上」是两件事（F-106）：前者只说明"对端的 mDNS 记录还在"，
 /// 后者只由探活决定。列表把两档分开显示（灰行「看得见·连不上」/ 正常在线行）。
 #[tokio::test]
 async fn seen_is_independent_of_reachability() {
-    isolate_data_dir();
-    let root = std::env::temp_dir().join(format!("orbdrop_it_seen_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    common::isolate_data_dir();
+    let root = TestDir::new("it_seen");
     std::fs::create_dir_all(&root).unwrap();
     let state = make_state(4501, "seen-owner", "SEEN", root.clone());
 
@@ -4384,7 +4363,6 @@ async fn seen_is_independent_of_reachability() {
         "记录被撤（告别包 / TTL 过期）就不再「看得见」"
     );
 
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// 消息够不着时**当场试一次中转**（F-106）：探活每 5s 才去开中转，等它的话消息会在眼前
@@ -4393,8 +4371,9 @@ async fn seen_is_independent_of_reachability() {
 /// （`ensure_for` 与 `deliver` 各自的用例）。
 #[tokio::test]
 async fn an_unreachable_send_tries_a_relay_immediately() {
-    isolate_data_dir();
-    let root = std::env::temp_dir().join(format!("orbdrop_it_send_relay_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    common::isolate_data_dir();
+    let root = TestDir::new("it_send_relay");
     std::fs::create_dir_all(&root).unwrap();
     let state = make_state(4502, "send-me", "ME", root.clone());
 
@@ -4436,18 +4415,18 @@ async fn an_unreachable_send_tries_a_relay_immediately() {
 
     orbdrop_lib::server::stop_server(&state).await;
     credential::remove_peer(&via_id).ok();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// 探活那条 5 秒的循环顺手把「对端此刻看得见的设备」学过来：学来的行是临时的
 /// （不写地址簿、不被再探活），而且**存活跟着担保人走** —— 担保人不再提到它，超时收走。
 #[tokio::test]
 async fn probe_learns_the_peers_view_and_sweeps_it_when_the_voucher_goes_quiet() {
+    let _serial = serial_test();
     let Some(lan_ip) = local_lan_ip() else {
         eprintln!("跳过：本机没有局域网地址，模拟不出「来自另一台设备」的请求");
         return;
     };
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_learn_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("it_learn");
     std::fs::create_dir_all(&save_dir).unwrap();
 
     // 凭据库全局共享、测试并行跑：id 带 uuid，别和别的测试互相清键（同上）。
@@ -4528,7 +4507,6 @@ async fn probe_learns_the_peers_view_and_sweeps_it_when_the_voucher_goes_quiet()
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer(&a_id).ok();
     credential::remove_peer(&b_id).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// **长连接活着也要交换视野**：这台对端就是本机跨段的锚点，而链路只证明"本机跟它这一台
@@ -4539,11 +4517,12 @@ async fn probe_learns_the_peers_view_and_sweeps_it_when_the_voucher_goes_quiet()
 /// 学来的行是临时的，所以这件事必须跟着 5s 这一拍**持续**做 —— 不是"配对那一次做一次"。
 #[tokio::test]
 async fn the_view_exchange_survives_a_live_link() {
+    let _serial = serial_test();
     let Some(lan_ip) = local_lan_ip() else {
         eprintln!("跳过：本机没有局域网地址，模拟不出「来自另一台设备」的请求");
         return;
     };
-    let save_dir = std::env::temp_dir().join(format!("orbdrop_it_link_{}", uuid::Uuid::new_v4()));
+    let save_dir = TestDir::new("it_link");
     std::fs::create_dir_all(&save_dir).unwrap();
 
     let uniq = uuid::Uuid::new_v4().to_string();
@@ -4606,7 +4585,6 @@ async fn the_view_exchange_survives_a_live_link() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer(&a_id).ok();
     credential::remove_peer(&b_id).ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 // ---------------------------------------------------------------------------
@@ -4617,9 +4595,10 @@ async fn the_view_exchange_survives_a_live_link() {
 /// 没见过（邀请那条路本机是收方）就留空 —— 留着旧的正是"刚重新配好却依旧连不上"的成因。
 #[test]
 fn commit_pairing_replaces_a_stale_fingerprint_instead_of_keeping_it() {
+    let _serial = serial_test();
     credential::remove_peer("device-cp-a").ok();
     credential::remove_peer("device-cp-b").ok();
-    let dir = std::env::temp_dir().join(format!("orbdrop_cp_{}", uuid::Uuid::new_v4()));
+    let dir = TestDir::new("cp");
     std::fs::create_dir_all(&dir).unwrap();
     let state = make_state(3998, "device-cp-a", "PC-CP-A", dir.clone());
 
@@ -4653,13 +4632,13 @@ fn commit_pairing_replaces_a_stale_fingerprint_instead_of_keeping_it() {
         Some(fresh_token.as_str())
     );
     credential::remove_peer("device-cp-b").ok();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 发起方邀请一台**未配对**设备：回执的 id / 指纹 / token 全部对上才落库，
 /// 且落的是这条 TLS 连接实际出示的证书（不是回执自报值）。
 #[tokio::test]
 async fn a_successful_invite_commits_the_cert_seen_on_that_connection() {
+    let _serial = serial_test();
     credential::remove_peer("device-inv2-a").ok();
     credential::remove_peer("device-inv2-b").ok();
     let save_dir = temp_share_dir("invite2_save");
@@ -4716,7 +4695,6 @@ async fn a_successful_invite_commits_the_cert_seen_on_that_connection() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-inv2-a").ok();
     credential::remove_peer("device-inv2-b").ok();
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 // ---------------------------------------------------------------------------
@@ -4733,6 +4711,7 @@ fn chat_state(
     device_name: &str,
     root: &std::path::Path,
 ) -> (Arc<AppState>, std::path::PathBuf) {
+    common::isolate_data_dir();
     let dir = root.join(device_id);
     std::fs::create_dir_all(&dir).unwrap();
     let mut config = Config::default();
@@ -4740,16 +4719,17 @@ fn chat_state(
     config.device_id = device_id.to_string();
     config.device_name = device_name.to_string();
     config.download_dir = dir.clone();
-    config.bc_exe_path = Some(hermetic_bc_exe());
+    config.bc_exe_path = Some(hermetic_bc_exe(root));
     let config_path = dir.join("config.toml");
     (Arc::new(AppState::new(config, config_path)), dir)
 }
 
 #[tokio::test]
 async fn chat_messages_and_read_receipts_travel_over_the_long_connection() {
+    let _serial = serial_test();
     use orbdrop_lib::chat::{self, Delivery};
 
-    let root = std::env::temp_dir().join(format!("orbdrop_it_chat_{}", uuid::Uuid::new_v4()));
+    let root = TestDir::new("it_chat");
     std::fs::create_dir_all(&root).unwrap();
 
     let (port_a, port_b) = two_free_ports();
@@ -4998,7 +4978,6 @@ async fn chat_messages_and_read_receipts_travel_over_the_long_connection() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-chat-a").ok();
     credential::remove_peer("device-chat-b").ok();
-    let _ = std::fs::remove_dir_all(&root);
     let _ = (server_a, server_b); // 端口号不是句柄：服务器由 `stop_server` 收
 }
 
@@ -5014,10 +4993,11 @@ async fn chat_messages_and_read_receipts_travel_over_the_long_connection() {
 /// —— 连不上 → 够不着 → 排队；而 `stop_server` 造不出这一段（keep-alive 连接还在被服务）。
 #[tokio::test]
 async fn messages_sent_while_the_peer_is_offline_arrive_when_it_comes_back() {
+    let _serial = serial_test();
     use orbdrop_lib::chat::{self, Delivery};
     use orbdrop_lib::ws::events::WsEvent;
 
-    let root = std::env::temp_dir().join(format!("orbdrop_it_chat_off_{}", uuid::Uuid::new_v4()));
+    let root = TestDir::new("it_chat_off");
     std::fs::create_dir_all(&root).unwrap();
     let (port_a, port_b) = two_free_ports();
     let (state_a, _dir_a) = chat_state(port_a, "device-off-a", "PC-OFF-A", &root);
@@ -5073,6 +5053,8 @@ async fn messages_sent_while_the_peer_is_offline_arrive_when_it_comes_back() {
         convo(&state_a, "device-off-b").unwrap().messages[0].delivery,
         Delivery::Sent
     );
+    let online_at = convo(&state_a, "device-off-b").unwrap().messages[0].at;
+    wait_next_tick(online_at).await;
 
     // ---- B 离线：把地址指到一个**没人监听**的端口（连接被拒 = 够不着） ----
     //
@@ -5101,6 +5083,7 @@ async fn messages_sent_while_the_peer_is_offline_arrive_when_it_comes_back() {
         .last()
         .unwrap()
         .at;
+    wait_next_tick(first_at).await;
     chat::send_text(
         &state_a,
         &["device-off-b".to_string()],
@@ -5119,6 +5102,13 @@ async fn messages_sent_while_the_peer_is_offline_arrive_when_it_comes_back() {
     })
     .await;
     // 欠着消息的时候新消息**跟着排**（不许后发先至：对端那边顺序乱了，已读水位就跟着错）。
+    let second_at = convo(&state_a, "device-off-b")
+        .unwrap()
+        .messages
+        .last()
+        .unwrap()
+        .at;
+    wait_next_tick(second_at).await;
     let third = chat::send_text(
         &state_a,
         &["device-off-b".to_string()],
@@ -5139,6 +5129,7 @@ async fn messages_sent_while_the_peer_is_offline_arrive_when_it_comes_back() {
         "欠着消息时新消息跟着排队"
     );
     assert!(third_copy.at > first_at, "时刻仍是发送那一刻（递增）");
+    wait_next_tick(third_copy.at).await;
 
     // ---- B 上线：地址指回去 + 一次"重新出现在网上"的证据 ----
     let before_back = chat::now_ms();
@@ -5206,7 +5197,6 @@ async fn messages_sent_while_the_peer_is_offline_arrive_when_it_comes_back() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-off-a").ok();
     credential::remove_peer("device-off-b").ok();
-    let _ = std::fs::remove_dir_all(&root);
     let _ = (server_a, server_b);
 }
 
@@ -5234,9 +5224,10 @@ fn address_book(state: &Arc<AppState>, id: &str, name: &str, port: u16) {
 /// B 回一句 A/C 也能看到（成员互见，这是"群"与"群发"的分水岭）。
 #[tokio::test]
 async fn group_roster_confirmation_and_messages_reach_every_member() {
+    let _serial = serial_test();
     use orbdrop_lib::group;
 
-    let root = std::env::temp_dir().join(format!("orbdrop_it_group_{}", uuid::Uuid::new_v4()));
+    let root = TestDir::new("it_group");
     std::fs::create_dir_all(&root).unwrap();
 
     let (port_a, port_b) = two_free_ports();
@@ -5438,7 +5429,6 @@ async fn group_roster_confirmation_and_messages_reach_every_member() {
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
     orbdrop_lib::server::stop_server(&state_c).await;
-    let _ = std::fs::remove_dir_all(&root);
     let _ = (server_a, server_b, server_c);
 }
 
@@ -5450,10 +5440,11 @@ async fn group_roster_confirmation_and_messages_reach_every_member() {
 /// 发送方据此把那一份落「未送达」，并把那位成员记进 `declined`（界面那枚胶囊就是靠它变红）。
 #[tokio::test]
 async fn a_declining_member_is_reported_back_to_the_sender() {
+    let _serial = serial_test();
     use orbdrop_lib::chat::Delivery;
     use orbdrop_lib::group;
 
-    let root = std::env::temp_dir().join(format!("orbdrop_it_groupdecl_{}", uuid::Uuid::new_v4()));
+    let root = TestDir::new("it_groupdecl");
     std::fs::create_dir_all(&root).unwrap();
 
     let (port_a, port_b) = two_free_ports();
@@ -5548,7 +5539,6 @@ async fn a_declining_member_is_reported_back_to_the_sender() {
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
     orbdrop_lib::server::stop_server(&state_c).await;
-    let _ = std::fs::remove_dir_all(&root);
     let _ = (server_a, server_b, server_c);
 }
 
@@ -5558,10 +5548,11 @@ async fn a_declining_member_is_reported_back_to_the_sender() {
 /// 再发消息（否则 C 不认识这个群，消息无处可放）。
 #[tokio::test]
 async fn group_messages_wait_for_an_offline_member_and_the_roster_goes_first() {
+    let _serial = serial_test();
     use orbdrop_lib::chat::{self, Delivery};
     use orbdrop_lib::group;
 
-    let root = std::env::temp_dir().join(format!("orbdrop_it_groupq_{}", uuid::Uuid::new_v4()));
+    let root = TestDir::new("it_groupq");
     std::fs::create_dir_all(&root).unwrap();
 
     let (port_a, port_b) = two_free_ports();
@@ -5636,7 +5627,6 @@ async fn group_messages_wait_for_an_offline_member_and_the_roster_goes_first() {
 
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
-    let _ = std::fs::remove_dir_all(&root);
     let _ = (server_a, server_b);
 }
 
@@ -5648,10 +5638,11 @@ async fn group_messages_wait_for_an_offline_member_and_the_roster_goes_first() {
 /// 所以这里的"够不着"正是真实情形）。
 #[tokio::test]
 async fn a_chain_group_catches_up_by_pull_and_by_relay() {
+    let _serial = serial_test();
     use orbdrop_lib::chat::Delivery;
     use orbdrop_lib::group;
 
-    let root = std::env::temp_dir().join(format!("orbdrop_it_chain_{}", uuid::Uuid::new_v4()));
+    let root = TestDir::new("it_chain");
     std::fs::create_dir_all(&root).unwrap();
 
     let (port_a, port_b) = two_free_ports();
@@ -5777,7 +5768,6 @@ async fn a_chain_group_catches_up_by_pull_and_by_relay() {
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
     orbdrop_lib::server::stop_server(&state_c).await;
-    let _ = std::fs::remove_dir_all(&root);
     let _ = (server_a, server_b, server_c);
 }
 
@@ -5791,12 +5781,13 @@ async fn a_chain_group_catches_up_by_pull_and_by_relay() {
 ///    把"中转端点上的那台设备"与"中转方自己的服务"分成两个键位（见 `net::relay_host`）。
 #[tokio::test]
 async fn relay_open_obeys_the_rules_and_blind_forwards_bytes() {
-    isolate_data_dir();
+    let _serial = serial_test();
+    common::isolate_data_dir();
     let Some(lan_ip) = local_lan_ip() else {
         return; // 没有局域网地址的机器（纯离线 CI）跳过：这条路上"拨谁"本身就没有答案
     };
 
-    let root = std::env::temp_dir().join(format!("orbdrop_it_relay_{}", uuid::Uuid::new_v4()));
+    let root = TestDir::new("it_relay");
     std::fs::create_dir_all(&root).unwrap();
 
     let relay_id = format!("relay-{}", uuid::Uuid::new_v4());
@@ -5962,7 +5953,6 @@ async fn relay_open_obeys_the_rules_and_blind_forwards_bytes() {
     orbdrop_lib::server::stop_server(&state).await;
     echo_task.abort();
     credential::remove_peer(&caller_id).ok();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// 带 token 的拨号必须**按目标设备**钉证书：同一 IP（同机多实例 / 共享中转 / NAT）上
@@ -5973,8 +5963,9 @@ async fn relay_open_obeys_the_rules_and_blind_forwards_bytes() {
 /// 走的是与探活/聊天/WS 相同的 `net::dial_client` / `Trust::scoped` 这条缝。
 #[tokio::test]
 async fn a_token_dial_pinned_to_another_certificate_is_rejected() {
-    isolate_data_dir();
-    let dir = std::env::temp_dir().join(format!("orbdrop_scoped_{}", uuid::Uuid::new_v4()));
+    let _serial = serial_test();
+    common::isolate_data_dir();
+    let dir = TestDir::new("scoped");
     std::fs::create_dir_all(&dir).unwrap();
     let state = Arc::new(orbdrop_lib::state::AppState::new(
         orbdrop_lib::config::test_config(),
@@ -5987,7 +5978,6 @@ async fn a_token_dial_pinned_to_another_certificate_is_rejected() {
     // 没有局域网出口（离线机器）：跳过，别把环境问题当成功能问题。
     let Some(lan) = local_lan_ip() else {
         orbdrop_lib::server::stop_server(&state).await;
-        let _ = std::fs::remove_dir_all(&dir);
         return;
     };
     let ip = lan.to_string();
@@ -6040,7 +6030,6 @@ async fn a_token_dial_pinned_to_another_certificate_is_rejected() {
     );
 
     orbdrop_lib::server::stop_server(&state).await;
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 一轮完整上传：发邀请 → 接收方**自动收下**（同名覆盖）→ 等发送方收到完成回执。
@@ -6085,13 +6074,14 @@ async fn run_upload_round(
 /// 发送方收到完成回执 → 下载目录里**没有**副本。
 #[tokio::test]
 async fn upload_lands_in_the_peer_share_not_the_download_dir() {
+    let _serial = serial_test();
     const TOKEN: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
     let src = temp_share_dir("UP");
     let share_root =
-        std::env::temp_dir().join(format!("orbdrop_it_upshare_{}", uuid::Uuid::new_v4()));
+        TestDir::new("it_upshare");
     std::fs::create_dir_all(share_root.join("dest")).unwrap();
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_it_upsave_{}", uuid::Uuid::new_v4()));
+        TestDir::new("it_upsave");
     std::fs::create_dir_all(&save_dir).unwrap();
 
     let (port_a, port_b) = two_free_ports();
@@ -6131,12 +6121,12 @@ async fn upload_lands_in_the_peer_share_not_the_download_dir() {
     });
 
     // B 的共享项：必须开着广播，上传面才认。
-    let mut share = ShareItem::new(share_root.clone());
+    let mut share = ShareItem::new(share_root.pathbuf());
     share.broadcast_enabled = true;
     let share_id = share.id.clone();
     state_b.config.lock().shares.push(share);
     // 更新记录靠共享项设备自己的 watcher；测试直接 push 配置，需要手动挂上。
-    orbdrop_lib::share::watcher::watch_share(&state_b, &share_id, share_root.clone());
+    orbdrop_lib::share::watcher::watch_share(&state_b, &share_id, share_root.pathbuf());
 
     // 共享项只对长连接设备可见（`Caller::Peer::sees_share` 同一口径）：没有长连接，
     // `/push/upload/invite` 直接 409。这里把链建起来 —— 建链即“对面能看到这个共享项”。
@@ -6216,27 +6206,25 @@ async fn upload_lands_in_the_peer_share_not_the_download_dir() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-upa").ok();
     credential::remove_peer("device-upb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&share_root);
-    let _ = std::fs::remove_dir_all(&save_dir);
 }
 
 /// 单文件共享项根也能整份写回：`dest.path == ""` 时接收端把落点钉在共享根文件本身，
 /// 不是拼一个同名子文件；条件提交仍然生效（旧 baseRev 拒绝，文件不变）。
 #[tokio::test]
 async fn upload_replaces_a_single_file_share_root_and_honors_base_rev() {
+    let _serial = serial_test();
     const TOKEN: &str = "b1c2d3e4f5a60718293a4b5c6d7e8f91";
     let share_parent =
-        std::env::temp_dir().join(format!("orbdrop_it_sfshare_{}", uuid::Uuid::new_v4()));
+        TestDir::new("it_sfshare");
     std::fs::create_dir_all(&share_parent).unwrap();
     let share_file = share_parent.join("single.txt");
     std::fs::write(&share_file, b"old content").unwrap();
-    let src = std::env::temp_dir().join(format!("orbdrop_it_sfsrc_{}", uuid::Uuid::new_v4()));
+    let src = TestDir::new("it_sfsrc");
     std::fs::create_dir_all(&src).unwrap();
     let src_file = src.join("single.txt");
     std::fs::write(&src_file, b"first writeback").unwrap();
     let save_dir =
-        std::env::temp_dir().join(format!("orbdrop_it_sfsave_{}", uuid::Uuid::new_v4()));
+        TestDir::new("it_sfsave");
     std::fs::create_dir_all(&save_dir).unwrap();
 
     let (port_a, port_b) = two_free_ports();
@@ -6365,7 +6353,4 @@ async fn upload_replaces_a_single_file_share_root_and_honors_base_rev() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-sfa").ok();
     credential::remove_peer("device-sfb").ok();
-    let _ = std::fs::remove_dir_all(&share_parent);
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save_dir);
 }

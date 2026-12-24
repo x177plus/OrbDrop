@@ -2,8 +2,10 @@
 //!
 //! 链接形如 `http://<内网地址>:<端口>/s/<shareId>/<下载文件名>?path=<共享项内相对路径>`。
 //! 它不要求对端配对、也不要求对端处在长连接：URL 本身就是这次下载的能力 —— 但只对**开着
-//! 广播开关**的共享项生效（`broadcast_enabled`，与设备页的可见性用同一个开关）。关掉开关或
-//! 移除共享项，这条 URL 立刻 404，不需要再单独撤一次令牌。
+//! 广播开关**的共享项生效（`broadcast_enabled`，与设备页的可见性用同一个开关），且只在
+//! **所有设备**模式（`peer_access == None`）下提供：链接不认设备，若共享项只给指定设备看，
+//! 它必须一并失效，否则就成了绕过范围的后门。关掉开关、改成指定设备或移除共享项，这条
+//! URL 立刻 404，不需要再单独撤一次令牌。
 //!
 //! **最后一段文件名是给浏览器兜底的**：正常浏览器认 `Content-Disposition`，但有些下载器/
 //! WebView 只拿 URL 最后一段当文件名；带上 `<文件名>`（目录是 `<名字>.zip`）后两边都能得到
@@ -57,7 +59,8 @@ pub struct ShareLinkQuery {
 /// GET /s/{share_id}[/{filename}]?path=<relative>
 ///
 /// 公开面（不经过 `auth_middleware`），认人规则在 handler 里：
-/// 共享项存在且 `broadcastEnabled == true` 才服务，否则一律 404（不泄露「本机有这个 id」）。
+/// 共享项存在、`broadcastEnabled == true` 且是「所有设备」模式（`peer_access == None`）才服务，
+/// 否则一律 404（不泄露「本机有这个 id」）。
 ///
 /// 第二个路径段（下载文件名）只是给浏览器/下载器兜底用的，这里**只取第一段**当 shareId；
 /// 实际下载的是 `path` 指向的那一项，文件名以 `Content-Disposition` 为准。
@@ -75,7 +78,7 @@ pub async fn share_link_handler(
         config
             .shares
             .iter()
-            .find(|s| s.id == share_id && s.broadcast_enabled)
+            .find(|s| s.id == share_id && s.broadcast_enabled && s.peer_access.is_none())
             .cloned()
     }
     .ok_or_else(|| (StatusCode::NOT_FOUND, "Share not found".to_string()))?;
@@ -449,7 +452,7 @@ mod tests {
 
     #[tokio::test]
     async fn share_link_works_over_lan_plain_http_and_other_paths_are_dropped() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_link_lan_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("link_lan");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("lan.txt");
         std::fs::write(&file, b"from another device").unwrap();
@@ -459,10 +462,7 @@ mod tests {
         share.broadcast_enabled = true;
         let share_id = share.id.clone();
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_link_cfg_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server(state.clone(), 4101)
             .await
             .expect("起服务");
@@ -524,7 +524,7 @@ mod tests {
 
     #[tokio::test]
     async fn share_link_serves_broadcast_file_without_pairing() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_link_file_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("link_file");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("hello.txt");
         std::fs::write(&file, b"hello from a public link").unwrap();
@@ -534,10 +534,7 @@ mod tests {
         share.broadcast_enabled = true;
         let share_id = share.id.clone();
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_link_cfg_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server_loopback(state.clone(), 4097)
             .await
             .expect("起服务");
@@ -571,7 +568,7 @@ mod tests {
 
     #[tokio::test]
     async fn share_link_is_404_when_broadcast_is_off() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_link_off_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("link_off");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("secret.txt");
         std::fs::write(&file, b"not for unpaired devices").unwrap();
@@ -580,10 +577,7 @@ mod tests {
         let share = ShareItem::new(file.clone()); // 默认 broadcast_enabled = false
         let share_id = share.id.clone();
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_link_cfg_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server_loopback(state.clone(), 4098)
             .await
             .expect("起服务");
@@ -599,9 +593,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 指定设备模式：免配对链接不认设备，会绕过范围 —— 必须与关播一样回 404。
+    #[tokio::test]
+    async fn share_link_is_404_when_scoped_to_devices() {
+        let dir = crate::test_support::TestDir::new("link_scoped");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hello.txt");
+        std::fs::write(&file, b"hello").unwrap();
+
+        let mut config = crate::config::test_config();
+        let mut share = ShareItem::new(file);
+        share.broadcast_enabled = true;
+        share.peer_access = Some(vec![crate::config::SharePeerGrant {
+            peer_id: "peer-a".into(),
+            allow_write_back: true,
+            include_hidden: false,
+        }]);
+        let share_id = share.id.clone();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+
+        let res = share_link_handler(
+            State(state.clone()),
+            AxumPath(share_id),
+            Query(ShareLinkQuery::default()),
+        )
+        .await;
+        assert_eq!(
+            res.err().map(|(status, _)| status),
+            Some(StatusCode::NOT_FOUND),
+            "仅指定设备模式不提供免配对下载链接"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn share_link_packs_a_directory_as_a_streaming_zip() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_link_zip_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("link_zip");
         let sub = dir.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(dir.join("a.txt"), b"alpha").unwrap();
@@ -609,15 +637,12 @@ mod tests {
         std::fs::write(dir.join(".hidden"), b"nope").unwrap();
 
         let mut config = crate::config::test_config();
-        let mut share = ShareItem::new(dir.clone());
+        let mut share = ShareItem::new(dir.pathbuf());
         share.name = "My Folder".to_string();
         share.broadcast_enabled = true;
         let share_id = share.id.clone();
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_link_cfg_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server_loopback(state.clone(), 4099)
             .await
             .expect("起服务");
@@ -750,24 +775,18 @@ mod tests {
 
     #[tokio::test]
     async fn share_link_hides_dot_entries_by_default_and_serves_them_when_enabled() {
-        let dir = std::env::temp_dir().join(format!(
-            "orbdrop_link_hidden_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = crate::test_support::TestDir::new("link_hidden");
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         std::fs::write(dir.join(".env"), b"SECRET=1").unwrap();
         std::fs::write(dir.join(".git").join("config"), b"[core]").unwrap();
         std::fs::write(dir.join("visible.txt"), b"ok").unwrap();
 
         let mut config = crate::config::test_config();
-        let mut share = ShareItem::new(dir.clone());
+        let mut share = ShareItem::new(dir.pathbuf());
         share.broadcast_enabled = true;
         let share_id = share.id.clone();
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!("orbdrop_link_hidden_cfg_{}.toml", uuid::Uuid::new_v4())),
-        ));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server_loopback(state.clone(), 4130)
             .await
             .expect("起服务");

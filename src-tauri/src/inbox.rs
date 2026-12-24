@@ -187,6 +187,21 @@ impl InboxStore {
             same.then(|| PathBuf::from(&item.root))
         })
     }
+
+    /// 找回一条索引记录**子项**的根：移动端收件树展开目录时，子文件夹本身不在索引里，
+    /// 但它一定落在某个顶层索引项之下，按前缀命中同一份可删除根。
+    pub fn root_for_descendant(&self, path: &str) -> Option<PathBuf> {
+        let target = Path::new(path).canonicalize().ok()?;
+        let items = self.items.lock();
+        for item in items.iter() {
+            if let Ok(item_path) = Path::new(&item.path).canonicalize() {
+                if target.starts_with(&item_path) {
+                    return Some(PathBuf::from(&item.root));
+                }
+            }
+        }
+        None
+    }
 }
 
 fn top_segment(rel: &str) -> Option<String> {
@@ -248,6 +263,83 @@ pub async fn list_inbox(state: State<'_, Arc<AppState>>) -> Result<Vec<InboxItem
         .map_err(|e| format!("读取收件索引失败：{e}"))
 }
 
+/// 收件树里展开的一层子项（移动端 `list_inbox_children`）。与顶层 `InboxItem` 不同，
+/// 这里只列磁盘上真实存在的东西，不需要索引记录，也不暴露发送方等历史字段。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxChild {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    /// 文件夹固定 0（不递归统计）。
+    pub size: u64,
+    /// epoch 毫秒；取不到时为 0。
+    pub modified: u64,
+}
+
+/// 列收件目录里某个子文件夹的一层内容（移动端没有桌面那份 `fs_list`）。
+///
+/// 安全边界与删除一致：只能列下载目录/索引根之内的目录，链接一律跳过。
+#[tauri::command]
+pub async fn list_inbox_children(
+    path: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<InboxChild>, String> {
+    let indexed_root = state.inbox.root_for_descendant(&path);
+    let fallback = state.config.lock().download_dir.clone();
+    let root = indexed_root.unwrap_or(fallback);
+    tauri::async_runtime::spawn_blocking(move || list_inbox_children_at(&root, &path))
+        .await
+        .map_err(|e| format!("读取目录失败：{e}"))?
+}
+
+fn list_inbox_children_at(root: &Path, path: &str) -> Result<Vec<InboxChild>, String> {
+    use std::time::UNIX_EPOCH;
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("下载目录不可用: {e}"))?;
+    let dir = Path::new(path)
+        .canonicalize()
+        .map_err(|e| format!("文件不存在: {e}"))?;
+    if dir == root || !dir.starts_with(&root) {
+        return Err("只能列出收件目录里的内容".into());
+    }
+    if !dir.is_dir() {
+        return Err("不是文件夹".into());
+    }
+    let mut out = Vec::new();
+    let entries = std::fs::read_dir(&dir).map_err(|e| format!("读取目录失败：{e}"))?;
+    for entry in entries {
+        let Ok(entry) = entry else { continue };
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let name = entry.file_name().to_string_lossy().to_string();
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        out.push(InboxChild {
+            name,
+            path: entry.path().to_string_lossy().into_owned(),
+            is_dir: ft.is_dir(),
+            size: if ft.is_dir() { 0 } else { meta.len() },
+            modified,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out.truncate(MAX_LISTED);
+    Ok(out)
+}
+
 #[tauri::command]
 pub async fn delete_inbox_entry(
     path: String,
@@ -296,11 +388,8 @@ fn delete_inbox_entry_at(root: &Path, path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_inbox_{tag}_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("inbox_{tag}"))
     }
 
     #[test]

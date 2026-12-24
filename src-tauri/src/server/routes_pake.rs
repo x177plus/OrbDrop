@@ -282,7 +282,7 @@ mod tests {
     /// 指纹就是本线程的 `local_fingerprint()`；测试断言的是协议路径，不是两把不同证书。
     #[tokio::test]
     async fn pake_pairs_over_tls_and_rejects_a_wrong_code() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_pake_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("pake");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),

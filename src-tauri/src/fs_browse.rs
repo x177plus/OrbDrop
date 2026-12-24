@@ -17,11 +17,14 @@
 //! 除此之外**不做可见性过滤**：选择框是"我要推哪些东西"，隐藏项也得能选到（`.git`、
 //! `AppData` 都在用户真正想推的范围里）—— 与 `/tree`（对端浏览，跳过点开头的项）不同。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(desktop)]
+use std::path::PathBuf;
 
 use serde::Serialize;
 
 /// 「设备和驱动器」里的一项。
+#[cfg(desktop)]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FsDrive {
@@ -45,6 +48,7 @@ pub struct FsEntry {
 }
 
 /// 面包屑的一段。`path` 是点它要跳到的绝对路径。
+#[cfg(desktop)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FsCrumb {
@@ -57,6 +61,7 @@ pub struct FsCrumb {
 ///
 /// 面包屑由**后端**算：盘根、分隔符、`C:` 与 `C:\` 的区别这类路径语义只在这里有一份，
 /// 前端只管把 `path` 原样送回来。
+#[cfg(desktop)]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FsListing {
@@ -66,6 +71,7 @@ pub struct FsListing {
 }
 
 /// 列举失败。`kind` 决定界面显示哪张状态页；就算失败，面包屑也得是对的（用户要能退回去）。
+#[cfg(desktop)]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FsError {
@@ -75,6 +81,7 @@ pub struct FsError {
     pub crumbs: Vec<FsCrumb>,
 }
 
+#[cfg(desktop)]
 impl FsError {
     fn plain(message: String) -> Self {
         Self {
@@ -94,6 +101,7 @@ impl FsError {
 }
 
 /// `io::Error` → 界面状态页用的四种之一。
+#[cfg(desktop)]
 fn kind_of(e: &std::io::Error) -> &'static str {
     match e.kind() {
         std::io::ErrorKind::PermissionDenied => "denied",
@@ -104,6 +112,7 @@ fn kind_of(e: &std::io::Error) -> &'static str {
 }
 
 /// 从任意一段路径往回叠出面包屑；顺序是从盘根到它自己。
+#[cfg(desktop)]
 fn crumbs_of(path: &Path) -> Vec<FsCrumb> {
     let mut out: Vec<FsCrumb> = path
         .ancestors()
@@ -130,6 +139,7 @@ fn crumbs_of(path: &Path) -> Vec<FsCrumb> {
 }
 
 /// 列一层目录（同步；调用方负责放到阻塞线程上）。
+#[cfg(desktop)]
 fn list_dir(raw: &str) -> Result<FsListing, FsError> {
     let path = PathBuf::from(raw);
     if !path.is_absolute() {
@@ -194,6 +204,7 @@ fn list_dir(raw: &str) -> Result<FsListing, FsError> {
 ///
 /// **必须 async**：同步命令跑在主线程上（见 `accept_push` 的说明），而枚举盘符会调
 /// `GetDiskFreeSpaceExW` —— 一张掉线的映射网络盘能让它卡上好几秒，那几秒就是整个界面僵住。
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn fs_drives() -> Result<Vec<FsDrive>, FsError> {
     tauri::async_runtime::spawn_blocking(drives)
@@ -202,6 +213,7 @@ pub async fn fs_drives() -> Result<Vec<FsDrive>, FsError> {
 }
 
 /// 列一层目录。失败时 reject 的是一整个 `FsError`（前端按 `kind` 选状态页）。
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn fs_list(path: String) -> Result<FsListing, FsError> {
     tauri::async_runtime::spawn_blocking(move || list_dir(&path))
@@ -256,7 +268,7 @@ fn pick_metas(paths: &[String]) -> Vec<FsEntry> {
 // 盘符枚举
 // ---------------------------------------------------------------------------
 
-#[cfg(windows)]
+#[cfg(all(desktop, windows))]
 fn drives() -> Vec<FsDrive> {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{
@@ -318,7 +330,7 @@ fn drives() -> Vec<FsDrive> {
     out
 }
 
-#[cfg(windows)]
+#[cfg(all(desktop, windows))]
 fn drive_type_name(dtype: u32) -> &'static str {
     use windows::Win32::System::WindowsProgramming::{
         DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOTE, DRIVE_REMOVABLE,
@@ -332,7 +344,7 @@ fn drive_type_name(dtype: u32) -> &'static str {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(desktop, target_os = "macos"))]
 fn drives() -> Vec<FsDrive> {
     // macOS 的"盘"就是 `/` 和挂在 `/Volumes` 下的卷（含 U 盘与外接盘）。Finder 的侧栏里
     // 第一项永远是「个人文件夹」，这里也把它放在最前面 —— 否则用户每次都要从 `/` 一路点进
@@ -389,7 +401,7 @@ fn drives() -> Vec<FsDrive> {
     out
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(desktop, unix, not(target_os = "macos")))]
 fn drives() -> Vec<FsDrive> {
     vec![FsDrive {
         name: "/".to_string(),
@@ -408,10 +420,8 @@ fn drives() -> Vec<FsDrive> {
 mod tests {
     use super::*;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("orbdrop_fs_{tag}_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("fs_{tag}"))
     }
 
     #[test]

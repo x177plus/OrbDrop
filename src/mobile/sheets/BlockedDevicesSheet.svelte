@@ -4,11 +4,15 @@
   import * as devices from '$lib/stores/devices.svelte';
   import * as store from '../store.svelte';
   import { blockedDeviceMeta, blockedDeviceName } from '$lib/blockedDevices';
+  import { LIST_PAGE_SIZE } from '$lib/listPage';
   import type { BlockedPeer } from '$lib/types';
 
   let { onClose }: { onClose: () => void } = $props();
 
   const blocked = $derived(devices.getBlockedDevices());
+  let limit = $state(LIST_PAGE_SIZE);
+  const shownBlocked = $derived(blocked.slice(0, limit));
+  const remaining = $derived(Math.max(0, blocked.length - limit));
   let unblocking = $state<string | null>(null);
 
   async function unblockOne(b: BlockedPeer): Promise<void> {
@@ -33,7 +37,7 @@
   {onClose}
 >
   <div class="blocked-list">
-    {#each blocked as b (b.id)}
+    {#each shownBlocked as b (b.id)}
       <div class="blocked-row">
         <div class="blocked-main">
           <span class="blocked-name">{blockedDeviceName(b)}</span>
@@ -47,5 +51,12 @@
         >{unblocking === b.id ? t('解除中…') : t('解除拉黑')}</button>
       </div>
     {/each}
+    {#if remaining > 0}
+      <div class="list-more">
+        <button class="btn btn-ghost btn-sm tree-more-btn" type="button" onclick={() => (limit = Math.min(blocked.length, limit + LIST_PAGE_SIZE))}>
+          {t('显示更多（还有 {n} 项）', { n: remaining })}
+        </button>
+      </div>
+    {/if}
   </div>
 </Sheet>

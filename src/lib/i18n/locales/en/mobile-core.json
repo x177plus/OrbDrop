@@ -24,7 +24,7 @@
   "消息内容": "Message content",
   "发送文件、文件夹、图片或应用": "Send files, folders, images or apps",
   "发送文件或文件夹到 LocalSend 设备": "Send files or folders to the LocalSend device",
-  "选图片（落进输入区）、选文件或文件夹（当场推送）或发送一个应用": "Pick images (added to the composer), pick files or folders (pushed right away) or send an app",
+  "选图片（落进输入区）、选文件或文件夹（当场发送）或发送一个应用": "Pick images (added to the composer), pick files or folders (sent right away) or send an app",
   "{what}失败：{error}": "{what} failed: {error}",
   "选择文件": "Pick files",
   "选择文件夹": "Pick folder",
@@ -37,10 +37,10 @@
   "接收文件": "Receiving file",
   "暂停接收": "Pause receiving",
   "继续接收": "Resume receiving",
-  "正在推送到「{name}」": "Pushing to “{name}”",
-  "正在推送到 {n} 台设备": {
-    "one": "Pushing to {n} device",
-    "other": "Pushing to {n} devices"
+  "正在发送到「{name}」": "Sending to “{name}”",
+  "正在发送到 {n} 台设备": {
+    "one": "Sending to {n} device",
+    "other": "Sending to {n} devices"
   },
   "已加入等待发送": "Added to the waiting queue",
   "列出共享项": "List shares",

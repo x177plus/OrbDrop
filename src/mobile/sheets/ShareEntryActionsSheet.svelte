@@ -85,6 +85,19 @@
     }
   }
 
+  function openHistory(): void {
+    const s = share;
+    if (!s) return;
+    store.openSheet({
+      kind: "shareHistory",
+      peerId: null,
+      shareId: s.id,
+      path,
+      name,
+      isDir,
+    });
+  }
+
   async function remove(): Promise<void> {
     const s = share;
     if (!s) return;
@@ -138,6 +151,14 @@
       <span class="om">
         <span class="on">{t('复制路径')}</span>
         <span class="od">{t('复制手机上的完整路径。')}</span>
+      </span>
+    </button>
+
+    <button class="opt" type="button" onclick={openHistory}>
+      <span class="oi"><Icon name="refresh" /></span>
+      <span class="om">
+        <span class="on">{t('更新记录…')}</span>
+        <span class="od">{t('查看这一项的修改记录。')}</span>
       </span>
     </button>
 

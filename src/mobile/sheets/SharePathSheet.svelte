@@ -199,7 +199,7 @@
             <FileTile name={e.name} isDir={e.isDir} />
             <span class="fmain">
               <span class="fname2">{e.name}</span>
-              <span class="fmeta">{e.isDir ? t("文件夹") : formatFileSize(e.size)}</span>
+              <span class="fmeta" class:num={!e.isDir}>{e.isDir ? t("文件夹") : formatFileSize(e.size)}</span>
             </span>
             <span class="fgo" aria-hidden="true">
               <Icon name={e.isDir ? "chev" : "plus"} />

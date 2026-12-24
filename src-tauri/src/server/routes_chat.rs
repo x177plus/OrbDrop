@@ -911,7 +911,7 @@ mod tests {
     /// TCP 来源改写。这就是"冒充成员 id 把历史引到自己身上"那条攻击链的第一环。
     #[tokio::test]
     async fn an_unproven_sync_ask_is_rejected_without_moving_the_address() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_sync_gate_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("sync_gate");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -997,7 +997,7 @@ mod tests {
     /// 非法/超长的自报 id 在进入验签与落账之前就被拒：它不能被当成会话键或 `read_by` 的键落盘。
     #[tokio::test]
     async fn an_invalid_sender_id_is_rejected_before_any_state_change() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_bad_sender_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("bad_sender");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1076,7 +1076,7 @@ mod tests {
     /// 真 HTTP 路由上的同一条：未证明的 `/chat/group-sync` 必须在落地址之前被 403 掉。
     #[tokio::test]
     async fn the_http_route_refuses_an_unproven_sync_ask() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_sync_http_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("sync_http");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1164,7 +1164,7 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{Ed25519KeyPair, KeyPair};
 
-        let dir = std::env::temp_dir().join(format!("orbdrop_sync_ok_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("sync_ok");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1302,7 +1302,7 @@ mod tests {
     /// （不能回 403 暴露拉黑状态）。
     #[tokio::test]
     async fn blocked_sender_chat_is_refused() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_block_chat_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("block_chat");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1346,7 +1346,7 @@ mod tests {
     /// （消息照收），换回原证书才跟着走。这就是"手动添加的换 IP 自动纠正"的安全版本。
     #[tokio::test]
     async fn unpaired_address_change_requires_the_same_client_certificate() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_addr_gate_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("addr_gate");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1387,7 +1387,7 @@ mod tests {
     /// 首次接触没有旧地址可保护：接受这次观察，并把客户端证书钉成以后换 IP 的锚。
     #[tokio::test]
     async fn first_contact_pins_the_client_certificate_for_later_moves() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_addr_pin_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("addr_pin");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1414,7 +1414,7 @@ mod tests {
     /// 对端的已读回执反过来吃 401（真机 2026-11-09 13:47）。
     #[tokio::test]
     async fn a_valid_token_keeps_a_peer_paired_when_the_row_flag_was_lost() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_flag_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("flag");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),

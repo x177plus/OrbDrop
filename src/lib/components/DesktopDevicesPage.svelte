@@ -33,9 +33,15 @@
     noticeCount?: (peerId: string) => number;
   } = $props();
 
+  let deviceTab: ReturnType<typeof DeviceTab> | null = $state(null);
   let addrMenuOpen = $state(false);
   let addrToggleEl = $state<HTMLButtonElement | null>(null);
   let addrMenuEl = $state<HTMLDivElement | null>(null);
+  /** Ctrl+F / ⌘F 由 App 协调：转发给设备列表搜索行。 */
+  export function openSearch(): Promise<boolean> {
+    return deviceTab?.openSearch() ?? Promise.resolve(false);
+  }
+
   const addrList = $derived(addresses.length ? addresses : (address ? [address] : []));
   const hasMultipleAddrs = $derived(addrList.length > 1);
 
@@ -174,8 +180,8 @@
             {/if}
           </span>
         </span>
-        <span class="ua-local-state" class:offline={!online}>
-          <span class="ua-dot {online ? 'live solid' : 'offline'}"></span>
+        <span class="state-chip ua-local-chip" class:live={online} class:offline={!online}>
+          <span class="dot {online ? 'live' : 'offline'} solid" aria-hidden="true"></span>
           {online ? t('在线') : t('离线')}
         </span>
         <button
@@ -218,6 +224,6 @@
   </section>
 
   <section class="ua-section ua-device-list">
-    <DeviceTab {onToast} {onMessage} {onOpenPair} {onUnpair} {noticeCount} />
+    <DeviceTab bind:this={deviceTab} {onToast} {onMessage} {onOpenPair} {onUnpair} {noticeCount} />
   </section>
 </div>

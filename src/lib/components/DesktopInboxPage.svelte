@@ -7,11 +7,29 @@
   import { activePeerDownloads, peerDownloadPct } from '$lib/stores/peerDownloads.svelte';
   import { getDevices } from '$lib/stores/devices.svelte';
   import { getSettings, loadSettings } from '$lib/stores/settings.svelte';
-  import { listInbox, openPath } from '$lib/api';
+  import { fsList, listInbox, openPath } from '$lib/api';
   import InboxTreeNode from './InboxTreeNode.svelte';
-  import { formatFileSize, type ChatFileMsg, type InboxEntry } from '$lib/types';
+  import {
+    formatFileSize,
+    receivedFileMeta,
+    type ChatFileMsg,
+    type InboxEntry,
+  } from '$lib/types';
   import { t } from '$lib/i18n.svelte';
   import { roving } from '$lib/roving';
+  import { joinSearchText } from '$lib/search';
+  import { createSectionSearch, filterBySearch } from '$lib/sectionSearch.svelte';
+  import { createRecursiveSearch } from '$lib/recursiveSearch.svelte';
+  import {
+    inboxRelativePath,
+    mergeSearchResults,
+    type FileSearchResult,
+    type SearchDirEntry,
+    type SearchRoot,
+  } from '$lib/fileSearch';
+  import FileSearchList from '$lib/components/FileSearchList.svelte';
+  import SectionSearchButton from '$lib/components/SectionSearchButton.svelte';
+  import SectionSearchRow from '$lib/components/SectionSearchRow.svelte';
 
   let {
     refresh = 0,
@@ -113,6 +131,97 @@
   let receivedDir = $state('');
   let receivedLoading = $state(false);
   let receivedError = $state<string | null>(null);
+  /** 顶层缓存 + 异步递归子目录；待接收 / 进行中两段不受影响。 */
+  const search = createSectionSearch({ count: () => received.length, shortcut: true });
+  /** Ctrl+F / ⌘F 由 App 协调：展开并聚焦收件搜索；低于阈值返回 false 交给 App 回退。 */
+  export async function openSearch(): Promise<boolean> {
+    if (!search.canSearch) return false;
+    await search.openSearch();
+    return true;
+  }
+  const searchActive = $derived(search.query.trim() !== '');
+  const filteredReceived = $derived(
+    filterBySearch(received, search.query, (entry) => joinSearchText([entry.name, entry.path])),
+  );
+  const inboxRoots = $derived.by((): SearchRoot[] =>
+    received
+      .filter((entry) => entry.isDir)
+      .map((entry) => ({
+        id: entry.path,
+        label: inboxRelativePath(receivedDir, entry),
+        dirPath: entry.path,
+        load: async (path: string): Promise<SearchDirEntry[]> => {
+          const listing = await fsList(path);
+          return listing.entries.map((child) => ({
+            name: child.name,
+            isDir: child.isDir,
+            size: child.size,
+            dirPath: child.path,
+            absPath: child.path,
+            key: child.path,
+          }));
+        },
+      })),
+  );
+  const recursive = createRecursiveSearch({
+    query: () => search.query,
+    roots: () => inboxRoots,
+    concurrency: 3,
+    maxEntries: 3000,
+    maxDepth: 10,
+    maxMatches: 500,
+  });
+  const topResults = $derived.by((): FileSearchResult[] =>
+    !searchActive
+      ? []
+      : filteredReceived.map((entry) => ({
+          key: entry.path,
+          name: entry.name,
+          isDir: entry.isDir,
+          location: inboxRelativePath(receivedDir, entry),
+          meta: receivedFileMeta('', entry.isDir, entry.size, entry.modified),
+          kind: 'inbox',
+          absPath: entry.path,
+          thumbPath: entry.path,
+          thumbVersion: `${entry.size}:${entry.modified ?? ''}`,
+        })),
+  );
+  const nestedResults = $derived.by((): FileSearchResult[] =>
+    recursive.hits.map((hit) => ({
+      key: hit.key,
+      name: hit.name,
+      isDir: hit.isDir,
+      location: hit.displayPath,
+      meta: receivedFileMeta(
+        '',
+        hit.isDir,
+        hit.size,
+        typeof hit.modified === 'number' ? hit.modified : undefined,
+      ),
+      kind: 'inbox',
+      absPath: hit.absPath,
+      thumbPath: hit.isDir ? undefined : hit.absPath,
+      thumbVersion: `${hit.size}:${hit.modified ?? ''}`,
+    })),
+  );
+  const results = $derived(mergeSearchResults(topResults, nestedResults));
+  const receivedCountStr = $derived(
+    searchActive
+      ? t('匹配 {matched} / {total} 个', {
+          matched: recursive.matchLimitReached ? `${results.length}+` : results.length,
+          total: received.length,
+        })
+      : t('{n} 个', { n: received.length }),
+  );
+
+  async function activateResult(result: FileSearchResult): Promise<void> {
+    if (!result.absPath) return;
+    try {
+      await openPath(result.absPath);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : String(e));
+    }
+  }
 
   async function loadReceived(): Promise<void> {
     // 初次加载才显示占位；刷新时保留现有树，否则展开状态会被整块卸载。
@@ -126,7 +235,7 @@
         received = [];
         return;
       }
-      received = (await listInbox()).slice(0, 12);
+      received = await listInbox();
     } catch (e) {
       received = [];
       const err = e as { message?: string } | Error;
@@ -222,9 +331,14 @@
 
   <section class="ua-section">
     <header class="ua-section-head">
-      <span>{t('已接收文件')}</span>
+      <span class="ua-title-group">
+        <span class="ua-title-text">{t('已接收文件')}</span>
+        {#if search.canSearch}
+          <SectionSearchButton {search} label={t('搜索已接收文件')} controls="inboxSearchRow" keyshortcuts="Control+F /" />
+        {/if}
+      </span>
       <span class="ua-head-actions">
-        <span class="num">{t('{n} 个', { n: received.length })}</span>
+        <span class="num">{receivedCountStr}</span>
         {#if receivedDir}
           <button
             class="ua-btn ua-btn-ghost ua-btn-sm ua-inbox-open"
@@ -236,6 +350,12 @@
           </button>
         {/if}
       </span>
+      <SectionSearchRow
+        {search}
+        id="inboxSearchRow"
+        placeholder={t('搜索名称 / 路径')}
+        label={t('搜索已接收文件')}
+      />
     </header>
 
     {#if receivedError}
@@ -251,11 +371,34 @@
     {:else if receivedLoading}
       <EmptyState loading framed={false} title={t('正在读取下载目录…')} />
     {:else if received.length}
-      <div class="ua-card ua-list" use:roving={{ mode: 'tree' }}>
+      <div class="ua-card ua-list" use:roving={{ mode: 'tree' }} hidden={searchActive}>
         {#each received as entry (entry.path)}
           <InboxTreeNode {entry} sender={entry.from} refreshSignal={refresh} {onToast} />
         {/each}
       </div>
+      {#if searchActive}
+        <FileSearchList
+          variant="inbox"
+          query={search.query}
+          {results}
+          searching={recursive.searching}
+          entryLimitReached={recursive.entryLimitReached}
+          matchLimitReached={recursive.matchLimitReached}
+          onActivate={(result) => void activateResult(result)}
+        >
+          {#snippet empty()}
+            <EmptyState
+              icon="inbox"
+              title={t('没有匹配「{query}」的已接收文件', { query: search.query.trim() })}
+              sub={t('搜索已接收文件的名称、路径与子目录（{n} 个都没命中）。', { n: received.length })}
+            >
+              {#snippet children()}
+                <button class="btn btn-secondary btn-sm" type="button" onclick={() => search.clearKeepFocus()}>{t('清除搜索')}</button>
+              {/snippet}
+            </EmptyState>
+          {/snippet}
+        </FileSearchList>
+      {/if}
     {:else}
       <EmptyState
         icon="inbox"

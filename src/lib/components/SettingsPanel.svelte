@@ -591,7 +591,7 @@
       <label for="language">{t('界面语言')}<Hint>
         {t('界面正文、托盘菜单与通知栏会立刻切换。首次启动使用系统语言，系统语言不在支持列表里时使用英语。')}
       </Hint></label>
-      <span class="ua-field-desc">{t('切换后立即生效，托盘菜单与通知栏同步')}</span>
+      <span class="ua-field-desc">{t('切换后立即生效，界面与通知同步')}</span>
       <LanguageSelect id="language" value={languagePref} ariaLabel={t('界面语言')} onChange={changeLanguage} />
     </div>
     </div>
@@ -750,7 +750,7 @@
     <div class="field">
       <div class="field-head">
         <label>{t('全局快捷键')}<Hint>
-          {t('按下可展开或收起主面板。Windows / Linux 默认 Alt + `，macOS 默认 Control + Option + `；这些组合刻意避开输入法、微信截图、VS Code 终端等常用键。点击后按下新的组合键。')}
+          {t('按下可展开或收起主面板。Windows / Linux 默认 Alt + `，macOS 默认 Control + Option + `；这些组合刻意避开输入法、微信截图、VS Code 终端等常用键。点击后按下新的组合键。Ctrl + F（macOS 为 ⌘ + F）保留给搜索当前页面，Ctrl + K（macOS 为 ⌘ + K）保留给搜索会话与聊天记录，都不能设为全局显隐快捷键。')}
         </Hint></label>
         {#if shortcutActive}
           <span class="field-meta">{t('已生效')}</span>
@@ -793,7 +793,7 @@
     <div class="ua-set-card">
     <div class="field field-inline">
       <label for="downloadDir">{t('下载目录')}<Hint>
-        {t('手动「下载到本地」和对端「推送」接收都默认存这里（选了「每次选择位置」时，接收需要同意的推送会先让你挑一个目录，挑的那个就是这次接收的根）；推送默认落在 发送方名 目录下（可由下面那颗开关关掉），按你选中的那些项各自的名字展开（不会和下载的文件混在一层）。')}
+        {t('手动「下载到本地」和对端发来的文件都默认存这里（选了「每次选择位置」时，接收需要同意的文件会先让你挑一个目录，挑的那个就是这次接收的根）；接收到的文件默认落在 发送方名 目录下（可由下面那颗开关关掉），按你选中的那些项各自的名字展开（不会和下载的文件混在一层）。')}
       </Hint></label>
       <div class="path-input">
         <input class="input" id="downloadDir" value={downloadDir} readonly />
@@ -802,17 +802,17 @@
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
     <div class="field">
-      <label for="setDeviceSubdir">{t('推送按发送方分目录')}<Hint>
-        {t('打开（默认）：对端推来的东西落在 发送方名 那一层下面 —— 下载目录\\某某的电脑\\…。三件事跟着来：两台设备推同名文件不会互相顶掉；一批东西能按来源整体看、整体清；接收需要同意的推送时，那颗目录框只授权对方在根里 新建一个自己的目录，碰不到根里已经有的东西。')}<br />
-        {t('关掉：推送和手动下载的文件落在同一层。同名的照旧自动改名 xxx (1).ext；代价是别人推来的 D\\… 会并进你本来就有的 下载目录\\D（已配对设备的推送对同名文件是校验通过后原子替换），「每次选择位置」下挑的那个目录也就等于直接让对方往那一层写文件名。')}
+      <label for="setDeviceSubdir">{t('文件按发送方分目录')}<Hint>
+        {t('打开（默认）：对端发来的文件落在 发送方名 那一层下面 —— 下载目录\\某某的电脑\\…。三件事跟着来：两台设备发同名文件不会互相顶掉；一批文件能按来源整体看、整体清；接收需要同意的文件时，那颗目录框只授权对方在根里 新建一个自己的目录，碰不到根里已经有的东西。')}<br />
+        {t('关掉：接收文件和手动下载的文件落在同一层。同名的照旧自动改名 xxx (1).ext；代价是别人发来的 D\\… 会并进你本来就有的 下载目录\\D（已配对设备发来的同名文件是校验通过后原子替换），「每次选择位置」下挑的那个目录也就等于直接让对方往那一层写文件名。')}
       </Hint></label>
       <div class="field-toggle">
-        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('接收推送时放进以发送方命名的子目录')}</span>
+        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('接收文件时放进以发送方命名的子目录')}</span>
         <label class="switch">
           <input
             id="setDeviceSubdir"
             type="checkbox"
-            aria-label={t('推送按发送方分目录')}
+            aria-label={t('文件按发送方分目录')}
             checked={deviceSubdir}
             data-device-subdir
             onchange={(e: Event) => {
@@ -827,7 +827,7 @@
     <!-- svelte-ignore a11y_label_has_associated_control -->
     <div class="field">
       <label for="setAutoAcceptPaired">{t('已配对设备自动接收')}<Hint>
-        {t('已配对且当前有长连接的设备推来的文件始终直接接收，不弹「接收」。这颗开关只管已配对但当前没有长连接的设备：开启后它们也免确认、直接保存到下载目录（此时下面的「保存位置」对这条不生效）；关闭（默认）时它们仍要你点「接收」，再按「保存位置」决定放到哪里。未配对设备始终需要你确认。')}
+        {t('已配对且当前有长连接的设备发来的文件始终直接接收，不弹「接收」。这颗开关只管已配对但当前没有长连接的设备：开启后它们也免确认、直接保存到下载目录（此时下面的「保存位置」对这条不生效）；关闭（默认）时它们仍要你点「接收」，再按「保存位置」决定放到哪里。未配对设备始终需要你确认。')}
       </Hint></label>
       <div class="field-toggle">
         <span style="font-size:var(--fs-sm); color:var(--muted);">{t('无长连接的已配对设备也免确认，直接落下载目录')}</span>
@@ -861,7 +861,7 @@
               scheduleSave();
             }}
           />
-          <span class="r-label">{t('直接保存到下载目录')}<span class="r-sub">{t('手动下载直接存；推送在你点接收后也直接存，不再问位置。')}</span></span>
+          <span class="r-label">{t('直接保存到下载目录')}<span class="r-sub">{t('手动下载直接存；接收文件在你点接收后也直接存，不再问位置。')}</span></span>
         </label>
         <label class="radio">
           <input
@@ -873,7 +873,7 @@
               scheduleSave();
             }}
           />
-          <span class="r-label">{t('每次选择位置')}<span class="r-sub">{t('手动下载、以及你点接收后的推送，都先选保存位置。')}</span></span>
+          <span class="r-label">{t('每次选择位置')}<span class="r-sub">{t('手动下载、以及你点接收后的文件，都先选保存位置。')}</span></span>
         </label>
       </div>
     </div>
@@ -1013,7 +1013,7 @@
           {t('默认关闭。打开且本机在线时，会加入 UDP 53317 组播，与局域网里的 LocalSend 设备互相发现并收发消息/文件；本机离线时自动停止，关掉后不再监听。')}<br />
           {t('LocalSend 设备不配对、不进聊天群，只走一对一；文本和图片始终自动接收并显示在会话里，普通文件仍要你确认。')}
         </Hint></label>
-        <p class="field-note">
+        <p class="field-note" title={t('开启后立即生效。53317 被占用时先回落主端口，端口空出后自动接管；不会因此自动关闭。')}>
           {t('开启后立即生效。53317 被占用时先回落主端口，端口空出后自动接管；不会因此自动关闭。')}
         </p>
         {#if localSendView}

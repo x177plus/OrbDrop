@@ -1032,11 +1032,11 @@ mod tests {
     /// 本机共享项：拖的就是磁盘上那个路径（当场可拖），越界路径拖不出去。
     #[test]
     fn local_share_prepares_instantly() {
-        let root = std::env::temp_dir().join(format!("orbdrop-drag-{}", Uuid::new_v4()));
+        let root = crate::test_support::TestDir::new("drag");
         std::fs::create_dir_all(root.join("子目录")).unwrap();
         std::fs::write(root.join("子目录").join("a.txt"), b"x").unwrap();
 
-        let share = crate::config::ShareItem::new(root.clone());
+        let share = crate::config::ShareItem::new(root.pathbuf());
         let share_id = share.id.clone();
         let mut config = crate::config::Config::default();
         config.shares = vec![share];
@@ -1090,10 +1090,10 @@ mod tests {
     /// 这个用例里对端是编的地址，于是任务很快就会以"连不上"收尾 —— 关键是它**动了**。
     #[test]
     fn peer_prepare_without_runtime_still_runs_the_task() {
-        let root = std::env::temp_dir().join(format!("orbdrop-drag-rt-{}", Uuid::new_v4()));
+        let root = crate::test_support::TestDir::new("drag_rt");
         std::fs::create_dir_all(&root).unwrap();
         let mut config = crate::config::Config::default();
-        config.shares = vec![crate::config::ShareItem::new(root.clone())];
+        config.shares = vec![crate::config::ShareItem::new(root.pathbuf())];
         let state = Arc::new(AppState::new(config, root.join("config.toml")));
 
         let req = request(Some("device-nowhere"), "");

@@ -23,17 +23,15 @@ use orbdrop_lib::state::AppState;
 use orbdrop_lib::transfer;
 use orbdrop_lib::transfer::push_job::{TargetState, CAP_STREAM};
 
+mod common;
+use common::TestDir;
+
 /// 凭据库（`credentials.dat`）指到临时目录：别碰用户真实那份。
 ///
 /// 环境变量是进程级的，整个测试二进制只设一次；续传/发送记录不依赖它（跟每个实例的
 /// config.toml 目录走，见 `make_state`）。
 fn isolate_data_dir() {
-    static INIT: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
-        let dir = std::env::temp_dir().join(format!("orbdrop_stream_data_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("建临时数据目录");
-        std::env::set_var("ORBDROP_DATA_DIR", &dir);
-    });
-    std::sync::LazyLock::force(&INIT);
+    common::isolate_data_dir();
 }
 
 fn make_state(
@@ -41,14 +39,14 @@ fn make_state(
     port: u16,
     device_id: &str,
     device_name: &str,
-    save_dir: PathBuf,
+    save_dir: impl AsRef<std::path::Path>,
 ) -> Arc<AppState> {
     isolate_data_dir();
     let mut config = Config::default();
     config.port = port;
     config.device_id = device_id.to_string();
     config.device_name = device_name.to_string();
-    config.download_dir = save_dir;
+    config.download_dir = save_dir.as_ref().to_path_buf();
     config.bc_exe_path = None;
     // 每台设备一份实例目录（config.toml 旁边放 chat-vault / resume.json / push_out.json）：
     // 同一设备“重启”时用同一个 state_root + device_id 复用同一份；不同用例的 state_root 不同。
@@ -58,10 +56,8 @@ fn make_state(
     Arc::new(AppState::new(config, config_path))
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("orbdrop_stream_{tag}_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> TestDir {
+    TestDir::new(&format!("stream_{tag}"))
 }
 
 /// 一个"当下没人监听"的端口（内核分配后立刻放掉，与 `p1_integration` 同一套）。
@@ -212,6 +208,17 @@ fn pairing_token() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
+/// 每个用例一对**进程内唯一**的设备 id。
+///
+/// 凭据库是整个测试二进制共用的（`ORBDROP_DATA_DIR` 按 pid 分），两个用例复用同一对
+/// `device-*` 时，并行跑会在 `set_peer` 时互相覆盖 token（随机 token 也救不了），收尾的
+/// `remove_peer` 还会把对方那条删掉。按用例分配唯一 id 后，默认并行与串行都互不干扰。
+fn unique_device_ids(prefix: &str) -> (String, String) {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let short = &suffix[..8];
+    (format!("{prefix}-a-{short}"), format!("{prefix}-b-{short}"))
+}
+
 fn pair_without_ws_with_token(
     state_a: &Arc<AppState>,
     state_b: &Arc<AppState>,
@@ -326,9 +333,6 @@ async fn stream_push_transfers_mixed_folder_intact() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-sa").ok();
     credential::remove_peer("device-sb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save);
-    let _ = std::fs::remove_dir_all(&state_root);
 }
 
 #[tokio::test]
@@ -436,9 +440,6 @@ async fn interrupted_push_resumes_from_the_block_record() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-ra").ok();
     credential::remove_peer("device-rb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save);
-    let _ = std::fs::remove_dir_all(&state_root);
 }
 
 /// **接收端关掉应用之后自己接着收**（发送方什么都不用做，也不用重推）。
@@ -537,9 +538,6 @@ async fn a_restarted_receiver_resumes_on_its_own() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-za").ok();
     credential::remove_peer("device-zb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save);
-    let _ = std::fs::remove_dir_all(&state_root);
 }
 
 /// **同一个文件收在两个目录下**：两份记录各算各的（`resume_key` 里含落盘目录）。
@@ -668,9 +666,6 @@ async fn the_same_file_into_two_dirs_keeps_both_records() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-2a").ok();
     credential::remove_peer("device-2b").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save);
-    let _ = std::fs::remove_dir_all(&state_root);
 }
 
 /// **两端都重启过**：发送端那一半也要能接上（`push_out.json`）。
@@ -855,9 +850,6 @@ async fn both_sides_restarted_resume() {
     orbdrop_lib::server::stop_server(&state_b2).await;
     credential::remove_peer("device-ba").ok();
     credential::remove_peer("device-bb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save);
-    let _ = std::fs::remove_dir_all(&state_root);
 }
 
 /// 发送端**没**把那条记录捡回来（老版本、降级回来、盘上那份被删了）：对面来要块只能拿到 410。
@@ -874,17 +866,18 @@ async fn without_the_sender_record_the_receiver_is_told_so() {
     std::fs::write(&blocked, b"x").unwrap();
 
     let (port_a, port_b) = two_free_ports();
-    let state_a = make_state(&state_root, port_a, "device-na", "PC-NA", save.clone());
-    let state_b = make_state(&state_root, port_b, "device-nb", "PC-NB", blocked);
+    let (id_a, id_b) = unique_device_ids("device-nosrc");
+    let state_a = make_state(&state_root, port_a, &id_a, "PC-NA", save.clone());
+    let state_b = make_state(&state_root, port_b, &id_b, "PC-NB", blocked);
     let port_a = orbdrop_lib::server::start_server_loopback(state_a.clone(), port_a)
         .await
         .unwrap();
     let port_b = orbdrop_lib::server::start_server_loopback(state_b.clone(), port_b)
         .await
         .unwrap();
-    pair_without_ws(&state_a, &state_b, "device-na", "device-nb", port_a, port_b);
+    pair_without_ws(&state_a, &state_b, &id_a, &id_b, port_a, port_b);
 
-    let invite = push_one(&state_a, &src, "device-nb").await;
+    let invite = push_one(&state_a, &src, &id_b).await;
     wait_until("接收端接住这条", 30, || {
         state_b.push.resume.pending_ids().contains(&invite)
     })
@@ -897,8 +890,8 @@ async fn without_the_sender_record_the_receiver_is_told_so() {
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
     // A2：**故意不调用 `restore_outbound`** —— 就是"发送端那台没有这条 job 了"。
-    let state_a2 = make_state(&state_root, port_a, "device-na", "PC-NA", save.clone());
-    let state_b2 = make_state(&state_root, port_b, "device-nb", "PC-NB", save.clone());
+    let state_a2 = make_state(&state_root, port_a, &id_a, "PC-NA", save.clone());
+    let state_b2 = make_state(&state_root, port_b, &id_b, "PC-NB", save.clone());
     let _port_a2 = orbdrop_lib::server::start_server_loopback(state_a2.clone(), port_a)
         .await
         .unwrap();
@@ -912,7 +905,7 @@ async fn without_the_sender_record_the_receiver_is_told_so() {
         !state_b2.push.resume.pending_ids().contains(&invite)
     })
     .await;
-    let answer = state_b2.push.answer_invite_state(&invite, "device-na");
+    let answer = state_b2.push.answer_invite_state(&invite, &id_a);
     assert_eq!(answer.state, "failed", "这条要如实落终态");
     assert_eq!(
         answer.reason.as_deref(),
@@ -922,11 +915,8 @@ async fn without_the_sender_record_the_receiver_is_told_so() {
 
     orbdrop_lib::server::stop_server(&state_a2).await;
     orbdrop_lib::server::stop_server(&state_b2).await;
-    credential::remove_peer("device-na").ok();
-    credential::remove_peer("device-nb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save);
-    let _ = std::fs::remove_dir_all(&state_root);
+    credential::remove_peer(&id_a).ok();
+    credential::remove_peer(&id_b).ok();
 }
 
 #[tokio::test]
@@ -1013,9 +1003,6 @@ async fn a_changed_source_retracts_the_waiting_push() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-ca").ok();
     credential::remove_peer("device-cb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save);
-    let _ = std::fs::remove_dir_all(&state_root);
 }
 
 /// S-12 关掉那层时：推送直接落在落盘根里（与手动下载同一层），**不建** `<发送方名>/`。
@@ -1075,9 +1062,6 @@ async fn device_subdir_off_lands_directly_in_the_download_dir() {
     orbdrop_lib::server::stop_server(&state_b).await;
     credential::remove_peer("device-fa").ok();
     credential::remove_peer("device-fb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save);
-    let _ = std::fs::remove_dir_all(&state_root);
 }
 /// 覆盖名（F-119）：**发送应用**那条路走到对端落盘的名字。
 ///
@@ -1100,20 +1084,21 @@ async fn a_renamed_source_lands_under_the_override_name() {
     let shown = "微信_8.0.50(2600)_com.tencent.mm.apk";
 
     let (port_a, port_b) = two_free_ports();
-    let state_a = make_state(&state_root, port_a, "device-na", "PC-NA", save.clone());
-    let state_b = make_state(&state_root, port_b, "device-nb", "PC-NB", save.clone());
+    let (id_a, id_b) = unique_device_ids("device-rename");
+    let state_a = make_state(&state_root, port_a, &id_a, "PC-NA", save.clone());
+    let state_b = make_state(&state_root, port_b, &id_b, "PC-NB", save.clone());
     let port_a = orbdrop_lib::server::start_server_loopback(state_a.clone(), port_a)
         .await
         .unwrap();
     let port_b = orbdrop_lib::server::start_server_loopback(state_b.clone(), port_b)
         .await
         .unwrap();
-    pair_without_ws(&state_a, &state_b, "device-na", "device-nb", port_a, port_b);
+    pair_without_ws(&state_a, &state_b, &id_a, &id_b, port_a, port_b);
 
     let view = transfer::push_paths(
         state_a.clone(),
         vec![apk.to_string_lossy().to_string()],
-        vec!["device-nb".into()],
+        vec![id_b.clone()],
         Some(vec![shown.to_string()]),
         None,
     )
@@ -1143,9 +1128,6 @@ async fn a_renamed_source_lands_under_the_override_name() {
 
     orbdrop_lib::server::stop_server(&state_a).await;
     orbdrop_lib::server::stop_server(&state_b).await;
-    credential::remove_peer("device-na").ok();
-    credential::remove_peer("device-nb").ok();
-    let _ = std::fs::remove_dir_all(&src);
-    let _ = std::fs::remove_dir_all(&save);
-    let _ = std::fs::remove_dir_all(&state_root);
+    credential::remove_peer(&id_a).ok();
+    credential::remove_peer(&id_b).ok();
 }

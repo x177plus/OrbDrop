@@ -49,6 +49,18 @@
     void store.pickAndUploadToBrowse(s.peerId, s.shareId, s.shareName, s.path, kind);
   }
 
+  function openHistory(): void {
+    const s = snapshot();
+    store.openSheet({
+      kind: "shareHistory",
+      peerId: s.peerId,
+      shareId: s.shareId,
+      path: s.path,
+      name: s.label,
+      isDir: s.dir,
+    });
+  }
+
   async function remove(): Promise<void> {
     const s = snapshot();
     const ok = await store.confirmAction({
@@ -103,6 +115,14 @@
       {t("对方已关闭这个共享项的写回，只能浏览和下载。")}
     </p>
   {/if}
+
+  <button class="opt" type="button" onclick={openHistory}>
+    <span class="oi"><Icon name="refresh" /></span>
+    <span class="om">
+      <span class="on">{t("更新记录…")}</span>
+      <span class="od">{t("查看这一项的修改记录。")}</span>
+    </span>
+  </button>
 
   {#if writable && path}
     <button class="opt danger" type="button" onclick={() => void remove()}>

@@ -20,6 +20,8 @@ use orbdrop_lib::credential;
 use orbdrop_lib::mirror::{self, MirroredItem};
 use orbdrop_lib::state::AppState;
 
+mod common;
+
 const PAIRS: usize = 24;
 const SUBDIRS: usize = 3;
 
@@ -85,7 +87,11 @@ struct Cleanup {
 impl Drop for Cleanup {
     fn drop(&mut self) {
         mirror::shutdown();
-        let _ = std::fs::remove_dir_all(&self.base);
+        if common::should_keep_dirs() {
+            eprintln!("[orbdrop-test] 保留临时目录：{}", self.base.display());
+        } else {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
     }
 }
 
@@ -97,6 +103,7 @@ async fn dragging_a_directory_creates_every_child_placeholder_usable() {
         ))
         .with_writer(std::io::stdout)
         .try_init();
+    // 路径长度是这条用例的关键（随机长文件名 + 目录前缀接近 MAX_PATH），沿用短名 `ob-*`。
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let suffix = &suffix[..8];
     let base = std::env::temp_dir().join(format!("ob-{suffix}"));
@@ -104,7 +111,7 @@ async fn dragging_a_directory_creates_every_child_placeholder_usable() {
     let share_root = base.join("share");
     std::fs::create_dir_all(&data_dir).unwrap();
     std::fs::create_dir_all(&share_root).unwrap();
-    std::env::set_var("ORBDROP_DATA_DIR", &data_dir);
+    common::isolate_data_dir();
     let _cleanup = Cleanup { base: base.clone() };
 
     let files = seed_share_dir(&share_root);

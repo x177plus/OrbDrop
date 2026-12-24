@@ -4,9 +4,9 @@
   import * as api from "$lib/api";
   import { t } from "$lib/i18n.svelte";
 
-  // 长按一条消息后贴在气泡旁边的动作小气泡 —— 移动端的"消息右键菜单"
-  // （桌面端见 `ContextMenu.svelte` 的 `kind === 'chat'`）。当前有「引用」「复制」两项；
-  // 引用由调用方决定给不给（LocalSend 会话没有这套线上协议）。
+  // 长按一条消息后贴在气泡旁边的动作菜单 —— 移动端的"消息右键菜单"
+  // （桌面端见 `ContextMenu.svelte` 的 `kind === 'chat'`）。纵向排布、文案与桌面右键菜单
+  // 同一份；引用由调用方决定给不给（LocalSend 会话没有这套线上协议）。
   //
   // **为什么不是底板**：长按只出几个轻量动作，而底板要铺满整屏的遮罩、再从底部推一张表上来 ——
   // 动作被推到离手指按着的那个气泡最远的地方，会话还整个压暗了。这里只弹一颗贴着气泡的
@@ -112,7 +112,7 @@
         }}
       >
         <Icon name="quote" />
-        <span>{t("引用")}</span>
+        <span>{t("引用整条消息")}</span>
       </button>
     {/if}
     {#if onSticker}
@@ -125,7 +125,7 @@
         }}
       >
         <Icon name="smile" />
-        <span>{t("表情")}</span>
+        <span>{t("收藏为表情")}</span>
       </button>
     {/if}
     {#if onResend}
@@ -148,7 +148,7 @@
       onclick={() => void copyAll()}
     >
       <Icon name="copy" />
-      <span>{t("复制")}</span>
+      <span>{t("复制整条消息")}</span>
     </button>
   </div>
 </div>

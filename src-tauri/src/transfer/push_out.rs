@@ -143,6 +143,8 @@ struct Inner {
 pub struct PushOutStore {
     path: PathBuf,
     inner: Mutex<Inner>,
+    #[cfg(test)]
+    temp_guard: Option<crate::test_support::TestDir>,
 }
 
 impl PushOutStore {
@@ -163,6 +165,8 @@ impl PushOutStore {
                 dirty: false,
                 last_flush: Instant::now(),
             }),
+            #[cfg(test)]
+            temp_guard: None,
         }
     }
 
@@ -377,9 +381,11 @@ mod tests {
     }
 
     fn store(name: &str) -> (PushOutStore, PathBuf) {
-        let path =
-            std::env::temp_dir().join(format!("orbdrop_out_{name}_{}", uuid::Uuid::new_v4()));
-        (PushOutStore::with_path(path.clone()), path)
+        let dir = crate::test_support::TestDir::new(&format!("out_{name}"));
+        let path = dir.join("push_out.json");
+        let mut store = PushOutStore::with_path(path.clone());
+        store.temp_guard = Some(dir);
+        (store, path)
     }
 
     /// 任务与卡片**逐字段活过一次重启**：白名单那两列、是否已配对、卡片的逐台行都在。

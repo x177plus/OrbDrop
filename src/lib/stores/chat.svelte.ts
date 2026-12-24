@@ -5,6 +5,7 @@ import type { ChatDelivery, ChatFileMsg, ChatGroup, ChatGroupMsg, ChatQuote, Cha
 import * as api from '$lib/api';
 import { t } from '$lib/i18n.svelte';
 import { playMessageSound } from '$lib/sound';
+import { trimChatFiles } from '$lib/chatFiles';
 import { getDevices, isDeviceBlocked, deviceById, deviceDotState, deviceInteractionChip, deviceRemarkOf, deviceState, devicesById, threadDotState, threadTrusted, peerShortName, type DeviceDotState, type DeviceInteractionChip } from './devices.svelte';
 
 /**
@@ -45,12 +46,30 @@ import { getDevices, isDeviceBlocked, deviceById, deviceDotState, deviceInteract
 const EMPTY_SNAPSHOT: ChatSnapshot = { rev: 0, convos: [], batches: [], groups: [], pendingGroups: [], unread: 0 };
 
 let snapshot = $state<ChatSnapshot>(EMPTY_SNAPSHOT);
+/** 快照按 peerId 的索引：`convoOf` 原本每次 `.find` 扫全部会话，500 条会话时开搜索的索引构建会卡 100ms+。 */
+let convoMapSource: ChatSnapshot | null = null;
+let convoMapRev = -1;
+let convoMap = new Map<string, ChatPeerConvo>();
 /** 会话浮层展开着（底栏那颗「会话」按钮）。 */
 let open = $state(false);
 /** 详情里开着哪个会话（`null` = 停在会话列表）。键见 `deviceKey` / `refOf`。 */
 let openKey = $state<string | null>(null);
 /** 打开会话那一刻的未读起点：`id` 是第一条未读，`count` 是当时的未读数。 */
 let unreadMark = $state<{ id: string; count: number } | null>(null);
+/**
+ * 一次性的「滚到会话里某一条消息」请求（查找聊天记录点结果时用）。
+ *
+ * 弹窗 / 底板只管发请求，真正的滚动由开着的那一屏（桌面 `ConvoPanel` / 移动 `ChatScreen`）
+ * 消费：从会话列表点结果时那一屏可能还没挂载，请求先留在这里，等它挂载后的 effect 接走。
+ * `serial` 让同一条消息连着跳两次也能被当成两次独立请求。
+ */
+export interface ChatJumpRequest {
+  key: string;
+  id: string;
+  serial: number;
+}
+let jumpRequest = $state<ChatJumpRequest | null>(null);
+let jumpSerial = 0;
 /**
  * 「这次打开就是为了立刻打字」的请求序号。
  *
@@ -115,7 +134,16 @@ export function copyTextOf(item: ChatItem): string {
 }
 
 function convoOf(peerId: string): ChatPeerConvo | undefined {
-  return snapshot.convos.find((c) => c.peerId === peerId);
+  if (convoMapSource !== snapshot || convoMapRev !== snapshot.rev) {
+    convoMapSource = snapshot;
+    convoMapRev = snapshot.rev;
+    convoMap = new Map();
+    for (const convo of snapshot.convos) {
+      // 与 Array.find 一致：同一 peerId 重复时取第一条。
+      if (!convoMap.has(convo.peerId)) convoMap.set(convo.peerId, convo);
+    }
+  }
+  return convoMap.get(peerId);
 }
 
 /** 这台设备还在不在**设备表**里（设备页那一份，见 `devices.visibleDevices`）。 */
@@ -239,7 +267,8 @@ export function pendingGroups(): PendingGroup[] {
  * 一对一与群发的消息/名单都是后端的（`snapshot`），群聊的也是（`snapshot.groups`）——
  * 这个函数是三者唯一的汇合处，界面别自己去 `snapshot.batches` / `snapshot.groups` 里翻。
  */
-function threadOf(key: string | null): ConvoThread | null {
+/** 任意会话键 → 完整视图；列表右键菜单与 `activeThread` 共用同一套判据。 */
+export function threadOf(key: string | null): ConvoThread | null {
   const ref = refOf(key);
   if (!ref) return null;
   if (ref.mode === 'direct') {
@@ -405,11 +434,16 @@ function threadItems(batchId: string): ChatItem[] {
 }
 
 /**
- * 时间线排序：按 `at`；**同一毫秒**里用群消息的 `seq`（同一个发送方说话的先后）稳定
- * tiebreak —— 落盘顺序靠它才排得对，不然同一毫秒的几条会跟着遍历顺序飘。
+ * 时间线排序：与后端 `group.rs::sort_key` 同一规则 —— 先按 `at`，**同一毫秒**按发送方 id
+ * （`from`），同一个发送方再按自己的 `seq`。群消息的展示顺序与未读读位都按这条规则算，
+ * 两端不一致时未读分隔线会和重排后的显示顺序错位。文件消息没有 `from`/`seq`，同一毫秒
+ * 稳定排在群消息之前（空串小于设备 id）。
  */
 function byTime(a: ChatItem, b: ChatItem): number {
   if (a.at !== b.at) return a.at - b.at;
+  const fa = a.kind === 'text' && 'from' in a ? a.from : '';
+  const fb = b.kind === 'text' && 'from' in b ? b.from : '';
+  if (fa !== fb) return fa < fb ? -1 : 1;
   const sa = a.kind === 'text' && 'seq' in a ? a.seq : 0;
   const sb = b.kind === 'text' && 'seq' in b ? b.seq : 0;
   return sa - sb;
@@ -492,8 +526,18 @@ export function itemById(key: string, id: string): ChatItem | null {
 
 /** 一对一那行"最近一条"（没有 = `null`）。 */
 function lastOf(peerId: string): ChatItem | null {
-  const items = itemsOf(deviceKey(peerId));
-  return items.length ? items[items.length - 1] : null;
+  // 与 `itemsOf(deviceKey(peerId))` 末尾那条同语义（`byTime` 升序稳定排序取最后一条，
+  // 相等时后遇到者胜）；不分配/排序整份时间线，避免 500 条会话反复建索引时反复排序。
+  let best: ChatItem | null = null;
+  for (const m of convoOf(peerId)?.messages ?? []) {
+    const item: ChatItem = { kind: 'text', ...m };
+    if (!best || byTime(best, item) <= 0) best = item;
+  }
+  for (const f of files[peerId] ?? []) {
+    const item: ChatItem = { kind: 'file', ...f };
+    if (!best || byTime(best, item) <= 0) best = item;
+  }
+  return best;
 }
 
 /** 最近一条的摘要（原型 `convoSummarize`）：自己发的加「你：」，文件写 `[文件] 名字`。 */
@@ -586,6 +630,254 @@ function directPeerIds(): string[] {
   return ids;
 }
 
+/**
+ * 搜索面板用的源版本：只随参与检索的内容变化（会话快照 + 文件记录的检索字段），
+ * 不含传输进度（pct / sending / received / inviteState / perTargets / path / batchId 等）。
+ * 传输进度每 200ms 一跳；若让它触发整份检索索引重建，几万条记录会被反复失效、卡主线程。
+ */
+export function searchSourceKey(): string {
+  const parts: string[] = [`s${snapshot.rev}`];
+  for (const [peerId, list] of Object.entries(files)) {
+    for (const f of list) {
+      parts.push(
+        `${peerId}\u0001${f.id}\u0001${f.at}\u0001${f.fromMe ? 1 : 0}\u0001${f.name}\u0001${f.isDir ? 1 : 0}\u0001${f.peerId}\u0001${f.groupId}\u0001${f.chatBatchId}`,
+      );
+    }
+  }
+  return parts.join('\u0002');
+}
+
+/**
+ * 搜索面板用的会话源：只带检索需要的身份与按需展开的时间线，**不构造会话列表摘要**
+ * （`convoRows` 里的预览、时间、状态点、未读、排序副本对搜索都没用）。
+ *
+ * 顺序与 `convoRows()` 一致（最近活动倒序 → 其余保持原顺序），因此搜索结果键里的
+ * 全局序号与同一毫秒的 tiebreak 不变。`items()` 到收集时才调用，让面板能按会话分批
+ * 复制 / 排序时间线，不把整份时间线一次性同步构造出来。
+ */
+export interface ChatSearchConvo {
+  thread: ConvoThread;
+  /** 时间线条数（去重后，与 `items()` 返回的长度一致）；0 = 没有可搜索的记录。 */
+  itemCount: number;
+  /** 最近一条的时刻（无记录 = 0），用于与 `convoRows()` 同一排序。 */
+  at: number;
+  /** 展开这条会话的时间线（与 `itemsOf` 同语义）。 */
+  items(): ChatItem[];
+}
+
+function directSearchSource(
+  thread: ConvoThread,
+  msgs: readonly ChatMessage[],
+  localFiles: readonly ChatFileMsg[],
+): ChatSearchConvo {
+  let at = 0;
+  for (const m of msgs) if (m.at > at) at = m.at;
+  for (const f of localFiles) if (f.at > at) at = f.at;
+  return {
+    thread,
+    at,
+    itemCount: msgs.length + localFiles.length,
+    items: () => {
+      const texts: ChatItem[] = msgs.map((m) => ({ kind: 'text' as const, ...m }));
+      const local: ChatItem[] = localFiles.map((f) => ({ kind: 'file' as const, ...f }));
+      return [...texts, ...local].sort((a, b) => a.at - b.at);
+    },
+  };
+}
+
+function batchSearchSource(
+  thread: ConvoThread,
+  texts: readonly ChatMessage[],
+  localFiles: readonly ChatFileMsg[],
+): ChatSearchConvo {
+  let at = 0;
+  for (const m of texts) if (m.at > at) at = m.at;
+  for (const f of localFiles) if (f.at > at) at = f.at;
+  return {
+    thread,
+    at,
+    itemCount: texts.length + localFiles.length,
+    items: () => {
+      const textItems: ChatItem[] = texts.map((m) => ({ kind: 'text' as const, ...m }));
+      const local: ChatItem[] = localFiles.map((f) => ({ kind: 'file' as const, ...f }));
+      return [...textItems, ...local].sort((a, b) => a.at - b.at);
+    },
+  };
+}
+
+function groupSearchSource(
+  thread: ConvoThread,
+  msgs: readonly ChatGroupMsg[],
+  localFiles: readonly ChatFileMsg[],
+): ChatSearchConvo {
+  let at = 0;
+  for (const m of msgs) if (m.at > at) at = m.at;
+  for (const f of localFiles) if (f.at > at) at = f.at;
+  return {
+    thread,
+    at,
+    itemCount: msgs.length + localFiles.length,
+    items: () => {
+      const texts: ChatItem[] = msgs.map((m) => ({ kind: 'text' as const, ...m }));
+      const local: ChatItem[] = localFiles.map((f) => ({ kind: 'file' as const, ...f }));
+      return [...texts, ...local].sort(byTime);
+    },
+  };
+}
+
+/**
+ * 全局搜索遍历接口：返回所有会话的搜索源（**不走 `convoRows()`**，不构造摘要/预览/状态点）。
+ *
+ * 群发副本与群文件各自只扫一遍、按 `batchId` / `groupId` 分组，避免每份群发 / 每条群
+ * 重复扫全部会话与文件；单个会话的时间线仍懒展开（`items()`），由面板按时间片分批
+ * 复制、排序、拼检索文本。
+ */
+export function searchConvos(): ChatSearchConvo[] {
+  const snap = snapshot;
+  const fileMap = files;
+  const convoMap = new Map<string, ChatPeerConvo>();
+  for (const convo of snap.convos) {
+    if (!convoMap.has(convo.peerId)) convoMap.set(convo.peerId, convo);
+  }
+
+  // 群发副本一次扫描按 batchId 分组（与 `threadTexts` / `threadItems` 同语义：按首次出现去重）。
+  const batchIds = new Set(snap.batches.map((b) => b.id));
+  const batchTexts = new Map<string, ChatMessage[]>();
+  const batchTextSeen = new Map<string, Set<string>>();
+  const batchLocal = new Map<string, ChatFileMsg[]>();
+  const batchLocalSeen = new Map<string, Set<string>>();
+  if (batchIds.size > 0) {
+    for (const convo of snap.convos) {
+      for (const m of convo.messages) {
+        if (!m.fromMe || !m.batchId || !batchIds.has(m.batchId)) continue;
+        let seen = batchTextSeen.get(m.batchId);
+        if (!seen) {
+          seen = new Set();
+          batchTextSeen.set(m.batchId, seen);
+        }
+        if (seen.has(m.id)) continue;
+        seen.add(m.id);
+        let list = batchTexts.get(m.batchId);
+        if (!list) {
+          list = [];
+          batchTexts.set(m.batchId, list);
+        }
+        list.push(m);
+      }
+    }
+    for (const list of Object.values(fileMap)) {
+      for (const f of list) {
+        if (!f.fromMe || !f.chatBatchId || !batchIds.has(f.chatBatchId)) continue;
+        let seen = batchLocalSeen.get(f.chatBatchId);
+        if (!seen) {
+          seen = new Set();
+          batchLocalSeen.set(f.chatBatchId, seen);
+        }
+        if (seen.has(f.id)) continue;
+        seen.add(f.id);
+        let out = batchLocal.get(f.chatBatchId);
+        if (!out) {
+          out = [];
+          batchLocal.set(f.chatBatchId, out);
+        }
+        out.push(f);
+      }
+    }
+  }
+
+  // 群文件按 groupId 一次分组（`itemsOf` 对每条群都会扫一遍全部文件）。
+  const groupIds = new Set(snap.groups.map((g) => g.id));
+  const groupFiles = new Map<string, ChatFileMsg[]>();
+  const groupFileSeen = new Map<string, Set<string>>();
+  if (groupIds.size > 0) {
+    for (const list of Object.values(fileMap)) {
+      for (const f of list) {
+        if (!f.groupId || !groupIds.has(f.groupId)) continue;
+        let seen = groupFileSeen.get(f.groupId);
+        if (!seen) {
+          seen = new Set();
+          groupFileSeen.set(f.groupId, seen);
+        }
+        if (seen.has(f.id)) continue;
+        seen.add(f.id);
+        let out = groupFiles.get(f.groupId);
+        if (!out) {
+          out = [];
+          groupFiles.set(f.groupId, out);
+        }
+        out.push(f);
+      }
+    }
+  }
+
+  const rows: ChatSearchConvo[] = [];
+  for (const peerId of directPeerIds()) {
+    const convo = convoMap.get(peerId);
+    const msgs = convo?.messages ?? [];
+    const localFiles = fileMap[peerId] ?? [];
+    if (msgs.length + localFiles.length === 0) continue;
+    const thread = threadOf(deviceKey(peerId));
+    if (!thread) continue;
+    rows.push(directSearchSource(thread, msgs, localFiles));
+  }
+  for (const b of snap.batches) {
+    const thread = threadOf(batchKey(b.id));
+    if (!thread) continue;
+    rows.push(batchSearchSource(thread, batchTexts.get(b.id) ?? [], batchLocal.get(b.id) ?? []));
+  }
+  for (const g of snap.groups) {
+    const thread = threadOf(groupKey(g.id));
+    if (!thread) continue;
+    rows.push(groupSearchSource(thread, g.messages, groupFiles.get(g.id) ?? []));
+  }
+  // 与 `convoRows` 同一排序：有活动的按最近一条倒序，没活动的保持原顺序。
+  const touched = rows.filter((r) => r.at > 0).sort((a, b) => b.at - a.at);
+  const untouched = rows.filter((r) => r.at === 0);
+  return [...touched, ...untouched];
+}
+
+/** 单会话搜索源（面板的单会话模式）：只展开这一条，不扫其它会话的列表摘要。 */
+export function searchConvoOf(key: string | null): ChatSearchConvo | null {
+  const thread = threadOf(key);
+  if (!thread) return null;
+  const snap = snapshot;
+  const fileMap = files;
+  if (thread.mode === 'direct') {
+    const peerId = thread.participants[0] ?? '';
+    const convo = snap.convos.find((c) => c.peerId === peerId);
+    return directSearchSource(thread, convo?.messages ?? [], fileMap[peerId] ?? []);
+  }
+  if (thread.mode === 'broadcast') {
+    const bid = thread.id;
+    const byId = new Map<string, ChatMessage>();
+    for (const convo of snap.convos) {
+      for (const m of convo.messages) {
+        if (m.fromMe && m.batchId === bid && !byId.has(m.id)) byId.set(m.id, m);
+      }
+    }
+    const local = new Map<string, ChatFileMsg>();
+    for (const list of Object.values(fileMap)) {
+      for (const f of list) {
+        if (!f.fromMe || f.chatBatchId !== bid || local.has(f.id)) continue;
+        local.set(f.id, f);
+      }
+    }
+    return batchSearchSource(thread, [...byId.values()], [...local.values()]);
+  }
+  const g = snap.groups.find((x) => x.id === thread.id);
+  if (!g) return null;
+  const seen = new Set<string>();
+  const localFiles: ChatFileMsg[] = [];
+  for (const list of Object.values(fileMap)) {
+    for (const f of list) {
+      if (f.groupId !== thread.id || seen.has(f.id)) continue;
+      seen.add(f.id);
+      localFiles.push(f);
+    }
+  }
+  return groupSearchSource(thread, g.messages, localFiles);
+}
+
 export function convoRows(): ConvoRow[] {
   // 一对一：**有过消息才算一条会话**（见上面那段说明）—— 没说过话的设备不进这个列表。
   // 设备表里已经没有的那几台只要记录还在就照样列（见 `directPeerIds`）。
@@ -599,16 +891,19 @@ export function convoRows(): ConvoRow[] {
     const dev = deviceById(peerId);
     const key = deviceKey(peerId);
     const draftText = draftPreview(key);
+    const body =
+      last.kind === 'file' ? t('[文件] {name}', { name: last.name }) : last.image ? t('[图片]') : last.text;
+    const state = deviceState(dev);
     rows.push({
       key,
       mode: 'direct' as const,
       at: last.at,
       label: deviceNameOf(peerId),
-      sub: draftText ?? summaryOf(peerId),
-      time: timeOf(peerId),
+      sub: draftText ?? (last.fromMe ? t('你：{body}', { body }) : body),
+      time: clock(last.at),
       unread: unreadForPeer(peerId),
-      dot: deviceState(dev).dot,
-      trusted: deviceState(dev).trusted,
+      dot: state.dot,
+      trusted: state.trusted,
       initial: peerInitial(peerId),
       draft: draftText !== null,
     });
@@ -1047,6 +1342,27 @@ export function requestComposerFocus(): void {
   composerFocusSeq += 1;
 }
 
+/** 当前还没被那一屏消费的「跳到消息」请求；组件 effect 读它。 */
+export function chatJumpRequest(): ChatJumpRequest | null {
+  return jumpRequest;
+}
+
+/**
+ * 请求打开着的会话滚到某条消息（查找聊天记录的结果）。
+ *
+ * 目标必须在当前快照里：找不到就不发请求，免得跳过去只弹一句「原消息不在当前记录里」。
+ */
+export function requestChatJump(key: string, id: string): void {
+  if (!threadOf(key) || !itemById(key, id)) return;
+  jumpSerial += 1;
+  jumpRequest = { key, id, serial: jumpSerial };
+}
+
+/** 消费完（或放弃）一次请求；只清自己那一份，避免清掉后来新发的请求。 */
+export function clearChatJump(serial: number): void {
+  if (jumpRequest?.serial === serial) jumpRequest = null;
+}
+
 /**
  * 底栏那颗「会话」的开合。**打开一律落在会话列表**上 —— 每次开都先把会话键（`openKey`）清掉。
  *
@@ -1413,11 +1729,15 @@ function seedFiles() {
     const persisted = convo.files ?? [];
     const local = seeded[convo.peerId];
     if (!local) {
-      seeded[convo.peerId] = persisted;
+      seeded[convo.peerId] = trimChatFiles(persisted);
       continue;
     }
     const have = new Set(local.map((f) => f.id));
-    seeded[convo.peerId] = [...persisted.filter((f) => !have.has(f.id)), ...local];
+    seeded[convo.peerId] = trimChatFiles([...persisted.filter((f) => !have.has(f.id)), ...local]);
+  }
+  // 后端第一批快照之前先到的本机记录（只发过文件、还没落盘）也要按同一上限裁一次。
+  for (const peerId of Object.keys(seeded)) {
+    seeded[peerId] = trimChatFiles(seeded[peerId]);
   }
   files = seeded;
 }
@@ -1464,6 +1784,9 @@ function syncGroup(id: string) {
 /** 打开一个会话（键见 `deviceKey`；已完成/失效的名单在这里被挡掉）。 */
 export function openConversation(key: string) {
   if (!threadOf(key)) return;
+  // 已经停在当前会话（搜索结果跳转 / 移动端路由重入）：保留现有未读起点，不重复初始化、
+  // 不重算分隔线，也不重复触发群补拉。切到别的会话才重新记未读起点并标已读。
+  if (open && openKey === key) return;
   if (openKey !== key) flushPendingDraftDrop(openKey);
   openKey = key;
   open = true;
@@ -1485,6 +1808,7 @@ export function backToList() {
   flushPendingDraftDrop(openKey);
   openKey = null;
   unreadMark = null;
+  jumpRequest = null;
 }
 
 /**
@@ -1567,6 +1891,10 @@ export async function clearGroupHistory(key: string): Promise<boolean> {
   const t = threadOf(key);
   if (!t || t.mode !== 'group') return false;
   replace(await api.groupClearHistory(t.id));
+  // 后端清掉了这个群的群消息与群文件记录（`chat.dat`）；本机内存里的文件记录也要
+  // 同步摘掉 —— 群时间线（`itemsOf`）与全局搜索都直接读 `files`，不摘就会继续显示/
+  // 搜到已经清空的历史文件。只按 `groupId` 清这个群，其他会话/其他群保留。
+  dropGroupFiles(t.id);
   return true;
 }
 
@@ -1951,7 +2279,7 @@ export async function sendLocalSendComposer(key: string): Promise<ComposerSendRe
 /**
  * 接受一条群邀请 —— 从这一刻起它才算群（进会话列表），并直接打开它。
  *
- * **不加入的群不进会话列表**：邀请只从 `pendingGroups` 进会话列表那张卡，点「加入」才
+ * **拒绝的群不进会话列表**：邀请只从 `pendingGroups` 进会话列表那张卡，点「加入」才
  * 落到 `groups` 里（后端 `group_join`）。
  */
 export async function joinGroup(id: string): Promise<void> {
@@ -1982,6 +2310,23 @@ function dropLocalFiles(peerId: string) {
   files = rest;
 }
 
+/** 丢掉发到某一个群的本机文件消息记录（清空群聊天记录时用；只按 `groupId` 匹配）。 */
+function dropGroupFiles(groupId: string) {
+  if (!groupId) return;
+  let hit = false;
+  const next: Record<string, ChatFileMsg[]> = {};
+  for (const [peerId, list] of Object.entries(files)) {
+    const kept = list.filter((f) => f.groupId !== groupId);
+    if (kept.length === list.length) {
+      next[peerId] = list;
+    } else {
+      hit = true;
+      if (kept.length) next[peerId] = kept;
+    }
+  }
+  if (hit) files = next;
+}
+
 /** 面板打开时拉一次（浮层每次展开都拉：收起期间可能收到过消息）。 */
 export async function refresh(): Promise<void> {
   try {
@@ -1994,7 +2339,9 @@ export async function refresh(): Promise<void> {
 // ── 文件消息（发送侧 / 接收侧）────────────────────────────────────────────
 
 function patchFiles(peerId: string, fn: (list: ChatFileMsg[]) => ChatFileMsg[]) {
-  files = { ...files, [peerId]: fn(files[peerId] ?? []) };
+  // 与后端 `MAX_PER_PEER` 同一保留策略：超出 500 条时先裁掉旧的已结束记录，
+  // 进行中的传输优先保留；内存与落盘（persistFiles）始终是同一份已裁剪的列表。
+  files = { ...files, [peerId]: trimChatFiles(fn(files[peerId] ?? [])) };
 }
 
 /**

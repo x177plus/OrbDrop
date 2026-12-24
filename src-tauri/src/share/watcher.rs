@@ -245,36 +245,43 @@ fn change_kind(kind: &EventKind) -> Option<&'static str> {
     }
 }
 
-/// 把一批变更发给**此刻处于长连接**的对端。
+/// 把一批变更发给**此刻处于长连接、且在共享范围内**的对端。
 ///
 /// 一批是"同一个共享项、同一个 300ms 窗口"，发出去的是**一条**（窗口内的"最近的样子"，
 /// 理由见下面那段注 —— 逐条发会把对端与本机一起压住）。
 ///
-/// 与 `/shares` 的可见性判定同一套规则（开播开关 + 当前连接），因此对端连接/断开时
+/// 与 `/shares` / `/tree` 的可见性判定同一套规则（开播开关 + 当前连接 + 按设备范围），
+/// 且**隐藏文件按设备过滤**：共享项对该设备没开「包含隐藏文件」时，隐藏路径的变更事件
+/// 根本不发（否则文件名 `.env` 会从 WebSocket 里漏出去）。对端连接/断开、共享方改范围时，
 /// 变更通知范围立刻跟着变。
 fn broadcast(state: &Arc<AppState>, sid: &str, batch: Vec<ChangeEvent>) {
-    let enabled = {
+    let share = {
         let config = state.config.lock();
-        config
-            .shares
-            .iter()
-            .find(|s| s.id == sid)
-            .map(|s| s.broadcast_enabled)
-            .unwrap_or(false)
+        config.shares.iter().find(|s| s.id == sid).cloned()
     };
-    if !enabled {
+    let Some(share) = share else { return };
+    if !share.broadcast_enabled {
         return;
     }
     for target in state.ws.connected_peers() {
+        let Some(access) = share.peer_access_for(&target) else {
+            continue; // 不在共享范围里的设备：连这个共享项的存在都不该收到
+        };
         // **一批只发一条**：一批 = 同一个共享项、同一个 300ms 窗口（见 `QUIET_WINDOW`）内的变更，
         // 而窗口里可能有几百条 —— 实测一台机器在共享目录里跑多通道 Gradle 构建时，本机这边
         // 峰值收到 1300 条/秒（对端逐条发、本机逐条记 + 逐条刷界面）。逐条发等于把本机的文件
         // 变动量原样压到网络上，而接收端把它们当的是**同一件事**：它只认 `share_id`
         // （`PeerTab` 的 `share://changed` 处理只读它，前端收到就去重拉那一层）。
         //
-        // 留**最后一条**：与 `MAX_PENDING` 超出时丢最老的那套口径一致 —— 报的仍是"最近的样子"。
-        // 旧接收端收到的是更粗的通知，但"该刷新的那一下"一条都没少（它本来也是重拉整层）。
-        let Some(ev) = batch.last() else { continue };
+        // 留该设备**可见的**最后一条：与 `MAX_PENDING` 超出时丢最老的那套口径一致 ——
+        // 报的仍是"最近的样子"；隐藏文件未授权时整条事件对这台设备不存在。
+        let Some(ev) = batch
+            .iter()
+            .rev()
+            .find(|ev| crate::server::share_rel_path_visible(&ev.path, access.include_hidden))
+        else {
+            continue;
+        };
         ws::send_to_peer(
             state,
             &target,
@@ -341,9 +348,9 @@ mod tests {
     /// 报的是窗口内**最后一条**（"最近的样子"，与 `MAX_PENDING` 丢最老同一套口径）。
     #[tokio::test]
     async fn a_burst_goes_out_as_a_single_frame() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_burst_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("burst");
         std::fs::create_dir_all(&dir).unwrap();
-        let mut share = crate::config::ShareItem::new(dir.clone());
+        let mut share = crate::config::ShareItem::new(dir.pathbuf());
         share.broadcast_enabled = true;
         let sid = share.id.clone();
         let mut config = crate::config::test_config();
@@ -459,6 +466,81 @@ mod tests {
             .await
             .expect("循环要能收工")
             .unwrap();
+    }
+
+    /// 指定设备范围 + 按设备隐藏过滤：范围外设备什么变更都收不到；没开「含隐藏」的设备
+    /// 收不到隐藏文件事件（否则 `.env` 之类的文件名会从 WS 漏出去），同批里取它可见的最后一条。
+    #[tokio::test]
+    async fn broadcast_respects_scope_and_per_device_hidden_filter() {
+        let dir = crate::test_support::TestDir::new("scope");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut share = crate::config::ShareItem::new(dir.pathbuf());
+        share.broadcast_enabled = true;
+        share.peer_access = Some(vec![
+            crate::config::SharePeerGrant {
+                peer_id: "peer-plain".into(),
+                allow_write_back: true,
+                include_hidden: false,
+            },
+            crate::config::SharePeerGrant {
+                peer_id: "peer-hidden".into(),
+                allow_write_back: true,
+                include_hidden: true,
+            },
+        ]);
+        let sid = share.id.clone();
+        let mut config = crate::config::test_config();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+        let (tx_plain, mut rx_plain) = mpsc::channel(16);
+        let (tx_hidden, mut rx_hidden) = mpsc::channel(16);
+        let (tx_out, mut rx_out) = mpsc::channel(16);
+        state.ws.register("peer-plain", tx_plain);
+        state.ws.register("peer-hidden", tx_hidden);
+        state.ws.register("peer-out", tx_out);
+
+        let batch = vec![
+            ChangeEvent {
+                share_id: sid.clone(),
+                path: "visible.txt".into(),
+                kind: "modified".into(),
+                is_dir: false,
+            },
+            ChangeEvent {
+                share_id: sid.clone(),
+                path: ".env".into(),
+                kind: "modified".into(),
+                is_dir: false,
+            },
+        ];
+        broadcast(&state, &sid, batch);
+
+        match rx_hidden.try_recv().expect("开了含隐藏的设备收到一条") {
+            WsEvent::ShareChanged { path, .. } => assert_eq!(path, ".env", "取它可见的最后一条"),
+            other => panic!("期望 ShareChanged，得到 {}", other.type_name()),
+        }
+        match rx_plain.try_recv().expect("没开含隐藏的设备也能收到可见文件") {
+            WsEvent::ShareChanged { path, .. } => {
+                assert_eq!(path, "visible.txt", "隐藏文件那条必须被跳过")
+            }
+            other => panic!("期望 ShareChanged，得到 {}", other.type_name()),
+        }
+        assert!(rx_out.try_recv().is_err(), "不在共享范围里的设备不该收到任何变更");
+
+        // 只有隐藏文件变化：没开含隐藏的设备一条都不该收到。
+        broadcast(
+            &state,
+            &sid,
+            vec![ChangeEvent {
+                share_id: sid.clone(),
+                path: "sub/.secret".into(),
+                kind: "modified".into(),
+                is_dir: false,
+            }],
+        );
+        assert!(rx_plain.try_recv().is_err(), "隐藏路径不能漏给没授权的设备");
+        assert!(rx_hidden.try_recv().is_ok(), "有权限的设备照旧收到");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 窗口内堆太多时丢最老的（留下"最近的样子"），不无界增长。

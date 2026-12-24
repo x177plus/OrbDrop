@@ -74,7 +74,7 @@
   {:else}
     <div class="field">
       <input
-        class="input"
+        class="input app-search"
         type="search"
         placeholder={t("搜索应用名或包名")}
         aria-label={t("搜索应用名或包名")}

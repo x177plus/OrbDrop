@@ -3,6 +3,7 @@
   import Icon from "$lib/components/Icon.svelte";
   import * as store from "../store.svelte";
   import * as devices from "$lib/stores/devices.svelte";
+  import { ensurePeerShares, getPeerSharesState } from "$lib/stores/peers.svelte";
   import * as api from "$lib/api";
   import { t } from "$lib/i18n.svelte";
 
@@ -10,7 +11,19 @@
 
   const d = $derived(devices.deviceById(peerId));
   const chip = $derived(d ? devices.deviceInteractionChip(d) : null);
-  const desc = $derived(d ? `${d.ip}:${d.port}${chip ? ` · ${chip.label}` : ""}` : "");
+  const shareCount = $derived.by(() => {
+    if (!d || d.transport === "localsend" || !d.connected) return 0;
+    const st = getPeerSharesState(d.id);
+    return st.loaded && !st.error ? st.items.length : 0;
+  });
+  const desc = $derived(
+    d
+      ? `${d.ip}:${d.port}${chip ? ` · ${chip.label}` : ""}${shareCount ? ` · ${t("共享 {n} 项", { n: shareCount })}` : ""}`
+      : "",
+  );
+  $effect(() => {
+    if (d && d.transport !== "localsend" && d.paired && d.online && d.connected) ensurePeerShares(d.id);
+  });
 
   // 设备在表开着的时候被删掉（对端注销、别处解除了配对）这张表就没有主语了：收起，
   // 而不是留一张指着空气的操作表（原型是 `if (!d) return;` —— 它连表都不开）。
@@ -48,6 +61,20 @@
       onClose();
     } catch (e) {
       store.failed(t("拉黑失败"), e);
+    }
+  }
+
+  /** 未绑定设备：只清本机记录（桌面端右键「忘记设备」同一动作）。 */
+  async function forgetDevice(): Promise<void> {
+    if (!d) return;
+    const name = devices.deviceShortName(d);
+    const id = d.id;
+    try {
+      await api.forgetPeer(id);
+      store.toast(t("已忘记「{name}」（仅本机记录）", { name }), "trash");
+      onClose();
+    } catch (e) {
+      store.failed(t("忘记设备"), e);
     }
   }
 
@@ -102,7 +129,7 @@
         <button class="opt" type="button" onclick={() => void toggleLink()}>
           <span class="oi"><Icon name="link" /></span>
           <span class="om">
-            <span class="on">{t("断开连接")}</span>
+            <span class="on">{t("断开长连接")}</span>
             <span class="od">{t("断链并暂停自动重拨（不是解除配对）：本机不再自动接回，随时可再连。")}</span>
           </span>
         </button>
@@ -118,7 +145,7 @@
         <button class="opt" type="button" onclick={() => void toggleLink()}>
           <span class="oi"><Icon name="link" /></span>
           <span class="om">
-            <span class="on">{t("建立长连接")}</span>
+            <span class="on">{t("立即连接")}</span>
             <span class="od">{t("配对只确立关系；连上之后本机与对端之间才是实时通道（对端拖入的文件自动广播过来）。")}</span>
           </span>
         </button>
@@ -160,6 +187,14 @@
         <span class="om">
           <span class="on">{t("解除配对")}</span>
           <span class="od">{t("移除设备并清理对应系统凭据。")}</span>
+        </span>
+      </button>
+    {:else if !d.paired && d.transport !== "localsend"}
+      <button class="opt danger" type="button" onclick={() => void forgetDevice()}>
+        <span class="oi"><Icon name="trash" /></span>
+        <span class="om">
+          <span class="on">{t("忘记设备")}</span>
+          <span class="od">{t("只清本机记录：设备行、地址、备注与观察指纹；对端不受影响。它下次广播时还会重新出现。")}</span>
         </span>
       </button>
     {/if}

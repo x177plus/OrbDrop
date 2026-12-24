@@ -17,15 +17,19 @@ use orbdrop_lib::credential;
 use orbdrop_lib::peer_fs;
 use orbdrop_lib::state::AppState;
 
-fn make_state(port: u16) -> Arc<AppState> {
+mod common;
+use common::{Held, TestDir};
+
+fn make_state(port: u16) -> Held<Arc<AppState>> {
+    common::isolate_data_dir();
     let mut config = Config::default();
     config.port = port;
     config.device_id = "device-metadata-self".into();
     config.device_name = "元数据测试".into();
     config.bc_exe_path = None;
-    let config_path =
-        std::env::temp_dir().join(format!("orbdrop_meta_cfg_{}.toml", uuid::Uuid::new_v4()));
-    Arc::new(AppState::new(config, config_path))
+    let cfg = TestDir::new("meta_cfg");
+    let config_path = cfg.join("config.toml");
+    Held::new(Arc::new(AppState::new(config, config_path)), vec![cfg])
 }
 
 /// 搭一个只有共享项、没有内容的实例，并把地址簿里那一行指向 `peer_port`。
@@ -33,7 +37,7 @@ async fn state_with_share(
     port: u16,
     root: &std::path::Path,
     peer_port: u16,
-) -> (Arc<AppState>, String, String, std::path::PathBuf) {
+) -> (Held<Arc<AppState>>, String, String, std::path::PathBuf) {
     let state = make_state(port);
     let share = ShareItem::new(root.to_path_buf());
     let share_id = share.id.clone();
@@ -62,6 +66,7 @@ struct OldPeer {
 
 impl OldPeer {
     fn start(root: std::path::PathBuf, port: u16) -> Self {
+        common::isolate_data_dir();
         let identity = orbdrop_lib::net::load_or_create_identity().expect("测试身份");
         let tls = orbdrop_lib::net::server_config(&identity);
         let listener = TcpListener::bind(("127.0.0.1", port)).expect("绑端口");
@@ -128,12 +133,11 @@ impl OldPeer {
 
 #[tokio::test]
 async fn shares_reports_is_dir_from_real_metadata() {
-    let root = std::env::temp_dir().join(format!("orbdrop_isdir_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = TestDir::new("isdir");
     std::fs::write(root.join("README"), b"no extension").unwrap(); // 文件：没有点
     std::fs::create_dir_all(root.join("带点.的目录")).unwrap(); // 目录：名字里有"扩展名"
 
-    let (state, _share_id, peer, cfg) = state_with_share(3993, &root, 3993).await;
+    let (state, _share_id, peer, _cfg) = state_with_share(3993, &root, 3993).await;
     let file_share = ShareItem::new(root.join("README"));
     let dir_share = ShareItem::new(root.join("带点.的目录"));
     let (file_id, dir_id) = (file_share.id.clone(), dir_share.id.clone());
@@ -167,20 +171,18 @@ async fn shares_reports_is_dir_from_real_metadata() {
     assert!(find(&dir_id), "名字里有点的目录仍是目录");
 
     credential::remove_peer(&peer).ok();
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_file(&cfg);
     orbdrop_lib::server::stop_server(&state).await;
 }
 
 /// 真去问一次对端时，`is_dir`/大小/时间**以对端为准**（拖放那侧就是靠它纠正界面的过时判断）。
 #[tokio::test]
 async fn probe_entry_reports_what_the_peer_actually_has() {
-    let root = std::env::temp_dir().join(format!("orbdrop_probe_{}", uuid::Uuid::new_v4()));
+    let root = TestDir::new("probe_meta");
     std::fs::create_dir_all(root.join("子目录")).unwrap();
     std::fs::write(root.join("子目录").join("a.txt"), b"data").unwrap();
     std::fs::write(root.join("一个文件"), b"file-content").unwrap();
 
-    let (state, share_id, peer, cfg) = state_with_share(3994, &root, 3994).await;
+    let (state, share_id, peer, _cfg) = state_with_share(3994, &root, 3994).await;
     let port = orbdrop_lib::server::start_server_loopback(state.clone(), 3994)
         .await
         .expect("起服务");
@@ -214,8 +216,6 @@ async fn probe_entry_reports_what_the_peer_actually_has() {
         .is_err());
 
     credential::remove_peer(&peer).ok();
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_file(&cfg);
     orbdrop_lib::server::stop_server(&state).await;
 }
 
@@ -223,12 +223,12 @@ async fn probe_entry_reports_what_the_peer_actually_has() {
 /// 而不是把整件事判失败。
 #[tokio::test]
 async fn old_peer_without_stat_falls_back_to_parent_listing() {
-    let root = std::env::temp_dir().join(format!("orbdrop_oldpeer_{}", uuid::Uuid::new_v4()));
+    let root = TestDir::new("oldpeer");
     std::fs::create_dir_all(root.join("sub")).unwrap();
     std::fs::write(root.join("sub").join("deep.txt"), b"deep").unwrap();
 
-    let old = OldPeer::start(root.clone(), 3995);
-    let (state, share_id, peer, cfg) = state_with_share(3992, &root, old.port).await;
+    let old = OldPeer::start(root.pathbuf(), 3995);
+    let (state, share_id, peer, _cfg) = state_with_share(3992, &root, old.port).await;
 
     let meta = peer_fs::probe_entry(
         &peer_fs::client_for(&state, &peer).expect("client"),
@@ -249,8 +249,6 @@ async fn old_peer_without_stat_falls_back_to_parent_listing() {
     );
 
     credential::remove_peer(&peer).ok();
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_file(&cfg);
     orbdrop_lib::server::stop_server(&state).await;
 }
 /// 对端文件**流式**落盘（`orbdrop_lib::stream_peer_file`）：分段要、写 `.part`、写完原子改名。
@@ -261,8 +259,7 @@ async fn old_peer_without_stat_falls_back_to_parent_listing() {
 /// 3. 中途失败（对端说没有这个文件）**不留残骸** —— 下载目录里既没有目标文件、也没有 `.part`。
 #[tokio::test]
 async fn peer_file_streams_to_disk_in_chunks_and_leaves_no_litter() {
-    let root = std::env::temp_dir().join(format!("orbdrop_stream_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = TestDir::new("stream_meta");
     // 9MB：跨 3 个 4MB 分片，正好把"短读 = 到末尾"这条判据走到。
     let payload: Vec<u8> = (0..9 * 1024 * 1024).map(|b| (b % 251) as u8).collect();
     std::fs::write(root.join("big.bin"), &payload).unwrap();
@@ -273,8 +270,7 @@ async fn peer_file_streams_to_disk_in_chunks_and_leaves_no_litter() {
         .expect("起服务");
     credential::set_peer(&peer, "t").unwrap();
 
-    let out_dir = std::env::temp_dir().join(format!("orbdrop_stream_out_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&out_dir).unwrap();
+    let out_dir = TestDir::new("stream_out");
     let target = out_dir.join("copy.bin");
     let file = peer_fs::PeerFile {
         base: format!("http://127.0.0.1:{port}"),
@@ -321,7 +317,6 @@ async fn peer_file_streams_to_disk_in_chunks_and_leaves_no_litter() {
     );
 
     orbdrop_lib::server::stop_server(&state).await;
+
     credential::remove_peer(&peer).ok();
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&out_dir);
 }

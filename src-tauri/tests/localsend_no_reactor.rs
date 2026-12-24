@@ -14,15 +14,13 @@ use std::sync::atomic::Ordering;
 use orbdrop_lib::config::Config;
 use orbdrop_lib::state::AppState;
 
+mod common;
+use common::TestDir;
+
 #[test]
 fn localsend_start_does_not_require_a_reactor() {
-    let dir = std::env::temp_dir().join(format!(
-        "orbdrop_ls_no_reactor_{}_{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::env::set_var("ORBDROP_DATA_DIR", &dir);
+    common::isolate_data_dir();
+    let dir = TestDir::new("ls_no_reactor");
 
     let mut config = Config::default();
     config.online = true;
@@ -51,5 +49,4 @@ fn localsend_start_does_not_require_a_reactor() {
     );
 
     orbdrop_lib::localsend::stop(&state);
-    let _ = std::fs::remove_dir_all(&dir);
 }

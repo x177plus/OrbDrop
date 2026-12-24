@@ -21,7 +21,8 @@
   }: {
     icon?: IconName;
     title: string;
-    sub?: string;
+    /** 字符串按普通文本显示；数组按元素插入 `<wbr>`（给没有空格的长路径提供干净的断点）。 */
+    sub?: string | string[];
     framed?: boolean;
     compact?: boolean;
     loading?: boolean;
@@ -44,7 +45,13 @@
   {/if}
   <p class="es-title">{title}</p>
   {#if sub}
-    <p class="es-sub">{sub}</p>
+    <p class="es-sub">
+      {#if Array.isArray(sub)}
+        {#each sub as part, i}{part}{#if i < sub.length - 1}<wbr />{/if}{/each}
+      {:else}
+        {sub}
+      {/if}
+    </p>
   {/if}
   {#if children}
     <div class="es-action">{@render children()}</div>
@@ -124,6 +131,8 @@
     font-size: var(--fs-caption);
     line-height: var(--lh-body);
     color: var(--muted);
+    /* 路径这类没有空格的串默认找不到断点：会退而把「下载目录：」拆开，并把后半段顶出盒子裁掉。 */
+    overflow-wrap: anywhere;
   }
   .empty-state.compact .es-sub {
     max-width: calc(180 * var(--u, 1px));

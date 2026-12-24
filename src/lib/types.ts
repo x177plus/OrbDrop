@@ -1,15 +1,29 @@
 import { getLocale, t } from './i18n.svelte';
 
+/** 一台设备对共享项的授权（仅在「仅指定设备」模式下逐条生效）。 */
+export interface SharePeerGrant {
+  peerId: string;
+  /** 是否允许这台设备上传、删除、WebDAV 写回。 */
+  allowWriteBack: boolean;
+  /** 是否允许这台设备看到 .env、.git 等隐藏项（默认 false）。 */
+  includeHidden: boolean;
+}
+
 export interface ShareItem {
   id: string;
   name: string;
   path: string;
   createdAt: string;
   broadcastEnabled: boolean;
-  /** 是否向远程面开放点开头的隐藏项（默认 false；共享方在共享项菜单里显式开启）。 */
+  /** 「所有设备」模式下的共享项级隐藏文件权限（默认 false）；指定设备时看 `peerAccess`。 */
   includeHidden: boolean;
-  /** 是否允许对端写回（上传、删除、WebDAV/BC 保存）；缺省/undefined = 允许（旧后端）。 */
+  /** 「所有设备」模式下的共享项级写回权限；缺省/undefined = 允许（旧后端）。 */
   allowWriteBack?: boolean;
+  /**
+   * 指定设备范围：`null`/缺省 = 所有长连接设备（旧行为）；
+   * 数组 = 仅这些设备可见（含空数组 = 一台都没选），每台带自己的写回 / 隐藏权限。
+   */
+  peerAccess?: SharePeerGrant[] | null;
   /** 真元数据（后端 `ShareItemDto.isDir`），不再按路径猜。 */
   isDir: boolean;
   /** 共享项路径此刻可达；false 时界面显示「路径不可用」，不要把兜底的 isDir=false 当文件。 */
@@ -18,6 +32,8 @@ export interface ShareItem {
   size: number | null;
   /** 目录的**直接**子项数；文件是 null。 */
   itemCount: number | null;
+  /** 共享项自身的修改时间（RFC3339）；老后端/读不到为缺省。 */
+  modified?: string | null;
 }
 
 /** 对端设备标签里看到的共享项：只有展示所需的字段（没有对端本机绝对路径）。 */
@@ -375,6 +391,17 @@ export interface InboxEntry {
   from: string;
 }
 
+/** 收件树展开的一层子项（移动端 `list_inbox_children`）。 */
+export interface InboxChild {
+  name: string;
+  path: string;
+  isDir: boolean;
+  /** 文件夹固定 0。 */
+  size: number;
+  /** epoch 毫秒；取不到时为 0。 */
+  modified: number;
+}
+
 export interface TreeEntry {
   name: string;
   isDir: boolean;
@@ -431,6 +458,10 @@ export interface AndroidShareListing {
 /** 后台保活状态：**唯一能读到的系统状态**（电池优化白名单，Google 官方 API）。 */
 export interface KeepAliveState {
   batteryOptimizationIgnored: boolean;
+  /** Android 9+：系统是否限制该应用后台活动（设置 → 应用 → 电池 → 受限）。 */
+  backgroundRestricted?: boolean;
+  /** 系统当前是否处于省电模式（会限制后台网络与任务）。 */
+  powerSaveMode?: boolean;
 }
 
 /** 一次"跳系统设置页"的结果：`opened` = 实际打开的是哪一页（ROM 的类名各版本不同）。 */
@@ -678,6 +709,8 @@ export interface PushBatch {
   total: number;
   /** 上传到共享项的目标（`undefined` = 普通推送）。 */
   dest?: UploadDest;
+  /** 本次选择的源路径：用于「仅重试失败设备」。 */
+  sourcePaths?: string[];
   targets: PushTarget[];
 }
 
@@ -982,6 +1015,17 @@ export interface ChatSnapshot {
   unread: number;
 }
 
+/** `chat_export` 命令的返回：导出文件落点与计数（JSON / HTML，不含附件本体）。 */
+export interface ChatExportResult {
+  /** 实际写入的文件路径。 */
+  path: string;
+  /** 文件名（移动端「保存到手机」作显示名）。 */
+  fileName: string;
+  format: 'json' | 'html';
+  messageCount: number;
+  fileCount: number;
+}
+
 /** 一份已收藏的表情（后端 `stickers::StickerItem`）。 */
 export interface StickerItem {
   id: string;
@@ -1187,7 +1231,7 @@ export function shareUnavailable(share: {
  */
 export function shareUnavailableHint(share: { broadcastEnabled: boolean }): string {
   return share.broadcastEnabled
-    ? t('路径不可用 · 恢复后自动继续广播')
+    ? t('路径不可用 · 恢复后继续广播')
     : t('路径不可用 · 恢复后保持关闭');
 }
 

@@ -7,6 +7,8 @@ pub mod bc;
 /// 字节单独一份文件；文件本身是封装格式（见 `envelope`）。
 pub mod blobs;
 pub mod chat;
+/// 单会话本地归档 / 导出（JSON / HTML，不含附件本体）。
+pub mod chat_export;
 /// 系统剪贴板（安卓上的写剪贴板；桌面端没有这条命令，见模块注释）。
 pub mod clipboard;
 pub mod config;
@@ -15,7 +17,8 @@ pub mod discover;
 pub mod drag;
 /// 会话数据的防随手查看封装（**不是加密**，见模块注释）。
 pub mod envelope;
-#[cfg(desktop)]
+// 模块两端都编：桌面端自绘选择框用的 `fs_drives` / `fs_list` 在模块内按 desktop 门控、只在桌面登记；
+// 而 `path_picks` 安卓端「重发文件消息」也要用，登记处不再带 `cfg(desktop)`。
 pub mod fs_browse;
 /// Windows 防火墙放行（N-06）：按程序路径检测/添加规则（非 Windows 空操作）。
 pub mod firewall;
@@ -33,6 +36,10 @@ pub mod link;
 pub mod localsend;
 pub mod log;
 pub mod mirror;
+/// 单测共用的临时目录守卫（与 `tests/common/mod.rs` 同一份源码；只在测试构建里存在）。
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_support;
 /// 移动端专属命令（收件目录列举/删除）：只在 Android 构建里登记。
 #[cfg(mobile)]
 pub mod mobile;
@@ -89,7 +96,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
-use config::{AppSettings, BlockedPeer, DownloadMode, OrbShape, PeerDevice, ShareItem};
+use config::{AppSettings, BlockedPeer, DownloadMode, OrbShape, PeerDevice, ShareItem, SharePeerGrant};
 #[cfg(desktop)]
 use config::{BcTarget, OrbPos, PickerFavorite};
 use state::{AppState, LinkIntent};
@@ -110,6 +117,8 @@ pub struct ShareItemDto {
     pub include_hidden: bool,
     /// 是否允许对端写回这个共享项（上传、删除、WebDAV/BC 保存）。
     pub allow_write_back: bool,
+    /// 指定设备范围：`null` = 所有长连接设备；数组 = 仅这些设备（每台自带写回 / 隐藏权限）。
+    pub peer_access: Option<Vec<SharePeerGrant>>,
     /// 真去问文件系统，不按路径猜 —— 老前端那条 `shareIsDir`（"没有扩展名就算目录"）
     /// 会把 `D:\MyFolder.v2` 当文件，图标与展开箭头跟着错。
     pub is_dir: bool,
@@ -120,17 +129,20 @@ pub struct ShareItemDto {
     pub size: Option<u64>,
     /// 目录的**直接**子项数；文件永远是 `None`。卡片副标题就显示它。
     pub item_count: Option<u64>,
+    /// 共享项自身的修改时间（RFC3339；读不到为 `None`）。
+    pub modified: Option<String>,
 }
 
 /// 共享项在文件系统上的样子。卡片副标题那两个数（「N 项」/ 大小）只能问文件系统，
 /// 所以一次问清、一起带出去。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct ShareProbe {
     /// 路径此刻可达（metadata 成功）。不可达时另外两项只是中性兜底。
     available: bool,
     is_dir: bool,
     size: Option<u64>,
     item_count: Option<u64>,
+    modified: Option<String>,
 }
 
 /// 问一次文件系统（同步；调用方负责放到阻塞线程上）。
@@ -148,14 +160,20 @@ fn probe_share_with_hidden(path: &Path, include_hidden: bool) -> ShareProbe {
             is_dir: false,
             size: None,
             item_count: None,
+            modified: None,
         };
     };
+    let modified = meta
+        .modified()
+        .ok()
+        .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
     if meta.is_dir() {
         ShareProbe {
             available: true,
             is_dir: true,
             size: None,
             item_count: count_children(path, include_hidden),
+            modified,
         }
     } else {
         ShareProbe {
@@ -163,6 +181,7 @@ fn probe_share_with_hidden(path: &Path, include_hidden: bool) -> ShareProbe {
             is_dir: false,
             size: Some(meta.len()),
             item_count: None,
+            modified,
         }
     }
 }
@@ -194,10 +213,12 @@ impl ShareItemDto {
             broadcast_enabled: s.broadcast_enabled,
             include_hidden: s.include_hidden,
             allow_write_back: s.allow_write_back,
+            peer_access: s.peer_access.clone(),
             is_dir: probe.is_dir,
             available: probe.available,
             size: probe.size,
             item_count: probe.item_count,
+            modified: probe.modified,
         }
     }
 }
@@ -211,16 +232,14 @@ pub struct ToggleBroadcastRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ToggleIncludeHiddenRequest {
+pub struct SetShareAccessRequest {
     pub share_id: String,
-    pub enabled: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToggleAllowWriteBackRequest {
-    pub share_id: String,
-    pub enabled: bool,
+    /// `None` = 所有设备（使用共享项级 `allow_write_back` / `include_hidden`）；
+    /// `Some` = 仅指定设备（每台自带两项权限）。
+    #[serde(default)]
+    pub peer_access: Option<Vec<SharePeerGrant>>,
+    pub allow_write_back: bool,
+    pub include_hidden: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -555,12 +574,39 @@ fn rename_share(
     Ok(())
 }
 
-/// 共享项清单变化（新增/移除/改名/开播）后，通知当前处于长连接的对端重新拉 /shares，
+/// 共享项清单变化（新增/移除/改名/开播/排序）后，通知当前处于长连接的对端重新拉 /shares，
 /// 否则对端设备标签里的列表要等下一次手动刷新才会更新（F-22「实时出现」）。
 pub(crate) fn notify_shares_changed(state: &AppState) {
     for peer_id in state.ws.connected_peers() {
         ws::send_to_peer(state, &peer_id, ws::events::WsEvent::SharesChanged);
     }
+}
+
+/// 按界面给的顺序重排本机共享项（`LocalTab` 的拖拽手柄 / 右键上移下移）。
+///
+/// 列表顺序就是 `config.shares` 的数组顺序：落盘后通知长连接对端重新拉 `/shares`，
+/// 对端看到的顺序立即跟着共享方走。
+#[tauri::command]
+fn reorder_shares(
+    share_ids: Vec<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let mut config = state.config.lock();
+    let current: Vec<String> = config.shares.iter().map(|s| s.id.clone()).collect();
+    if current == share_ids {
+        return Ok(());
+    }
+    let previous = config.shares.clone();
+    config::reorder_shares(&mut config.shares, &share_ids)?;
+    if let Err(error) = config::save_config_at(&state.config_path, &config) {
+        // 落盘失败：内存里的顺序退回去，别让界面显示与磁盘各说各的。
+        config.shares = previous;
+        return Err(error.to_string());
+    }
+    drop(config);
+    notify_shares_changed(state.inner());
+    info!("shares reordered");
+    Ok(())
 }
 
 #[tauri::command]
@@ -586,52 +632,74 @@ fn toggle_broadcast(
     Ok(())
 }
 
-/// 切换共享项的「包含隐藏文件」：默认关闭；打开后该共享项的远程浏览、下载、DAV 与上传
-/// 才接受点开头的路径（共享项根显式就是隐藏项时根本身始终可达）。
+/// 整份写回共享项的「共享范围 + 权限」：共享设置弹窗每一下改动都走这条命令原子提交。
+///
+/// - `peer_access = None`：所有长连接设备，统一用 `allow_write_back` / `include_hidden`；
+/// - `peer_access = Some(list)`：仅列表里的设备可见，每台用自己的两项权限；`Some([])` 合法
+///   （指定设备模式下一台都没选 = 谁都看不到）。
+///
+/// **不看 `broadcast_enabled`**：未广播时照样可以保存这些设置，下次开启广播时生效；
+/// 广播开关本身只由 `toggle_broadcast` 改。
 #[tauri::command]
-fn toggle_include_hidden(
-    req: ToggleIncludeHiddenRequest,
+fn set_share_access(
+    req: SetShareAccessRequest,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
+    // 先把传入的授权规整好再动配置：中途校验失败不能留下半截内存状态。
+    let peer_access = match req.peer_access {
+        None => None,
+        Some(grants) => {
+            let mut out: Vec<SharePeerGrant> = Vec::with_capacity(grants.len());
+            for grant in grants {
+                if !crate::ids::is_segment(&grant.peer_id) {
+                    return Err(format!("设备标识不合法: {}", grant.peer_id));
+                }
+                if out.iter().any(|g| g.peer_id == grant.peer_id) {
+                    continue; // 同一台设备只留第一条
+                }
+                out.push(SharePeerGrant {
+                    peer_id: grant.peer_id,
+                    allow_write_back: grant.allow_write_back,
+                    include_hidden: grant.include_hidden,
+                });
+            }
+            Some(out)
+        }
+    };
+    let scoped = peer_access.is_some();
     let mut config = state.config.lock();
     let share = config
         .shares
         .iter_mut()
         .find(|s| s.id == req.share_id)
         .ok_or_else(|| format!("共享项不存在: {}", req.share_id))?;
-    share.include_hidden = req.enabled;
-    config::save_config_at(&state.config_path, &config).map_err(|e| e.to_string())?;
-    drop(config);
-    notify_shares_changed(state.inner());
-    info!(
-        share_id = req.share_id,
-        enabled = req.enabled,
-        "include hidden toggled"
+    let previous = (
+        share.peer_access.clone(),
+        share.allow_write_back,
+        share.include_hidden,
     );
-    Ok(())
-}
-
-/// 切换共享项的「允许对端写回」：关闭后对端仍可浏览/下载，但上传、删除、WebDAV/BC 写回
-/// 一律拒绝；本机自己的文件操作不受影响。
-#[tauri::command]
-fn toggle_allow_write_back(
-    req: ToggleAllowWriteBackRequest,
-    state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
-    let mut config = state.config.lock();
-    let share = config
-        .shares
-        .iter_mut()
-        .find(|s| s.id == req.share_id)
-        .ok_or_else(|| format!("共享项不存在: {}", req.share_id))?;
-    share.allow_write_back = req.enabled;
-    config::save_config_at(&state.config_path, &config).map_err(|e| e.to_string())?;
+    share.peer_access = peer_access;
+    share.allow_write_back = req.allow_write_back;
+    share.include_hidden = req.include_hidden;
+    if let Err(error) = config::save_config_at(&state.config_path, &config) {
+        let share = config
+            .shares
+            .iter_mut()
+            .find(|s| s.id == req.share_id)
+            .expect("刚改过的共享项还在");
+        share.peer_access = previous.0;
+        share.allow_write_back = previous.1;
+        share.include_hidden = previous.2;
+        return Err(error.to_string());
+    }
     drop(config);
     notify_shares_changed(state.inner());
     info!(
         share_id = req.share_id,
-        enabled = req.enabled,
-        "allow write back toggled"
+        scoped,
+        write_back = req.allow_write_back,
+        include_hidden = req.include_hidden,
+        "share access updated"
     );
     Ok(())
 }
@@ -1050,6 +1118,10 @@ fn share_download_url(
         .find(|s| s.id == share_id && s.broadcast_enabled)
         .cloned()
         .ok_or_else(|| "共享项不存在或未开启广播".to_string())?;
+    // 免配对链接不认设备，会绕过「仅指定设备」的范围：该模式下不提供。
+    if share.peer_access.is_some() {
+        return Err("仅共享给指定设备时不提供免配对下载链接".to_string());
+    }
     // 前端树节点用 `/` 分隔，这里统一一下；空串 = 共享项根。
     let rel = path.unwrap_or_default().replace('\\', "/");
     if !crate::server::safe_relative_share_path(&rel) {
@@ -1477,6 +1549,12 @@ fn block_peer_impl(state: &Arc<AppState>, peer_id: &str) -> Result<(), String> {
             route.via_paired.retain(|v| v != &id);
             route.via_addrs.retain(|d| d.id != id);
         }
+        // 拉黑后关系就此结束：把该设备从所有共享项的指定设备授权里摘掉（免得解禁后幽灵授权）。
+        for share in &mut config.shares {
+            if let Some(grants) = &mut share.peer_access {
+                grants.retain(|grant| grant.peer_id != id);
+            }
+        }
         config::save_config_at(&state.config_path, &config).map_err(|e| e.to_string())?;
     }
     state.purge_blocked_peer_runtime(&id);
@@ -1497,6 +1575,7 @@ fn block_peer_impl(state: &Arc<AppState>, peer_id: &str) -> Result<(), String> {
         let _ = crate::transfer::cancel_push(state, &invite_id);
     }
     crate::chat::flush_queued(state, &id);
+    notify_shares_changed(state);
     crate::bc::provision_profiles(state);
     crate::state::refresh_trust(state);
     state.emit_devices_changed();
@@ -1621,6 +1700,10 @@ fn register_mdns(state: &Arc<AppState>, port: u16) {
 
 /// `register_mdns` 的可指定作用域版本（单测要固定用 LAN，不能受 `ORBDROP_ALLOW_MULTI` 影响）。
 fn register_mdns_scoped(state: &Arc<AppState>, port: u16, scope: discover::Scope) {
+    // 测量模式不进入局域网发现/广播。
+    if config::measure_mode() {
+        return;
+    }
     // 旧的那一份**先撤下来**：改名/换端口都是"替换"，不是"再加一条"。而且必须
     // 注销 + 关掉 daemon（`discover::release`），只丢句柄的话旧记录会一直挂在网上 ——
     // 对端每次解析到它，就把旧名字写回设备行一次。
@@ -1713,6 +1796,34 @@ fn set_online(
 #[tauri::command]
 fn get_peer_token(peer_id: String) -> Result<Option<String>, String> {
     credential::get_peer_token(&peer_id).map_err(|e| e.to_string())
+}
+
+/// F-15：设备凭据状态（只给摘要，不把明文 token 送到界面）。
+/// `tokenDigest` 是 SHA-256 前 16 位；`fingerprint` 是本机钉住的对端证书指纹。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerCredentialStatus {
+    paired: bool,
+    token_digest: String,
+    fingerprint: String,
+}
+
+#[tauri::command]
+fn peer_credential_status(peer_id: String) -> Result<PeerCredentialStatus, String> {
+    let token = credential::get_peer_token(&peer_id).map_err(|e| e.to_string())?;
+    let fingerprint = credential::get_peer_fingerprint(&peer_id)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let token_digest = token
+        .as_deref()
+        .map(credential::token_digest)
+        .map(|d| d.chars().take(16).collect::<String>())
+        .unwrap_or_default();
+    Ok(PeerCredentialStatus {
+        paired: token.is_some(),
+        token_digest,
+        fingerprint,
+    })
 }
 
 /// 用户点「连接」（F-16）：**先问对端一句**（同意制，见 `crate::link`），得到同意才拨号。
@@ -1832,12 +1943,15 @@ const MANUAL_PORT_SCAN: u16 = 10;
 ///
 /// `port == 0` = 用户没填端口：从默认端口起探 `MANUAL_PORT_SCAN` 个（见 `manual_peer`）。
 #[tauri::command]
-async fn add_peer(
-    ip: String,
-    port: u16,
-    state: State<'_, Arc<AppState>>,
-) -> Result<PeerDevice, String> {
-    let own_id = state.config.lock().device_id.clone();
+ async fn add_peer(
+     ip: String,
+     port: u16,
+     state: State<'_, Arc<AppState>>,
+ ) -> Result<PeerDevice, String> {
+     // 离线 = 隐身：手动添加也要探测对端并发 hello，离线时一律挡住，避免在对端留下
+     // "本机在线"的假象。与配对/推送/连接共用同一道门。
+     ensure_online(&state)?;
+     let own_id = state.config.lock().device_id.clone();
     let (port, info) = manual_peer(&ip, port, &own_id).await?;
     let id = info["id"].as_str().unwrap_or("").to_string();
     if state.is_blocked(&id) {
@@ -2046,6 +2160,30 @@ pub async fn unpair_peer(state: &Arc<AppState>, peer_id: &str) -> Result<(), Str
     credential::remove_peer(peer_id).map_err(|e| e.to_string())?;
     state.ws.drop_peer(peer_id);
     state.unpair(peer_id);
+    // 关系没了，指定设备授权里的这一条也该摘掉：它已不可能通过鉴权，留着只会在下次配对时
+    // 悄悄恢复旧权限。
+    {
+        let mut config = state.config.lock();
+        let mut changed = false;
+        for share in &mut config.shares {
+            if let Some(grants) = &mut share.peer_access {
+                let before = grants.len();
+                grants.retain(|grant| grant.peer_id != peer_id);
+                if grants.len() != before {
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            if let Err(error) = config::save_config_at(&state.config_path, &config) {
+                warn!(%peer_id, %error, "解除配对后清理共享授权落盘失败");
+            }
+        }
+        drop(config);
+        if changed {
+            notify_shares_changed(state);
+        }
+    }
 
     // 关系没了，BC 里那条指向它的 WebDAV profile 也就没用了（token 已作废）：按当前
     // 在册设备刷新一遍 —— prune 只删我们自己写下且已失效的条目（见 `bc::prune_webdav_profiles`）。
@@ -2882,6 +3020,41 @@ fn chat_clear(peer_id: String, state: State<'_, Arc<AppState>>) -> group::Snapsh
     group::snapshot(&state)
 }
 
+/// 导出单个会话的本地记录（优化清单 6d）：后端按 `mode` + `id` 从当前会话快照生成 JSON / HTML
+/// 并写入目标路径；`path` 为空时写到应用数据目录的临时导出区（安卓由原生 `save_to_phone`
+/// 再复制进系统共享存储）。
+///
+/// 只读现有会话数据，不改动任何原始聊天记录与文件；不内嵌图片 / 文件本体，逐项标出本机
+/// 附件是否仍可用。
+#[tauri::command]
+fn chat_export(
+    mode: String,
+    id: String,
+    path: Option<String>,
+    format: Option<String>,
+    lang: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<chat_export::ChatExportResult, String> {
+    let ctx = chat_export::ExportContext::from_state(state.inner());
+    let own_id = ctx.own_id.clone();
+    let snapshot = state.chat.snapshot();
+    let groups = state.groups.views(&own_id);
+    let lang = lang
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| state.config.lock().language.clone());
+    chat_export::export_chat(
+        &ctx,
+        &snapshot,
+        &groups,
+        &mode,
+        &id,
+        path.as_deref(),
+        format.as_deref(),
+        &lang,
+        chat::now_ms(),
+    )
+}
+
 /// 把一台设备的**文件消息记录**整份落盘（`chat::ChatFileMsg`）。
 ///
 /// 界面是这些记录的实时作者（进度、邀请状态都在它手上），只在"能定下来的时刻"（刚发出 /
@@ -3059,8 +3232,7 @@ fn group_clear_history(
     id: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<group::Snapshot, String> {
-    let own_id = state.config.lock().device_id.clone();
-    if !state.groups.clear_history(&id, &own_id) {
+    if !group::clear_history(&state, &id) {
         return Err("群聊不存在".to_string());
     }
     group::emit(&state);
@@ -5021,6 +5193,43 @@ fn collapsed_logical(config: &tauri::Config, shape: OrbShape) -> (f64, f64) {
 // App setup
 // ---------------------------------------------------------------------------
 
+/// 测量实例的运行时状态摘要（`<数据目录>/measure-state.json`）。
+///
+/// 除会话加载校验外，还暴露能力标记、实例标识与监听地址，供资源脚本在所有自动场景启动后
+/// 统一确认测量模式已生效且只监听回环。
+fn measure_state_json(state: &AppState, listen: Option<(&str, u16)>) -> serde_json::Value {
+    let snapshot = state.chat.snapshot();
+    let mut value = serde_json::json!({
+        "measureMode": true,
+        "capability": config::MEASURE_CAPABILITY,
+        "instanceId": state.own_id(),
+        "pid": std::process::id(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "conversations": snapshot.convos.len(),
+        "messages": snapshot.convos.iter().map(|c| c.messages.len()).sum::<usize>(),
+        "unread": snapshot.unread,
+    });
+    if let Some((host, port)) = listen {
+        value["listenAddress"] = serde_json::Value::String(host.to_string());
+        value["port"] = serde_json::Value::from(port);
+    }
+    value
+}
+
+/// 仅测量模式写 `measure-state.json`：启动时写会话摘要，服务监听成功后补写实际端口与回环地址。
+fn write_measure_state(state: &AppState, listen: Option<(&str, u16)>) {
+    if !config::measure_mode() {
+        return;
+    }
+    let Some(dir) = state.config_path.parent() else {
+        return;
+    };
+    let summary = measure_state_json(state, listen).to_string();
+    if let Err(e) = std::fs::write(dir.join("measure-state.json"), summary) {
+        warn!("测量模式状态摘要写入失败: {e}");
+    }
+}
+
 fn setup_server_task(app: &AppHandle) {
     let handle = app.clone();
     let state_arc = handle.state::<Arc<AppState>>().inner().clone();
@@ -5029,25 +5238,40 @@ fn setup_server_task(app: &AppHandle) {
         let rt = tokio::runtime::Runtime::new().expect("Failed to create server tokio runtime");
         rt.block_on(async move {
             let arc_state = state_arc.clone();
+            let measure_mode = config::measure_mode();
             match server::ensure_server(arc_state.clone()).await {
                 Ok(port) => {
+                    // 测量模式只监听回环（`server::start_server` 强制 127.0.0.1）；
+                    // 把实际端口与回环地址写进状态文件，供脚本在启动后统一核验。
+                    if measure_mode {
+                        write_measure_state(&arc_state, Some(("127.0.0.1", port)));
+                    }
                     // 服务启动的那一行由 `server::ensure_server` 记（带实际绑定端口）；
                     // 这里重复一条只会让每次启动多一行一模一样的日志。
                     // 上次退出时是「离线」就照旧不广播（`Config::online` 跨重启有效）：
                     // 服务器照常起（切回在线要立刻可用），只是不进 mDNS。
-                    if arc_state.is_online() {
+                    if arc_state.is_online() && !measure_mode {
                         register_mdns(&arc_state, port);
                     }
                     // 服务已经起来了：把凭据库里钉住的指纹灌进 TLS 校验器读的那份表。
                     // 必须赶在 mDNS 发现/探活/长连接恢复之前 —— 那几条路一拨号就要校验。
                     state::refresh_trust(&arc_state);
                     let _ = handle.emit(ws::events::ui::SERVER_STARTED, port);
-                    crate::localsend::start_if_enabled(&arc_state);
+                    if !measure_mode {
+                        crate::localsend::start_if_enabled(&arc_state);
+                    }
 
-                    // Spawn mDNS scanner.
+                    // Spawn mDNS scanner. 测量模式用 Off：不广播、不浏览、不监听 UDP。
                     let (mdns_tx, mut mdns_rx) = mpsc::channel::<discover::PeerEvent>(64);
                     let own_id = arc_state.config.lock().device_id.clone();
-                    tokio::spawn(discover::scan(mdns_tx, own_id, discover::Scope::current()));
+                    let scope = if measure_mode {
+                        discover::Scope::Off
+                    } else {
+                        discover::Scope::current()
+                    };
+                    tokio::spawn(discover::scan(mdns_tx.clone(), own_id, scope));
+                    // mDNS 被路由器/ROM 过滤时的同网段 UDP 广播兜底，事件走同一个通道。
+                    tokio::spawn(discover::udp::run(arc_state.clone(), mdns_tx, scope));
 
                     // 推送批次走完之后要在宽限期到了才真丢（留给"回执还在路上 / 链路回来才对账"
                     // 的纠正，见 `push_job::SETTLED_GRACE`）—— 这里负责到点收掉。
@@ -5169,7 +5393,9 @@ fn setup_server_task(app: &AppHandle) {
 
                     // 恢复上次关机时的长连接（F-16）：地址簿里记着"还连着"的设备自动
                     // 拨回来——用户不用重新点一遍「连接」。
-                    ws::restore_links_on_startup(&arc_state);
+                    if !measure_mode {
+                        ws::restore_links_on_startup(&arc_state);
+                    }
 
                     // 上次关机/强杀时还走在 HTTP 那一跳上的消息：那次尝试已经随进程没了 —— 退回落定的档，
                     // 再给每一台欠着的设备叫一次补发（对端一回应就会收到）。
@@ -5198,6 +5424,7 @@ fn setup_server_task(app: &AppHandle) {
                     // device id（对端清过数据）时必须认出来，否则旧行会永远"在线"，
                     // 与它真正的新身份并排显示成两行（见 `state::probe_step`）。
                     let probe_state = arc_state.clone();
+                    let probe_enabled = !measure_mode;
                     tokio::spawn(async move {
                         loop {
                             // **启动即跑第一拍**（之后每 5s 一拍）。放在 `sleep` 之后的话，
@@ -5208,7 +5435,7 @@ fn setup_server_task(app: &AppHandle) {
                             //
                             // 离线（隐身）期间不发探活：本机对入站一律 503，探活只会把
                             // 一个"能回话的对端"反复标成在线，与状态框自相矛盾。
-                            if probe_state.is_online() {
+                            if probe_enabled && probe_state.is_online() {
                                 state::probe_peers_once(&probe_state).await;
                                 // 没传完的那些接收任务：这一拍顺手看一眼（退避台阶在
                                 // `resume::attempt_due` 里把关，"够不着"就只是跳过）。
@@ -5248,7 +5475,7 @@ fn setup_server_task(app: &AppHandle) {
 
                     // Apply autostart per saved config.
                     #[cfg(desktop)]
-                    if arc_state.config.lock().auto_start {
+                    if !measure_mode && arc_state.config.lock().auto_start {
                         let _ = autostart::enable_autostart();
                     }
 
@@ -5260,10 +5487,11 @@ fn setup_server_task(app: &AppHandle) {
                     // 每（群，设备）自带 3s 冷却与轮数上限（`group::sync_gate_open`），
                     // 所以重复触发不会变成刷接口。
                     let sync_state = arc_state.clone();
+                    let sync_enabled = !measure_mode;
                     tokio::spawn(async move {
                         loop {
                             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                            if !sync_state.is_online() {
+                            if !sync_enabled || !sync_state.is_online() {
                                 continue;
                             }
                             group::sync_all(&sync_state);
@@ -5355,6 +5583,11 @@ fn boot_state() -> Arc<AppState> {
     }
 
     let state = Arc::new(AppState::new(config, config_path));
+    // 测量模式：把加载后的会话汇总、能力标记与实例标识写到临时数据目录，供资源脚本
+    // 校验造数被正确读入并确认测量模式已生效（监听信息在服务起来后补写）。
+    if config::measure_mode() {
+        write_measure_state(&state, None);
+    }
     // 移动端：修掉"平台兜底"留下的下载目录与设备名（见 `mobile` 里那两个函数的说明）。
     #[cfg(mobile)]
     {
@@ -5394,7 +5627,9 @@ pub fn run() {
                 }
                 // 用户明确又拉了一次应用：让更新调度器按"回前台"那一档判断要不要复查
                 // （距上次成功不足 1 小时就不查，见 `update::wake`）。
-                update::wake();
+                if !config::measure_mode() {
+                    update::wake();
+                }
             }))
         } else {
             warn!("ORBDROP_ALLOW_MULTI 已设置：跳过单实例约束（本机多开，各自的数据目录/端口必须分开）");
@@ -5498,7 +5733,9 @@ pub fn run() {
         tauri::WindowEvent::Resumed => {
             notify::set_ui_alive(true);
             // 回到前台：更新调度器按"距上次成功 ≥1 小时"决定要不要复查。
-            update::wake();
+            if !config::measure_mode() {
+                update::wake();
+            }
         }
         _ => {}
     });
@@ -5527,9 +5764,9 @@ pub fn run() {
             delete_share_entry,
             local_tree,
             rename_share,
+            reorder_shares,
             toggle_broadcast,
-            toggle_include_hidden,
-            toggle_allow_write_back,
+            set_share_access,
             get_settings,
             firewall_status,
             firewall_allow,
@@ -5577,6 +5814,7 @@ pub fn run() {
             accept_pair_invite,
             reject_pair_invite,
             get_peer_token,
+            peer_credential_status,
             peer_shares,
             peer_tree,
             delete_peer_entry,
@@ -5626,6 +5864,7 @@ pub fn run() {
             chat_batch_delete,
             chat_clear,
             chat_files_set,
+            chat_export,
             group_create,
             group_edit,
             group_send,
@@ -5644,6 +5883,8 @@ pub fn run() {
             set_browse_download_paused,
             download_file,
             inbox::list_inbox,
+            #[cfg(mobile)]
+            inbox::list_inbox_children,
             #[cfg(mobile)]
             resolve_image_uri,
             #[cfg(mobile)]
@@ -5758,17 +5999,31 @@ pub fn run() {
             // 自更新：填本机版本、清上次更新留下的残渣、安排一次静默检查（延迟 8 秒）。
             // 放在这里而不是更早：两条平台路径的状态都已经建好（上面 desktop 的
             // `boot_state` / mobile 的私有目录那条），`update` 里要读配置也读得到。
-            update::init(app.handle());
+            // 测量模式禁掉自动更新，避免采样实例访问公网。
+            if config::measure_mode() {
+                info!("测量模式：隔离后台任务（自动更新/发现/镜像/快捷键/粘贴清理均跳过）");
+            } else {
+                update::init(app.handle());
+            }
 
             // 透明无边框窗口在 Win11 上会带一条系统绘制的 1px 边框（沿 OS 圆角露在面板外，
             // 每次改窗口尺寸重画 → 表现为窗口最外缘闪烁的线），启动时抹掉。
             #[cfg(desktop)]
             {
                 match app.get_webview_window("main") {
-                    Some(win) => match orb_window::strip_os_frame(&win) {
-                        Ok(()) => debug!("已抹掉系统窗口边框与系统圆角"),
-                        Err(e) => warn!("抹掉系统窗口边框失败: {e}"),
-                    },
+                    Some(win) => {
+                        match orb_window::strip_os_frame(&win) {
+                            Ok(()) => debug!("已抹掉系统窗口边框与系统圆角"),
+                            Err(e) => warn!("抹掉系统窗口边框失败: {e}"),
+                        }
+                        // Windows：关掉 WebView2 原生浏览器快捷键（Ctrl+F 查找栏、Ctrl+P、Ctrl+R/F5、
+                        // 缩放、开发者工具等）；文本编辑快捷键保留。失败只记日志，不拦启动。
+                        #[cfg(windows)]
+                        match orb_window::disable_browser_accelerator_keys(&win) {
+                            Ok(()) => debug!("已关闭 WebView2 浏览器快捷键（保留文本编辑快捷键）"),
+                            Err(e) => warn!("关闭 WebView2 浏览器快捷键失败: {e}"),
+                        }
+                    }
                     None => warn!("未找到 main 窗口，跳过系统边框处理"),
                 }
 
@@ -5789,7 +6044,10 @@ pub fn run() {
 
                 // 全局显隐快捷键：与托盘同一批窗口外入口。注册失败不拦启动 ——
                 // 设置页会显示"未生效"，用户换一个组合即可（见 `shortcut::status`）。
-                if let Err(e) = shortcut::setup(app.handle()) {
+                // 测量模式不占用系统全局热键。
+                if config::measure_mode() {
+                    info!("测量模式：跳过全局快捷键注册");
+                } else if let Err(e) = shortcut::setup(app.handle()) {
                     warn!("全局显隐快捷键未生效: {e}");
                 }
             }
@@ -5805,7 +6063,10 @@ pub fn run() {
 
             // 粘贴图片的暂存目录：清掉上次留下的过期文件（草稿只活在内存里，进程一退，
             // 那些还没发出去的图就只剩这一个回收时机了，见 `paste::MAX_AGE`）。
-            paste::sweep();
+            // 测量模式跳过：采样实例不能清理普通实例的暂存目录（`paste_dir` 也做实例隔离）。
+            if !config::measure_mode() {
+                paste::sweep();
+            }
             // 会话里图片消息的**内容**：清掉没人引用的（消息被裁剪、写了一半进程没了、
             // 旧版本留下的，见 `blobs`）。这一条要排在状态建好之后 —— 它要读两份账本。
             if let Some(state) = app.try_state::<Arc<AppState>>() {
@@ -5813,18 +6074,22 @@ pub fn run() {
             }
 
             // 镜像（桌面拖对端项 + 移动端「打开」的缓存槽）：
-            // 先把（桌面）provider 接上 —— 上次退出时如果有未写回副本没导出成功，镜像树与
-            // 注册会被保留下来；先连接，后面的 sweep/prune 才能读到这些占位符并保住登记。
-            // 失败只记日志 —— 拖放那条路会当场把原因报给用户。
-            #[cfg(desktop)]
-            {
-                mirror::ensure_ready(state_arc.inner().clone());
+            // 测量模式跳过注册/连接 CFAPI 同步根、镜像回收与写回清理 —— 同步根注册是
+            // 系统级持久状态，采样进程被强制结束时无法保证注销，会残留并污染后续运行。
+            if !config::measure_mode() {
+                // 先把（桌面）provider 接上 —— 上次退出时如果有未写回副本没导出成功，镜像树与
+                // 注册会被保留下来；先连接，后面的 sweep/prune 才能读到这些占位符并保住登记。
+                // 失败只记日志 —— 拖放那条路会当场把原因报给用户。
+                #[cfg(desktop)]
+                {
+                    mirror::ensure_ready(state_arc.inner().clone());
+                }
+                mirror::sweep();
+                // 镜像回收之后再清一次写回登记：本地副本确实不在的才删。运行期不删
+                // （编辑器原子保存会短暂让路径消失）。
+                mirror::writeback::prune_missing();
+                mirror::start_sweeper();
             }
-            mirror::sweep();
-            // 镜像回收之后再清一次写回登记：本地副本确实不在的才删。运行期不删
-            // （编辑器原子保存会短暂让路径消失）。
-            mirror::writeback::prune_missing();
-            mirror::start_sweeper();
             // 更新记录内存合并、2s 落一次盘：watcher 可能一秒内改几千个文件，不能每条都写盘。
             {
                 let history_state = state_arc.inner().clone();
@@ -5839,7 +6104,10 @@ pub fn run() {
             setup_server_task(app.handle());
             // 自动写回要等本机 HTTP 服务起来（对端来拉字节），排在 setup_server_task 之后；
             // 启动时如果有上次留下的脏副本，轮询会在安静窗口后自动补写。
-            mirror::auto::start(state_arc.inner().clone(), app.handle().clone());
+            // 测量模式不启动自动写回。
+            if !config::measure_mode() {
+                mirror::auto::start(state_arc.inner().clone(), app.handle().clone());
+            }
 
             // 尽早把 BC 的 profile 文件立起来（含所有已配对设备）：
             // BC 只在启动时登记 profile 文件，晚了就得等它重启才认。
@@ -5895,7 +6163,9 @@ pub fn run() {
                 if let Err(e) = app.emit(ws::events::ui::ORB_SHOW, ()) {
                     warn!("Reopen 的展开事件发不出去: {e}");
                 }
-                update::wake();
+                if !config::measure_mode() {
+                    update::wake();
+                }
             }
 
             // 退出时松开镜像连接。**注册留着**：注册一次长期存在（注销是 O(N)，实测 10,100 个
@@ -5910,8 +6180,11 @@ pub fn run() {
                 // 看门狗跟着退场（它每一拍都会查窗口，退出后那些查询没有意义）
                 #[cfg(desktop)]
                 ORB_WATCHDOG_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // 测量模式没有注册同步根，也不做镜像回收。
                 #[cfg(desktop)]
-                mirror::shutdown();
+                if !config::measure_mode() {
+                    mirror::shutdown();
+                }
             }
         });
 }
@@ -5950,10 +6223,32 @@ mod tests {
         );
     }
 
+    /// 测量状态摘要要带上脚本校验所需的字段：测量模式标识、能力标记、实例标识与回环监听信息。
+    #[test]
+    fn measure_state_reports_capability_instance_and_listen_address() {
+        let dir = crate::test_support::TestDir::new("measure_state");
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = Arc::new(AppState::new(
+            crate::config::test_config(),
+            dir.join("config.toml"),
+        ));
+        let expected_id = state.own_id().to_string();
+        let boot = measure_state_json(&state, None);
+        assert_eq!(boot["measureMode"], true);
+        assert_eq!(boot["capability"], config::MEASURE_CAPABILITY);
+        assert_eq!(boot["instanceId"], expected_id);
+        assert_eq!(boot["pid"], std::process::id());
+        assert!(boot.get("listenAddress").is_none());
+
+        let listening = measure_state_json(&state, Some(("127.0.0.1", 43210)));
+        assert_eq!(listening["listenAddress"], "127.0.0.1");
+        assert_eq!(listening["port"], 43210);
+    }
+
     /// F-71：拉黑会移除设备行并持久化拒绝名单；解除拉黑后按最后已知地址补回未绑定行。
     #[test]
     fn block_and_unblock_peer_round_trip() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_block_cmd_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("block_cmd");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -6067,7 +6362,7 @@ mod tests {
     /// 只开了 LocalSend 的邻居照旧出现。
     #[test]
     fn device_list_keeps_one_row_per_machine_across_protocols() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_dedupe_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("dedupe_lib");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::Config {
@@ -6137,12 +6432,8 @@ mod tests {
     ///
     /// **每个调用各拿一个目录**：只按 pid 取名字的话，同进程里两个用它的用例并行跑会互相
     /// `remove_dir_all`（实测：`probe_share` 那两个用例会偶发少看到文件）。
-    fn fixture_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "orbdrop_probe_{}_{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
+    fn fixture_dir() -> crate::test_support::TestDir {
+        let dir = crate::test_support::TestDir::new("probe");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a.txt"), b"hello world").unwrap(); // 11 字节
@@ -6202,7 +6493,7 @@ mod tests {
     #[test]
     fn probe_share_counts_one_level_and_sizes_files() {
         let dir = fixture_dir();
-        let share = ShareItem::new(dir.clone());
+        let share = ShareItem::new(dir.pathbuf());
 
         let probe = probe_share(&share.path);
         assert!(probe.available);
@@ -6230,12 +6521,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn missing_share_root_stays_in_the_list_and_recovers() {
         let base = fixture_dir();
-        let share = ShareItem::new(base.clone());
+        let share = ShareItem::new(base.pathbuf());
         let mut config = crate::config::test_config();
         config.shares.push(share.clone());
-        let config_path =
-            std::env::temp_dir().join(format!("orbdrop_availability_cfg_{}.toml", uuid::Uuid::new_v4()));
-        let state = Arc::new(AppState::new(config, config_path.clone()));
+        let config_path = crate::test_support::TestFile::new("availability_cfg", "config.toml");
+        let state = Arc::new(AppState::new(config, config_path.pathbuf()));
         crate::share::watcher::watch_share(&state, &share.id, share.path.clone());
 
         std::fs::remove_dir_all(&base).unwrap();
@@ -6252,7 +6542,7 @@ mod tests {
 
         crate::share::watcher::unwatch_share(&state, &share.id);
         let _ = std::fs::remove_dir_all(&base);
-        let _ = std::fs::remove_file(config_path);
+        let _ = std::fs::remove_file(&config_path);
     }
 
     /// 字段名是前端能看到的一切（`ShareItem.isDir` / `itemCount` / `size`）：改错了整张卡
@@ -6260,7 +6550,7 @@ mod tests {
     #[test]
     fn share_item_dto_keeps_its_wire_field_names() {
         let dir = fixture_dir();
-        let share = ShareItem::new(dir.clone());
+        let share = ShareItem::new(dir.pathbuf());
         let json =
             serde_json::to_value(ShareItemDto::new(&share, probe_share(&share.path))).unwrap();
         assert_eq!(json["isDir"], true);
@@ -6296,19 +6586,11 @@ mod tests {
         }
 
         crate::net::install_crypto_provider();
-        let data_dir = std::env::temp_dir().join(format!(
-            "orbdrop_sf_writeback_data_{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&data_dir).unwrap();
+        let data_dir = crate::test_support::TestDir::new("sf_writeback_data");
         // 写回登记、历史、凭据、chat-vault 都走 data_dir；这条用例单独跑，结束时还原。
-        std::env::set_var("ORBDROP_DATA_DIR", &data_dir);
+        std::env::set_var("ORBDROP_DATA_DIR", data_dir.path());
 
-        let root = std::env::temp_dir().join(format!(
-            "orbdrop_sf_writeback_root_{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::test_support::TestDir::new("sf_writeback_root");
         let share_dir = root.join("share");
         std::fs::create_dir_all(&share_dir).unwrap();
         let share_file = share_dir.join("report.txt");
@@ -6473,10 +6755,8 @@ mod tests {
             return;
         };
         let lan = lan.to_string();
-        let own_dir =
-            std::env::temp_dir().join(format!("orbdrop_add_own_{}", uuid::Uuid::new_v4()));
-        let peer_dir =
-            std::env::temp_dir().join(format!("orbdrop_add_peer_{}", uuid::Uuid::new_v4()));
+        let own_dir = crate::test_support::TestDir::new("add_own");
+        let peer_dir = crate::test_support::TestDir::new("add_peer");
         std::fs::create_dir_all(&own_dir).unwrap();
         std::fs::create_dir_all(&peer_dir).unwrap();
         // 身份用 `test_config`：这一条**故意绑 0.0.0.0**（它要拨本机的内网地址，见上面那段
@@ -6578,10 +6858,8 @@ mod tests {
             return;
         };
         let lan = lan.to_string();
-        let own_dir =
-            std::env::temp_dir().join(format!("orbdrop_hello_own_{}", uuid::Uuid::new_v4()));
-        let peer_dir =
-            std::env::temp_dir().join(format!("orbdrop_hello_peer_{}", uuid::Uuid::new_v4()));
+        let own_dir = crate::test_support::TestDir::new("hello_own");
+        let peer_dir = crate::test_support::TestDir::new("hello_peer");
         std::fs::create_dir_all(&own_dir).unwrap();
         std::fs::create_dir_all(&peer_dir).unwrap();
         let own = Arc::new(AppState::new(
@@ -6718,7 +6996,7 @@ mod tests {
     /// 的串已经指不到线上那一条了）。
     #[tokio::test]
     async fn renaming_releases_the_previous_mdns_registration() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_mdns_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("mdns");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::Config::default(),
@@ -6779,8 +7057,7 @@ mod tests {
                 .unwrap();
         });
 
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_stream_part_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("stream_part");
         std::fs::create_dir_all(dir.join("occupied")).unwrap();
         let file = crate::peer_fs::PeerFile {
             base: format!("http://127.0.0.1:{port}"),
@@ -6826,8 +7103,7 @@ mod tests {
                 .unwrap();
         });
 
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_stream_progress_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("stream_progress");
         std::fs::create_dir_all(&dir).unwrap();
         let file = crate::peer_fs::PeerFile {
             base: format!("http://127.0.0.1:{port}"),
@@ -6880,7 +7156,7 @@ mod tests {
                 .unwrap();
         });
 
-        let dir = std::env::temp_dir().join(format!("orbdrop_pause_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("pause");
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("a.bin");
         let task_target = target.clone();

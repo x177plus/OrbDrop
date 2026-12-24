@@ -5,6 +5,7 @@
   import * as devices from "$lib/stores/devices.svelte";
   import Icon from "$lib/components/Icon.svelte";
   import EmptyState from "$lib/components/EmptyState.svelte";
+  import GroupInviteCard from "$lib/components/GroupInviteCard.svelte";
   import FileIcon from "$lib/components/FileIcon.svelte";
   import * as store from "./store.svelte";
   import * as api from "$lib/api";
@@ -24,7 +25,7 @@
   } from "$lib/composer";
   import ImagePreview from "$lib/components/ImagePreview.svelte";
   import ImageViewer from "$lib/components/ImageViewer.svelte";
-  import { centerInScroller } from "$lib/scroll";
+  import { centerInScroller, resolveJumpPin } from "$lib/scroll";
   import TransferRing from "$lib/components/TransferRing.svelte";
   import MessageActionsPopover from "./components/MessageActionsPopover.svelte";
   import { t } from "$lib/i18n.svelte";
@@ -34,7 +35,8 @@
   import StickerPreview from "$lib/components/StickerPreview.svelte";
   import * as stickers from "$lib/stores/stickers.svelte";
   import type { PickedFile, StickerItem, StickerPreviewItem, StickerResult } from "$lib/types";
-  import { onDestroy, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
+  import { CHAT_PAGE_SIZE } from "$lib/listPage";
 
   let { convoKey }: { convoKey: string } = $props();
 
@@ -56,14 +58,58 @@
   );
   const items = $derived(chat.itemsOf(convoKey));
   const unreadMark = $derived(chat.unreadMarkOf());
+  const canJumpUnread = $derived(!!unreadMark && items.some((item) => item.id === unreadMark.id));
+  /** 会话记录真正窗口化：最多挂 2 页（240 条），滚到上下边缘换窗并保持滚动锚点。 */
+  const CHAT_RENDER_MAX = CHAT_PAGE_SIZE * 2;
+  let windowStart = $state(0);
+  let windowEnd = $state(0);
+  let windowThreadKey = "";
+  let windowHadItems = false;
+  let loadingEarlier = false;
+  const visibleStart = $derived(
+    items.length === 0 ? 0 : Math.max(0, Math.min(windowStart, items.length - 1)),
+  );
+  const visibleEnd = $derived(Math.max(visibleStart, Math.min(windowEnd, items.length)));
+  const visibleItems = $derived(items.slice(visibleStart, visibleEnd));
+  const hasEarlier = $derived(visibleStart > 0);
+  const hasLater = $derived(visibleEnd < items.length);
+
+  /** 默认只挂最近一页（未读分隔线若更早，由顶部「跳到第一条未读」按需展开窗口）。 */
+  function defaultRange(list: ChatItem[]): [number, number] {
+    const end = list.length;
+    return [Math.max(0, end - CHAT_PAGE_SIZE), end];
+  }
   /**
    * 最后一条的 id。吸底只认它：`items` 每次快照都是新数组，读 `.length` 看着像“只在条数变了
    * 才跑”，实际依赖的是数组身份 —— 文件进度、图片路径这些同长度更新也会把滚动拽回底部。
    */
   const tail = $derived(items.length ? items[items.length - 1].id : "");
 
+  // 换会话（或首帧快照刚到）时把可见窗口落到最近一段；默认落底并标已读，未读分隔线保留，
+  // 需要时由顶部「跳到第一条未读」展开旧的窗口。
+  $effect.pre(() => {
+    const key = convoKey;
+    const list = items;
+    if (!key) {
+      windowThreadKey = "";
+      windowHadItems = false;
+      windowStart = 0;
+      windowEnd = 0;
+      return;
+    }
+    if (windowThreadKey !== key) {
+      windowThreadKey = key;
+      windowHadItems = list.length > 0;
+      [windowStart, windowEnd] = defaultRange(list);
+      return;
+    }
+    if (!windowHadItems && list.length > 0) {
+      windowHadItems = true;
+      [windowStart, windowEnd] = defaultRange(list);
+    }
+  });
+
   let logEl = $state<HTMLDivElement | null>(null);
-  let scrolledUnread: { id: string; count: number } | null = null;
   /** 上翻历史期间收到的入站消息数量（“回到最新消息”按钮上的数字）。 */
   let unseen = $state(0);
   let trackedThread = "";
@@ -101,6 +147,10 @@
   /** 刚点引用块跳过去的那条（闪一下；`''` = 没在闪）。 */
   let jumpId = $state("");
   let jumpTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 已经消费过的「查找聊天记录」跳转请求序号（防同一次请求被重复执行）。 */
+  let handledJumpSerial = 0;
+  /** 跳转滚动序号：旧的平滑滚动收尾不能覆盖新一次跳转的吸底状态。 */
+  let jumpScrollSeq = 0;
   /** 正在认领输入法剪贴板塞进输入框的图（见 `composer.adoptDomImages`）—— 挡住重入。 */
   let adopting = false;
 
@@ -119,6 +169,66 @@
   const liveCount = $derived(
     peers.filter((d) => d.online || d.transport !== "localsend").length,
   );
+  /** 待确认的群邀请：与桌面端会话详情顶部同一条，停在别的会话里也不至于看不到。 */
+  const pendingGroups = $derived(chat.pendingGroups());
+  /** 群聊里后端已知缺着的消息条数（来源设备离线）；> 0 时在消息流顶部如实报一句。 */
+  const missing = $derived(
+    mode === "group" && thread ? (chat.groupOf(thread.id)?.missing ?? 0) : 0,
+  );
+  const declinedIds = $derived(
+    mode === "group" && thread ? chat.groupDeclinedIds(thread.id) : [],
+  );
+
+  /** 收件人栏一枚成员胶囊需要的信息（与桌面 `ConvoPanel` 的 `.recip-chip` 同一套判据）。 */
+  function recipientInfo(peerId: string) {
+    const rosterName =
+      mode === "group" && thread
+        ? chat.groupOf(thread.id)?.members.find((m) => m.id === peerId)?.name.trim() ?? ""
+        : "";
+    const label = devices.peerShortName(peerId, rosterName || chat.deviceNameOf(peerId));
+    const refused = declinedIds.includes(peerId);
+    const chip = devices.deviceInteractionChip(devices.deviceById(peerId));
+    const stateLabel = chip?.label ?? t("未配对");
+    return { label, refused, chip, stateLabel };
+  }
+
+  /** 收件人栏上的 ✕：只改本机名册，不是踢人；与桌面 `ConvoPanel.dropRecipient` 同一条文案。 */
+  async function dropParticipant(peerId: string): Promise<void> {
+    const th = thread;
+    if (!th) return;
+    try {
+      const res = await chat.removeParticipant(th.key, peerId);
+      if (!res) return;
+      store.toast(
+        res.dissolved
+          ? res.remaining
+            ? t("参与者只剩一台，已退回一对一会话")
+            : t("这台设备已经不在设备表里了，会话已关闭")
+          : t("已从收件人移除「{name}」（不是踢人，对方不会收到任何通知）", { name: res.name }),
+      );
+    } catch (e) {
+      store.toast(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function joinPendingGroup(id: string): Promise<void> {
+    try {
+      await chat.joinGroup(id);
+      // joinGroup 自己打开了群，但没走 hash 路由；补上 hash，返回键才会落回会话列表。
+      const key = chat.activeThread()?.key;
+      if (key) store.navigateChat(key);
+    } catch (e) {
+      store.failed(t("加入群聊"), e);
+    }
+  }
+
+  async function dismissPendingGroup(id: string): Promise<void> {
+    try {
+      await chat.dismissGroup(id);
+    } catch (e) {
+      store.failed(t("拒绝群邀请"), e);
+    }
+  }
 
   /** 发言人的设备 id：群消息带 `from`，本机内存里的文件消息带 `peerId`（群里的文件只会是本机发的）。 */
   function speakerOf(item: ChatItem): string {
@@ -363,30 +473,125 @@
    * 只有当时确实在底部才该跟着再贴一次；用户已经翻上去看历史时不许把他拽走。
    */
   let pinned = $state(true);
-  /** 上一次滚动时的 `scrollTop`（非响应式）：用来区分用户上滚与图片加载引起的滚动锚定。 */
+  /**
+   * 上一次滚动时的 `scrollTop` / `scrollHeight`（非响应式）：用来区分用户上翻与图片加载
+   * 引起的滚动锚定。Android WebView 在占位图换成真图、多张图先后加载时，会一边改
+   * `scrollHeight` 一边改 `scrollTop`；单看 `scrollTop` 变小会把这种布局回调误判成用户上翻，
+   * 之后最后一张图加载完 `onImageLayout` 又因为 `pinned === false` 不再补吸底，打开会话就
+   * 停在离底部差一张图高度的位置。高度同时变过 = 不是用户滚动。
+   */
   let lastScrollTop = 0;
+  let lastScrollHeight = 0;
+
+  function rememberScroll(el: HTMLElement): void {
+    lastScrollTop = el.scrollTop;
+    lastScrollHeight = el.scrollHeight;
+  }
 
   /** 滚到最底下。**没吸住之前不许动 `pinned`**：吸底本身触发的那次 `scroll` 会把它算回 true。 */
   function pinBottom(): void {
     const el = logEl;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-    lastScrollTop = el.scrollTop;
+    rememberScroll(el);
     pinned = true;
   }
 
-  /** 打开带未读的会话时，把未读分隔线滚到可视区上方（不直接跳到底）。 */
-  function scrollToUnread(): boolean {
+  /**
+   * 跳转定位收尾：按实际滚动位置重算吸底状态（与桌面 ConvoPanel 一致）。
+   * 零位移 / 平滑结束不一定会派发 `scroll`，不能等 `onLogScroll` 纠正。
+   */
+  function settlePinnedAfterJump(el: HTMLElement): void {
+    if (logEl !== el) return;
+    rememberScroll(el);
+    const next = resolveJumpPin(el.scrollHeight - el.clientHeight - el.scrollTop <= 2, hasLater);
+    pinned = next.pinned;
+    if (next.loadLater) void loadLater();
+    else if (next.clearUnseen) unseen = 0;
+  }
+
+  /** 顶部入口：只滚到第一条未读分隔线；分隔线/未读标记保留，默认打开仍落底。 */
+  async function jumpToFirstUnread(): Promise<void> {
+    const mark = unreadMark;
     const el = logEl;
-    if (!el) return false;
-    const node = el.querySelector<HTMLElement>(".chat-unread");
-    if (!node) return false;
-    const top = node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
-    const max = el.scrollHeight - el.clientHeight;
-    el.scrollTop = Math.min(max, Math.max(0, top - 12));
-    lastScrollTop = el.scrollTop;
-    pinned = max - el.scrollTop <= 2;
-    return true;
+    if (!mark || !el) return;
+    const idx = items.findIndex((item) => item.id === mark.id);
+    if (idx < 0) return;
+    pinned = false;
+    if (idx < visibleStart || idx >= visibleEnd) {
+      const start = Math.max(0, Math.min(idx - 20, items.length - CHAT_RENDER_MAX));
+      const end = Math.min(items.length, Math.max(start + CHAT_RENDER_MAX, idx + 1));
+      windowStart = start;
+      windowEnd = end;
+      await tick();
+    }
+    const scroller = logEl;
+    if (!scroller) return;
+    const node = scroller.querySelector<HTMLElement>(".chat-unread");
+    if (!node) return;
+    const top = node.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    const max = scroller.scrollHeight - scroller.clientHeight;
+    // 留出顶部粘性日期条的高度，避免未读分隔线滚到它下面被盖住（日期条是 sticky 的）。
+    const day = scroller.querySelector<HTMLElement>(".chat-day");
+    const pad = (day ? day.getBoundingClientRect().height : 0) + 10;
+    scroller.scrollTop = Math.min(max, Math.max(0, top - pad));
+    // 未读恰在当前窗口末端时完整时间线后面还有消息（hasLater）：统一按完整时间线判定吸底。
+    settlePinnedAfterJump(scroller);
+  }
+
+  function visibleAnchor(el: HTMLElement): { id: string; offset: number } | null {
+    const top = el.getBoundingClientRect().top;
+    for (const node of el.querySelectorAll<HTMLElement>("[data-id]")) {
+      const id = node.dataset.id;
+      if (!id) continue;
+      const r = node.getBoundingClientRect();
+      if (r.bottom > top + 1) return { id, offset: r.top - top };
+    }
+    return null;
+  }
+
+  async function applyWindow(nextStart: number, nextEnd: number): Promise<void> {
+    const el = logEl;
+    const anchor = el ? visibleAnchor(el) : null;
+    windowStart = Math.max(0, nextStart);
+    windowEnd = Math.max(windowStart, nextEnd);
+    await tick();
+    if (!el || logEl !== el) return;
+    if (anchor) {
+      const node = [...el.querySelectorAll<HTMLElement>("[data-id]")].find(
+        (n) => n.dataset.id === anchor.id,
+      );
+      if (node) {
+        const now = node.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        el.scrollTop += now - anchor.offset;
+      }
+    }
+    rememberScroll(el);
+  }
+
+  async function loadEarlier(): Promise<void> {
+    if (loadingEarlier || visibleStart <= 0) return;
+    loadingEarlier = true;
+    try {
+      const nextStart = Math.max(0, visibleStart - CHAT_PAGE_SIZE);
+      const nextEnd = Math.min(visibleEnd, nextStart + CHAT_RENDER_MAX);
+      await applyWindow(nextStart, nextEnd);
+    } finally {
+      loadingEarlier = false;
+    }
+  }
+
+  async function loadLater(): Promise<void> {
+    if (loadingEarlier || !hasLater) return;
+    loadingEarlier = true;
+    try {
+      const nextEnd = Math.min(items.length, visibleEnd + CHAT_PAGE_SIZE);
+      let nextStart = visibleStart;
+      if (nextEnd - nextStart > CHAT_RENDER_MAX) nextStart = nextEnd - CHAT_RENDER_MAX;
+      await applyWindow(nextStart, nextEnd);
+    } finally {
+      loadingEarlier = false;
+    }
   }
 
   /**
@@ -406,13 +611,31 @@
     if (!el) return;
     const top = el.scrollTop;
     const prev = lastScrollTop;
+    const height = el.scrollHeight;
+    const layoutChanged = height !== lastScrollHeight;
     lastScrollTop = top;
-    const atBottom = el.scrollHeight - el.clientHeight - top <= 2;
+    lastScrollHeight = height;
+    const atBottom = height - el.clientHeight - top <= 2;
+    if (atBottom && hasLater) {
+      pinned = false;
+      void loadLater();
+      return;
+    }
     if (atBottom) {
       pinned = true;
       unseen = 0;
     } else if (top < prev - 0.5) {
+      if (layoutChanged) {
+        // 图片/占位高度变化引起的滚动锚定，不是用户上翻：保持吸底意图，下一帧补回底部。
+        if (pinned) {
+          requestAnimationFrame(() => {
+            if (pinned) pinBottom();
+          });
+        }
+        return;
+      }
       pinned = false;
+      if (top <= 32) void loadEarlier();
     } else if (pinned) {
       requestAnimationFrame(() => {
         if (pinned) pinBottom();
@@ -421,10 +644,18 @@
   }
 
   /** 回到最新：平滑滚到底；到位后由 `onLogScroll` 把按钮渐隐掉。 */
-  function jumpToLatest(): void {
+  async function jumpToLatest(): Promise<void> {
     const el = logEl;
     if (!el) return;
     unseen = 0;
+    if (hasLater) {
+      const end = items.length;
+      const start = Math.max(0, end - CHAT_RENDER_MAX);
+      windowStart = start;
+      windowEnd = end;
+      await tick();
+      rememberScroll(el);
+    }
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }
 
@@ -432,7 +663,21 @@
    * 点消息上方的引用块：滚回被引用的那一条并闪一下。
    * 原消息可能已经被裁掉 / 清空 / 本来就不在本机：那时如实说一句，引用块照旧显示。
    */
-  function jumpToMessage(id: string, text = ""): void {
+  async function jumpToMessage(id: string, text = "", instant = false): Promise<void> {
+    const jumpSeq = ++jumpScrollSeq;
+    let targetIndex = items.findIndex((item) => item.id === id);
+    if (targetIndex < 0 && text.trim()) {
+      const wanted = text.trim();
+      targetIndex = items.findIndex((item) => chat.copyTextOf(item).trim() === wanted);
+    }
+    if (targetIndex >= 0 && (targetIndex < visibleStart || targetIndex >= visibleEnd)) {
+      pinned = false;
+      const start = Math.max(0, Math.min(targetIndex - 20, items.length - CHAT_RENDER_MAX));
+      const end = Math.min(items.length, Math.max(start + CHAT_RENDER_MAX, targetIndex + 1));
+      windowStart = start;
+      windowEnd = end;
+      await tick();
+    }
     const nodes = logEl?.querySelectorAll<HTMLElement>("[data-id]");
     let target: HTMLElement | null = null;
     for (const node of nodes ?? []) {
@@ -454,18 +699,46 @@
       }
     }
     if (!target) {
+      if (logEl) settlePinnedAfterJump(logEl);
       store.toast(t("原消息不在当前记录里"), "x");
       return;
     }
     // 只滚会话记录这一层：`scrollIntoView()` 会连外层一起滚（见 `$lib/scroll.ts`）。
     pinned = false;
-    if (logEl) centerInScroller(logEl, target);
-    jumpId = id;
+    const scroller = logEl;
+    if (scroller) {
+      const { done } = centerInScroller(scroller, target, instant ? "auto" : "smooth");
+      rememberScroll(scroller);
+      void done.then(() => {
+        if (jumpSeq !== jumpScrollSeq) return;
+        settlePinnedAfterJump(scroller);
+      });
+    }
+    const flashId = target.dataset.id ?? id;
+    jumpId = flashId;
     clearTimeout(jumpTimer);
     jumpTimer = setTimeout(() => {
-      if (jumpId === id) jumpId = "";
+      if (jumpId === flashId) jumpId = "";
     }, 1400);
   }
+
+  // 查找聊天记录点结果：等这一屏挂载 / 窗口就绪后滚到目标消息并闪一下。
+  // 从会话列表点进来时请求先到、这一屏后挂载；effect 读 chatJumpRequest() 会在挂载后接走。
+  $effect(() => {
+    const req = chat.chatJumpRequest();
+    if (!thread || !req || req.key !== thread.key || !logEl) return;
+    if (handledJumpSerial === req.serial) return;
+    handledJumpSerial = req.serial;
+    const serial = req.serial;
+    void tick().then(() => {
+      if (chat.chatJumpRequest()?.serial !== serial) return;
+      if (!logEl) {
+        chat.clearChatJump(serial);
+        return;
+      }
+      void jumpToMessage(req.id, "", true).finally(() => chat.clearChatJump(serial));
+    });
+  });
 
   /** 图片缩略图挂上来了：高度差是这一刻才出现的，当时在底部就补一次吸底。 */
   function onImageLayout(): void {
@@ -486,8 +759,9 @@
   const LONG_PRESS_SLOP = 8;
   /** 小气泡与消息气泡之间留的空隙（`--u` 的倍数：尾巴有 5u 长，空隙得比它大，否则会戳进气泡）。 */
   const POP_GAP_U = 8;
-  /** 小气泡的高度估量（`--u` 的倍数）：只用来判"这一侧放不放得下"，见 `openMessageActions`。 */
-  const POP_H_U = 44;
+  /** 纵向动作菜单每一行的估量 + 上下内边距（`--u` 的倍数）：只用来判"这一侧放不放得下"，见 `openMessageActions`。 */
+  const POP_ROW_U = 42;
+  const POP_PAD_U = 12;
 
   let pressTimer: ReturnType<typeof setTimeout> | null = null;
   let pressFrom = { x: 0, y: 0 };
@@ -618,9 +892,10 @@
     const log = logEl?.getBoundingClientRect();
     const logTop = log?.top ?? 0;
     const logBottom = log?.bottom ?? window.innerHeight;
-    /** 小气泡 + 空隙的高度估量：只用来判"这一侧放不放得下"。 */
+    /** 动作菜单（纵向：引用 / 表情 / 重发 / 复制）+ 空隙的高度估量：只用来判"这一侧放不放得下"。 */
+    const menuRows = 1 + (quote ? 1 : 0) + (sticker ? 1 : 0) + (resend ? 1 : 0);
     const gap = Math.round(POP_GAP_U * u);
-    const need = POP_H_U * u + gap;
+    const need = (menuRows * POP_ROW_U + POP_PAD_U) * u + gap;
     const roomAbove = r.top - logTop;
     const roomBelow = logBottom - r.bottom;
     // 比屏幕还高的长图 / 长文两边都放不下时，挑空得多的一侧（否则小气泡会掉到视口外）。
@@ -841,18 +1116,21 @@
   $effect(() => {
     void convoKey;
     void tail;
-    const mark = unreadMark;
     const el = logEl;
     if (!el) return;
     const fresh = pinnedThread !== convoKey;
     if (fresh) pinnedThread = convoKey;
-    if (mark && mark !== scrolledUnread) {
-      if (scrollToUnread()) {
-        scrolledUnread = mark;
+    if (pinned) {
+      const total = untrack(() => items.length);
+      if (total > windowEnd) {
+        windowStart = Math.max(0, total - CHAT_RENDER_MAX);
+        windowEnd = total;
+        void tick().then(() => {
+          if (pinned) pinBottom();
+        });
         return;
       }
     }
-    if (!mark) scrolledUnread = null;
     if (fresh || pinned) pinBottom();
   });
 
@@ -900,21 +1178,28 @@
    * `untrack` 不能省：输入区在编辑时**不归 Svelte 管**（DOM 就是编辑时的真相 —— 否则每敲一个
    * 字都被重画一遍、光标丢到最前）。读草稿那一下包在 `untrack` 里。
    */
+  /** 这条 `inputEl` effect 上次绑定的会话；初次挂载不清跳转高亮（打开会话的搜索定位可能刚设上）。 */
+  let composerConvoKey = "";
+  let composerBound = false;
   $effect(() => {
     const el = inputEl;
-    void convoKey;
+    const key = convoKey;
     if (!el) return;
-    // 一张已经不属于这条会话的图不该还挂在屏幕上；跳转高亮也跟着这条会话清掉。
-    viewing = null;
-    jumpId = "";
-    clearTimeout(jumpTimer);
-    // 「＋」菜单 / 表情底板 / 联想条只属于当前这条会话：换会话就一起收掉。
-    closeAttach();
-    stickerPanelOpen = false;
-    stickers.clearSuggestions();
-    stickerTextActive = false;
-    stickerPreview = null;
-    composing = false;
+    if (composerBound && composerConvoKey !== key) {
+      // 一张已经不属于这条会话的图不该还挂在屏幕上；跳转高亮也跟着这条会话清掉。
+      viewing = null;
+      jumpId = "";
+      clearTimeout(jumpTimer);
+      // 「＋」菜单 / 表情底板 / 联想条只属于当前这条会话：换会话就一起收掉。
+      closeAttach();
+      stickerPanelOpen = false;
+      stickers.clearSuggestions();
+      stickerTextActive = false;
+      stickerPreview = null;
+      composing = false;
+    }
+    composerBound = true;
+    composerConvoKey = key;
     paintWhenNotComposing(el, paintComposer);
   });
 
@@ -1044,6 +1329,76 @@
   </span>
 {/snippet}
 
+{#if pendingGroups.length}
+  <div class="invite-strip" aria-label={t("群聊邀请")}>
+    {#each pendingGroups as pg (pg.id)}
+      <GroupInviteCard
+        invite={pg}
+        onDismiss={() => void dismissPendingGroup(pg.id)}
+        onJoin={() => void joinPendingGroup(pg.id)}
+      />
+    {/each}
+  </div>
+{/if}
+{#if mode !== "direct"}
+  <div class="recip">
+    <span class="recip-mode" data-mode={mode}>
+      <Icon name={mode === "broadcast" ? "bc" : "group"} />
+      {mode === "broadcast" ? t("群发") : t("群聊")}
+    </span>
+    <div
+      class="recip-chips"
+      onwheel={(e) => {
+        const el = e.currentTarget as HTMLElement;
+        if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        el.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }}
+    >
+      {#each participants as peerId (peerId)}
+        {@const info = recipientInfo(peerId)}
+        <span
+          class="recip-chip"
+          class:refused={info.refused}
+          title={info.refused
+            ? t("{label} · {state} · 已拒绝加入这个群，收不到群消息", {
+                label: info.label,
+                state: info.stateLabel,
+              })
+            : `${info.label} · ${info.stateLabel}`}
+        >
+          <span class="rc-av">{(info.label.trim().charAt(0) || "?").toUpperCase()}</span>
+          <span class="rc-name">{info.label}</span>
+          <span class="dot {info.chip?.dot ?? 'offline'} {info.chip?.solid ? 'solid' : 'hollow'}"></span>
+          <button
+            class="rc-x"
+            type="button"
+            aria-label={t("从收件人里移除")}
+            onclick={() => void dropParticipant(peerId)}
+          >
+            <Icon name="x" />
+          </button>
+        </span>
+      {/each}
+    </div>
+    <button
+      class="recip-add"
+      type="button"
+      aria-label={t("编辑收件人")}
+      onclick={() => store.openSheet({ kind: "editRecipients", key: convoKey })}
+    >
+      <Icon name="plus" />{t("添加")}
+    </button>
+  </div>
+{/if}
+{#if canJumpUnread}
+  <div class="chat-unread-bar">
+    <button class="chat-unread-jump" type="button" onclick={() => void jumpToFirstUnread()}>
+      <span class="cuj-dot" aria-hidden="true"></span>
+      {t("跳到第一条未读")}
+    </button>
+  </div>
+{/if}
 <div
   class="chatlog"
   bind:this={logEl}
@@ -1058,7 +1413,21 @@
   onclickcapture={onPressClick}
   oncontextmenu={(e) => e.preventDefault()}
 >
-  {#if !items.length}
+  {#if hasEarlier}
+    <div class="chat-earlier">
+      <button class="chat-earlier-btn" type="button" onclick={() => void loadEarlier()}>
+        {t("显示更早的消息（还有 {n} 条）", { n: visibleStart })}
+      </button>
+    </div>
+  {/if}
+  {#if missing > 0}
+    <div class="chat-sync">
+      <span class="cs-line"></span>
+      <span class="cs-txt">{t("有 {n} 条消息未能同步（来源设备不在线）", { n: missing })}</span>
+      <span class="cs-line"></span>
+    </div>
+  {/if}
+  {#if !items.length && missing === 0}
     {#if mode === "broadcast"}
       <EmptyState
         icon="bc"
@@ -1076,13 +1445,21 @@
         compact
         title={t("还没有消息")}
         sub={localSendThread
-          ? t("发一条消息或粘贴图片；普通文件用「＋」发送。")
+          ? t("LocalSend 会话可以发文字/图片；普通文件用下方「＋」发送")
           : t("发一条消息或传一个文件，开始和设备对话。")}
       />
     {/if}
   {/if}
-  {#each items as item, i (item.id)}
-    {#if dayChanged(items, i)}
+  {#if mode === "broadcast" && items.length > 0}
+    <!-- 单向台账：与桌面端 `ConvoPanel` 同一条，消息都是我发出去的。 -->
+    <div class="chat-ledger">
+      <span class="cl-line"></span>
+      <span class="cl-txt">{t("已发送 · {n} 条 · 单向", { n: items.length })}</span>
+      <span class="cl-line"></span>
+    </div>
+  {/if}
+  {#each visibleItems as item, i (item.id)}
+    {#if dayChanged(visibleItems, i)}
       <div class="chat-day"><span>{chat.dayLabel(item.at)}</span></div>
     {/if}
     {#if unreadMark && item.id === unreadMark.id}
@@ -1096,12 +1473,12 @@
     {#if item.kind === "file" && item.inviteState === "pending"}
       <!-- 收进来的推送邀请：接收 / 拒绝要落到后端（`answerInvite`），这张卡才会跟着事件变成
            "接收中 / 已接收"（这条消息的状态是推送事件写的，不是这里自己记的）。 -->
-      <div class="invite" data-id={item.id}>
+      <div class="invite" class:jump={jumpId === item.id} data-id={item.id}>
         <div class="inv-head">
           <FileIcon name={item.name} isDir={item.isDir} size="calc(26 * var(--u))" />
           <span class="cv-main">
             <span class="fname">{item.name}</span>
-            <span class="fmeta">{item.size || t("文件")}</span>
+            <span class="fmeta" class:num={!!item.size}>{item.size || t("文件")}</span>
           </span>
         </div>
         <!-- 原型写的是 `fromName`（mock 才有），真实那条消息只带发送方设备 id。 -->
@@ -1291,6 +1668,13 @@
       </div>
     {/if}
   {/each}
+  {#if hasLater}
+    <div class="chat-earlier chat-later">
+      <button class="chat-earlier-btn" type="button" onclick={() => void loadLater()}>
+        {t("显示更新的消息（还有 {n} 条）", { n: items.length - visibleEnd })}
+      </button>
+    </div>
+  {/if}
 </div>
 
 <!-- 输入区是**富文本**（`contenteditable`）：文字与图片在同一条流里，图能夹在前后两段文字中间。
@@ -1329,7 +1713,7 @@
     title={unseen > 0 ? t("{n} 条新消息", { n: unseen }) : t("回到最新消息")}
     aria-hidden={pinned || items.length === 0}
     tabindex={pinned || items.length === 0 ? -1 : 0}
-    onclick={jumpToLatest}
+    onclick={() => void jumpToLatest()}
   >
     {#if unseen > 0}<span class="ctl-label">{t("{n} 条新消息", { n: unseen })}</span>{/if}
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14" /><path d="m6 13 6 6 6-6" /></svg>
@@ -1380,6 +1764,7 @@
   {/if}
   <form
     class="compose"
+    class:bc={mode === "broadcast"}
     onsubmit={(e) => {
       e.preventDefault();
       void send();
@@ -1393,8 +1778,16 @@
     aria-multiline="true"
     spellcheck="false"
     data-empty="1"
-    data-placeholder={t("发送消息…")}
-    aria-label={t("消息内容")}
+    data-placeholder={mode === "broadcast"
+      ? t("群发给 {n} 台设备…", { n: participants.length })
+      : mode === "group"
+        ? t("在群里说一句…")
+        : t("输入消息…")}
+    aria-label={mode === "broadcast"
+      ? t("输入要群发的消息")
+      : mode === "group"
+        ? t("输入群消息")
+        : t("发送消息")}
     bind:this={inputEl}
     oninput={() => void onInput()}
     oncompositionstart={() => onComposition(true)}
@@ -1411,6 +1804,7 @@
        自己画（见 `AppPickerSheet.svelte`）。 -->
   <button
     class="cbtn cplus"
+    class:bc={mode === "broadcast"}
     class:on={attachOpen || stickerPanelOpen}
     type="button"
     aria-label={t("发送方式")}
@@ -1452,11 +1846,16 @@
   {/if}
   <button
     class="cbtn csend"
+    class:bc={mode === "broadcast"}
     type="submit"
-    aria-label={t("发送消息")}
+    aria-label={mode === "broadcast" ? t("群发消息") : t("发送消息")}
     disabled={!canSend}
   >
-    <Icon name="send" />
+    {#if mode === "broadcast"}
+      <Icon name="bc" />
+    {:else}
+      <Icon name="send" />
+    {/if}
   </button>
   </form>
   {#if stickerPanelOpen}

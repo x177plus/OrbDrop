@@ -1,18 +1,32 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { listen } from '@tauri-apps/api/event';
   import { peerTree } from '$lib/api';
+  import { loadTree, peerTreeKey, prefetchTree, invalidatePeerTree } from '$lib/treeCache';
+  import { TREE_PAGE_SIZE, autoMore } from '$lib/treePage';
   import { getPeerSharesState, loadPeerShares } from '$lib/stores/peers.svelte';
   import { peerDownloadActive, peerDownloadOf, peerDownloadPct, togglePeerDownloadPause } from '$lib/stores/peerDownloads.svelte';
   import { deviceShortName } from '$lib/stores/devices.svelte';
-  import { shareMeta, shareUnavailable, shareWriteAllowed } from '$lib/types';
+  import { formatFileSize, shareMeta, shareUnavailable, shareWriteAllowed } from '$lib/types';
   import type { PeerDevice, PeerShareItem, TreeEntry } from '$lib/types';
   import { dragOut } from '$lib/dragOut';
   import TreeNode from './TreeNode.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import FileIcon from '$lib/components/FileIcon.svelte';
+  import SectionSearchButton from '$lib/components/SectionSearchButton.svelte';
+  import SectionSearchRow from '$lib/components/SectionSearchRow.svelte';
   import { t } from '$lib/i18n.svelte';
+  import { createSectionSearch, filterBySearch } from '$lib/sectionSearch.svelte';
+  import { createRecursiveSearch } from '$lib/recursiveSearch.svelte';
+  import {
+    joinRelativePath,
+    mergeSearchResults,
+    type FileSearchResult,
+    type SearchDirEntry,
+    type SearchRoot,
+  } from '$lib/fileSearch';
+  import FileSearchList from '$lib/components/FileSearchList.svelte';
   import { isKeyboardClick } from '$lib/keyboard';
   import { roving } from '$lib/roving';
 
@@ -30,10 +44,10 @@
     onToast: (msg: string) => void;
   } = $props();
 
-  interface ShareTree { expanded: boolean; entries: TreeEntry[]; loaded: boolean; loading: boolean; error: string | null; }
+  interface ShareTree { expanded: boolean; entries: TreeEntry[]; visible: number; loaded: boolean; loading: boolean; error: string | null; }
   let treeStates = $state<Record<string, ShareTree>>({});
   // 未展开过的共享项用只读占位：渲染期只能读状态，建条目必须发生在事件处理里。
-  const EMPTY_TREE: ShareTree = Object.freeze({ expanded: false, entries: [], loaded: false, loading: false, error: null });
+  const EMPTY_TREE: ShareTree = Object.freeze({ expanded: false, entries: [], visible: TREE_PAGE_SIZE, loaded: false, loading: false, error: null });
 
   /** 每次收到对端目录变更就自增，驱动 TreeNode 重拉自己已加载的那一层（F-33）。 */
   let refreshSignal = $state(0);
@@ -42,6 +56,114 @@
   const deviceName = $derived(deviceShortName(device));
 
   const shares = $derived(getPeerSharesState(device.id));
+
+  /* ── 共享项搜索（仅 headless 统一壳浏览页）：顶层共享项立即过滤，同时异步递归各共享项目录
+     （并发 2 / 条目上限 1000 / 深度 8 / 命中上限 200 / 单目录 8s 超时）。
+     不改设备切换 / 刷新 / 树展开 / 下载逻辑；过滤期间原树保留在 DOM 中（仅隐藏），展开状态不丢。 */
+  const search = createSectionSearch({ count: () => shares.items.length, shortcut: () => headless });
+  /** Ctrl+F / ⌘F 由 App 协调：展开并聚焦共享项搜索；非 headless 或低于阈值返回 false。 */
+  export async function openSearch(): Promise<boolean> {
+    if (!headless || !search.canSearch) return false;
+    await search.openSearch();
+    return true;
+  }
+  const searchActive = $derived(headless && search.query.trim() !== '');
+  const filteredShares = $derived(
+    headless ? filterBySearch(shares.items, search.query, (share) => share.name) : shares.items,
+  );
+  const browseRoots = $derived.by((): SearchRoot[] => {
+    if (!headless || !searchActive) return [];
+    return shares.items
+      .filter((share) => share.isDir && !shareUnavailable(share))
+      .map((share) => ({
+        id: share.id,
+        label: share.name,
+        dirPath: '',
+        load: async (path: string): Promise<SearchDirEntry[]> => {
+          const entries = await peerTree(device.id, share.id, path);
+          return entries.map((entry) => ({
+            name: entry.name,
+            isDir: entry.isDir,
+            size: entry.size,
+            modified: entry.modified,
+            dirPath: joinRelativePath(path, entry.name),
+          }));
+        },
+      }));
+  });
+  const recursive = createRecursiveSearch({
+    query: () => search.query,
+    active: () => headless,
+    roots: () => browseRoots,
+    concurrency: 2,
+    maxEntries: 1000,
+    maxDepth: 8,
+    maxMatches: 200,
+    timeoutMs: 8000,
+  });
+  const topResults = $derived.by((): FileSearchResult[] =>
+    !searchActive
+      ? []
+      : filteredShares.map((share) => {
+          const unavailable = shareUnavailable(share);
+          return {
+            key: `share:${share.id}`,
+            name: share.name,
+            isDir: share.isDir,
+            location: share.name,
+            meta: unavailable
+              ? t('路径不可用，已暂停对外共享')
+              : shareMeta(share.isDir, share.itemCount, share.size),
+            kind: 'browse',
+            peerId: device.id,
+            shareId: share.id,
+            relPath: '',
+            size: share.size ?? 0,
+            unavailable,
+          };
+        }),
+  );
+  const nestedResults = $derived.by((): FileSearchResult[] =>
+    recursive.hits.map((hit) => ({
+      key: hit.key,
+      name: hit.name,
+      isDir: hit.isDir,
+      location: hit.displayPath,
+      meta: hit.isDir ? t('文件夹') : formatFileSize(hit.size),
+      kind: 'browse',
+      peerId: device.id,
+      shareId: hit.rootId,
+      relPath: hit.relPath,
+      size: hit.size,
+    })),
+  );
+  const results = $derived(mergeSearchResults(topResults, nestedResults));
+  const shareCountStr = $derived(
+    searchActive
+      ? t('匹配 {matched} / {total} 项', {
+          matched: recursive.matchLimitReached ? `${results.length}+` : results.length,
+          total: shares.items.length,
+        })
+      : t('{n} 项', { n: shares.items.length }),
+  );
+
+  /** 点搜索结果：桌面端沿用「打开对端项」事件（文件打开本地副本、文件夹由镜像/暂存落到本地目录后打开）。 */
+  function activateResult(result: FileSearchResult): void {
+    if (!result.shareId) return;
+    if (result.unavailable) {
+      onToast(t('路径不可用，已暂停对外共享'));
+      return;
+    }
+    document.dispatchEvent(new CustomEvent('od:open-peer', {
+      detail: {
+        peerId: device.id,
+        shareId: result.shareId,
+        path: result.relPath ?? '',
+        name: result.name,
+        isDir: result.isDir,
+      },
+    }));
+  }
 
   $effect(() => {
     // 只跟刷新序号走：reloadShares 会读/写 treeStates、refreshSignal，
@@ -71,22 +193,28 @@
 
     // 本机刚删掉这一页里的一个文件：不等对端 watcher 的 300ms 防抖 + WS 回传，
     // 直接重拉已加载的根层（展开中的子层由 `refreshSignal` 驱动）。
-    const onDeleted = (e: Event) => {
-      const d = (e as CustomEvent).detail as
-        | { kind?: string; peerId?: string; shareId?: string }
-        | undefined;
-      if (d?.kind !== 'peer' || d.peerId !== device.id || !d.shareId) return;
-      refreshSignal += 1;
-      if (treeState(d.shareId).loaded) void loadShareRoot(d.shareId, true);
-    };
-    document.addEventListener('od:entry-deleted', onDeleted);
+		const onDeleted = (e: Event) => {
+			const d = (e as CustomEvent).detail as
+				| { kind?: string; peerId?: string; shareId?: string }
+				| undefined;
+			if (d?.kind !== 'peer' || d.peerId !== device.id || !d.shareId) return;
+			invalidatePeerTree(device.id, d.shareId);
+			refreshSignal += 1;
+			if (treeState(d.shareId).loaded) void loadShareRoot(d.shareId, true);
+		};
+		document.addEventListener('od:entry-deleted', onDeleted);
 
-    return () => {
-      if (changedTimer !== null) { clearTimeout(changedTimer); changedTimer = null; }
-      pendingChanged.clear();
-      document.removeEventListener('od:entry-deleted', onDeleted);
-      void changed.then((fn) => fn());
-    };
+		return () => {
+			if (changedTimer !== null) { clearTimeout(changedTimer); changedTimer = null; }
+			pendingChanged.clear();
+			document.removeEventListener('od:entry-deleted', onDeleted);
+			void changed.then((fn) => fn());
+			for (const timer of rootPrefetchTimers.values()) clearTimeout(timer);
+			rootPrefetchTimers.clear();
+			for (const cancel of rootPrefetchCancels.values()) cancel();
+			rootPrefetchCancels.clear();
+			invalidatePeerTree(device.id);
+		};
   });
 
   /**
@@ -110,9 +238,10 @@
     changedTimer = setTimeout(() => {
       changedTimer = null;
       changedAt = Date.now();
-      const ids = [...pendingChanged];
-      pendingChanged.clear();
-      refreshSignal += 1;                          // 展开中的子层各自重拉
+			const ids = [...pendingChanged];
+			pendingChanged.clear();
+			for (const id of ids) invalidatePeerTree(device.id, id);
+			refreshSignal += 1;                          // 展开中的子层各自重拉
       for (const id of ids) {
         if (treeState(id).expanded) void loadShareRoot(id, true);
       }
@@ -122,15 +251,37 @@
   async function loadShareRoot(shareId: string, inPlace = false) {
     // 刷新已展开的层时保持原样（不显示"加载中…"、不清空条目）：否则树会被卸载重建，
     // 展开状态和子层缓存全丢，反而看不出"自动刷新"。
-    patchTree(shareId, inPlace ? { error: null } : { loading: true, error: null });
-    try {
-      const entries = await peerTree(device.id, shareId, '');
-      patchTree(shareId, { entries, loaded: true });
+		patchTree(shareId, inPlace ? { error: null } : { loading: true, error: null });
+		try {
+			const entries = await loadTree(
+				peerTreeKey(device.id, shareId, ''),
+				() => peerTree(device.id, shareId, ''),
+				{ force: inPlace },
+			);
+      patchTree(shareId, {
+        entries,
+        visible: inPlace ? treeState(shareId).visible : TREE_PAGE_SIZE,
+        loaded: true,
+      });
     } catch (e: unknown) {
       patchTree(shareId, { error: e instanceof Error ? e.message : t('加载失败') });
     } finally {
       patchTree(shareId, { loading: false });
     }
+  }
+
+  async function showMoreRoot(e: MouseEvent, shareId: string) {
+    const button = e.currentTarget as HTMLButtonElement;
+    const scope = button.closest('.tree-inner');
+    const hadFocus = document.activeElement === button;
+    const st = treeState(shareId);
+    const start = st.visible;
+    const next = Math.min(st.entries.length, start + TREE_PAGE_SIZE);
+    patchTree(shareId, { visible: next });
+    if (!hadFocus || !scope) return;
+    await tick();
+    const rows = scope.querySelectorAll<HTMLElement>('[data-roving-level="1"]');
+    rows[start]?.focus();
   }
 
   async function toggleShare(share: PeerShareItem) {
@@ -143,15 +294,48 @@
   }
 
   /** 顶层刷新（F-33）：重拉共享项清单 + 已加载的根层，展开状态保持不变。 */
-  async function reloadShares() {
-    refreshSignal += 1;
-    for (const [shareId, st] of Object.entries(treeStates)) {
+	async function reloadShares() {
+		invalidatePeerTree(device.id);
+		refreshSignal += 1;
+		for (const [shareId, st] of Object.entries(treeStates)) {
       if (st.loaded) void loadShareRoot(shareId, true);
     }
     await loadPeerShares(device.id);
   }
 
-  function openCtx(e: MouseEvent, share: PeerShareItem) {
+	/** 根目录行 hover/聚焦预取：与子目录同一套 120ms 意图延迟与缓存。 */
+	const ROOT_PREFETCH_DELAY_MS = 120;
+	const rootPrefetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const rootPrefetchCancels = new Map<string, () => void>();
+
+	function prefetchRoot(share: PeerShareItem) {
+		if (!share.isDir || shareUnavailable(share) || treeState(share.id).loaded) return;
+		if (rootPrefetchTimers.has(share.id)) return;
+		const timer = setTimeout(() => {
+			rootPrefetchTimers.delete(share.id);
+			if (treeState(share.id).loaded) return;
+			rootPrefetchCancels.set(
+				share.id,
+				prefetchTree(
+					peerTreeKey(device.id, share.id, ''),
+					() => peerTree(device.id, share.id, ''),
+				),
+			);
+		}, ROOT_PREFETCH_DELAY_MS);
+		rootPrefetchTimers.set(share.id, timer);
+	}
+
+	function cancelRootPrefetch(shareId: string) {
+		const timer = rootPrefetchTimers.get(shareId);
+		if (timer !== undefined) {
+			clearTimeout(timer);
+			rootPrefetchTimers.delete(shareId);
+		}
+		rootPrefetchCancels.get(shareId)?.();
+		rootPrefetchCancels.delete(shareId);
+	}
+
+	function openCtx(e: MouseEvent, share: PeerShareItem) {
     e.preventDefault();
     e.stopPropagation();
     dispatchCtx(e, { shareId: share.id, path: '', isDir: share.isDir, size: share.size ?? 0, name: share.name, writeAllowed: shareWriteAllowed(share) });
@@ -228,15 +412,26 @@
 
 {#if headless}
   <div class="ua-section-head">
-    <span>{t('共享项')}</span>
-    <span class="ua-head-actions">
-      <span class="num">{t('{n} 项', { n: shares.items.length })}</span>
+    <span class="ua-title-group">
+      <span class="ua-title-text">{t('共享项')}</span>
+      {#if search.canSearch}
+        <SectionSearchButton {search} label={t('搜索共享项')} controls="browseShareSearchRow" keyshortcuts="Control+F /" />
+      {/if}
     </span>
+    <span class="ua-head-actions">
+      <span class="num">{shareCountStr}</span>
+    </span>
+    <SectionSearchRow
+      {search}
+      id="browseShareSearchRow"
+      placeholder={t('搜索共享项')}
+      label={t('搜索共享项')}
+    />
   </div>
 {:else}
   <div class="list-label">
     <span>{t('共享项')}</span>
-    <span class="num">{t('{n} 项', { n: shares.items.length })}</span>
+    <span class="num">{shareCountStr}</span>
   </div>
 {/if}
 
@@ -259,7 +454,7 @@
     sub={t('对方在「本机」标签里打开某个共享项的广播开关后，这里会自动出现。')}
   />
 {:else}
-  <ul class="share-list" use:roving={{ mode: 'tree' }}>
+  <ul class="share-list" use:roving={{ mode: 'tree' }} hidden={searchActive}>
     {#each shares.items as share (share.id)}
       {@const ts = treeState(share.id)}
       {@const unavailable = shareUnavailable(share)}
@@ -298,6 +493,8 @@
                   ? t('双击展开「{name}」', { name: share.name })
                   : t('双击打开「{name}」', { name: share.name })}
           ondblclick={(e) => shareDblClick(e, share)}
+          onpointerenter={(e) => { if (e.pointerType === 'mouse') prefetchRoot(share); }}
+          onpointerleave={() => cancelRootPrefetch(share.id)}
           use:dragOut={{ source: { peerId: device.id, shareId: share.id, path: '', name: share.name, isDir: share.isDir }, onMessage: onToast }}
         >
           {#if share.isDir && !unavailable}
@@ -313,9 +510,11 @@
             data-roving-row
             data-roving-level="0"
             data-drag-handle
-            aria-expanded={share.isDir && !unavailable ? ts.expanded : undefined}
-            onclick={(e) => shareOpenClick(e, share)}
-          >
+             aria-expanded={share.isDir && !unavailable ? ts.expanded : undefined}
+             onfocus={() => prefetchRoot(share)}
+             onblur={() => cancelRootPrefetch(share.id)}
+             onclick={(e) => shareOpenClick(e, share)}
+           >
             <span class="f-icon material" class:folder={share.isDir} class:is-unavailable={unavailable}>
               {#if unavailable}<Icon name="warning" />{:else}<FileIcon name={share.name} isDir={share.isDir} size={20} />{/if}
             </span>
@@ -342,9 +541,24 @@
               {:else if ts.expanded && ts.entries.length === 0}
                 <div class="node"><span class="n-name" style="color:var(--muted)">{t('空目录')}</span></div>
               {:else if ts.expanded}
-                {#each ts.entries as entry (entry.name)}
+                {#each ts.entries.slice(0, ts.visible) as entry (entry.name)}
                   <TreeNode shareId={share.id} {entry} level={1} peerId={device.id} {refreshSignal} shareName={share.name} writeAllowed={shareWriteAllowed(share)} />
                 {/each}
+                {#if ts.entries.length > ts.visible}
+                  <div class="node tree-more" style="--tree-depth: 1">
+                    <button
+                      class="btn btn-ghost btn-sm tree-more-btn"
+                      type="button"
+                      tabindex="-1"
+                      data-roving-row
+                      data-roving-level="1"
+                      use:autoMore
+                      onclick={(e) => void showMoreRoot(e, share.id)}
+                    >
+                      {t('显示更多（还有 {n} 项）', { n: ts.entries.length - ts.visible })}
+                    </button>
+                  </div>
+                {/if}
               {/if}
             </div>
           </div>
@@ -352,4 +566,27 @@
       </li>
     {/each}
   </ul>
+  {#if searchActive}
+    <FileSearchList
+      variant="browse"
+      query={search.query}
+      {results}
+      searching={recursive.searching}
+      entryLimitReached={recursive.entryLimitReached}
+      matchLimitReached={recursive.matchLimitReached}
+      onActivate={activateResult}
+    >
+      {#snippet empty()}
+        <EmptyState
+          icon="folder"
+          title={t('没有匹配「{query}」的共享项', { query: search.query.trim() })}
+          sub={t('搜索共享项的名称与子目录（{n} 项都没命中）。', { n: shares.items.length })}
+        >
+          {#snippet children()}
+            <button class="btn btn-secondary btn-sm" type="button" onclick={() => search.clearKeepFocus()}>{t('清除搜索')}</button>
+          {/snippet}
+        </EmptyState>
+      {/snippet}
+    </FileSearchList>
+  {/if}
 {/if}

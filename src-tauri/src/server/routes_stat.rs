@@ -57,11 +57,17 @@ pub async fn stat_handler(
                 )
             })?
     };
+    let Some(access) = caller.access_to(&state, &share) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("Share '{share_id}' not found"),
+        ));
+    };
 
     if !crate::server::safe_relative_share_path(rel_path) {
         return Err((StatusCode::FORBIDDEN, "Path access denied".into()));
     }
-    if !crate::server::share_rel_path_visible(rel_path, share.include_hidden) {
+    if !crate::server::share_rel_path_visible(rel_path, access.include_hidden) {
         return Err((StatusCode::NOT_FOUND, "路径不存在".to_string()));
     }
     let share_root = share.path;

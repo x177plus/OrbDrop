@@ -289,7 +289,7 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
                         WsEvent::PushResponse {
                             invite_id: invite_id.clone(),
                             accepted: false,
-                            reason: Some("本机接收队列已满，暂时不能接收新的推送".into()),
+                            reason: Some("本机接收队列已满，暂时不能接收新的文件".into()),
                         },
                     );
                     return InboundResult::Accepted;
@@ -334,7 +334,7 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
             use transfer::push_job::{batch_set, PushStatus, TargetState};
             // 对端给了原因就用它的：「对方拒绝」与「本机收不下（地址未知之类）」是两件事，
             // 卡片上那句话该说准（老对端不带 reason → 回到原来那句）。
-            let why = reason.unwrap_or_else(|| "对方拒绝了这次推送".into());
+            let why = reason.unwrap_or_else(|| "对方拒绝了这次发送".into());
             if accepted {
                 state.push.update_status(&invite_id, PushStatus::Accepted);
             } else {
@@ -758,15 +758,10 @@ mod tests {
         // `config.toml` 旁边（见 `state.rs`），而只用唯一文件名、共用一个临时目录时，
         // 这些文件仍会在用例之间串（实测：一个用例留下 `dev-hw` 的旧会话，另一个用例
         // 读到的首条消息就是旧名字）。
-        let dir = std::env::temp_dir().join(format!(
-            "orbdrop_ws_{tag}_{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).expect("建测试数据目录");
-        Arc::new(AppState::new(
-            crate::config::Config::default(),
-            dir.join("config.toml"),
-        ))
+        let dir = crate::test_support::TestDir::new(&format!("ws_{tag}"));
+        let state = AppState::new(crate::config::Config::default(), dir.join("config.toml"));
+        state.hold_test_dir(dir);
+        Arc::new(state)
     }
 
     /// 缺失 `token` 查询参数的握手默认是空串；凭据库里哪怕真有一条空 token 的历史记录，

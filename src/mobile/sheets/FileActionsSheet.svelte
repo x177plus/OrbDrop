@@ -97,15 +97,17 @@
 
 <!-- 「分享」这一项本阶段不做：系统分享菜单要原生 Intent，后端还没有这条命令，放上去也是假按钮。 -->
 <Sheet title={entry.name} desc={meta} label={t("文件操作")} onClose={onClose}>
-  <button class="opt" type="button" onclick={open}>
-    <span class="oi"><Icon name={isApk ? "download" : "file"} /></span>
-    <span class="om">
-      <span class="on">{isApk ? t("安装") : t("打开")}</span>
-      <span class="od">
-        {isApk ? t("交给系统安装器安装这个 APK（首次需先允许 OrbDrop 安装未知应用）。") : t("用系统应用打开这份文件。")}
+  {#if !entry.isDir}
+    <button class="opt" type="button" onclick={open}>
+      <span class="oi"><Icon name={isApk ? "download" : "file"} /></span>
+      <span class="om">
+        <span class="on">{isApk ? t("安装") : t("打开")}</span>
+        <span class="od">
+          {isApk ? t("交给系统安装器安装这个 APK（首次需先允许 OrbDrop 安装未知应用）。") : t("用系统应用打开这份文件。")}
+        </span>
       </span>
-    </span>
-  </button>
+    </button>
+  {/if}
   {#if !entry.isDir}
     <button class="opt" type="button" onclick={save}>
       <span class="oi"><Icon name="download" /></span>

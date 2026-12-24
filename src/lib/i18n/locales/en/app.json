@@ -20,7 +20,7 @@
   "共享项已不存在": "This shared item no longer exists",
   "路径不可用": "Path unavailable",
   "路径不可用，已暂停对外共享": "Path unavailable — sharing with other devices is paused",
-  "路径不可用 · 恢复后自动继续广播": "Path unavailable · broadcasting resumes when back",
+  "路径不可用 · 恢复后继续广播": "Path unavailable · broadcasting resumes when back",
   "路径不可用 · 恢复后保持关闭": "Path unavailable · broadcasting stays off when back",
   "共享项「{name}」的目录或文件不存在，已暂停对外共享": "The folder or file for “{name}” no longer exists. Sharing with other devices is paused.",
   "共享项「{name}」的目录或文件不存在，广播仍为关闭": "The folder or file for “{name}” no longer exists. Broadcasting is still off.",
@@ -29,9 +29,9 @@
   "已下载副本并打开": "Downloaded a copy and opened it",
   "打开失败：{error}": "Couldn't open: {error}",
   "展开失败，请重试": "Expand failed — please try again",
-  "推送给「{name}」": "Send to “{name}”",
-  "推送给「{a}」「{b}」": "Send to “{a}” and “{b}”",
-  "推送给「{a}」「{b}」等 {n} 台设备": {
+  "发送给「{name}」": "Send to “{name}”",
+  "发送给「{a}」「{b}」": "Send to “{a}” and “{b}”",
+  "发送给「{a}」「{b}」等 {n} 台设备": {
     "one": "Send to “{a}”, “{b}” and {n} device",
     "other": "Send to “{a}”, “{b}” and {n} devices"
   },
@@ -76,25 +76,24 @@
   "对方拒绝": "Declined by the peer",
   "失败：{reason}": "Failed: {reason}",
   "未知原因": "unknown reason",
-  "已取消推送": "Push cancelled",
-  "推送失败": "Push failed",
-  "已推送给 {n} 台设备": {
+  "已取消发送": "Send cancelled",
+  "发送失败": "Send failed",
+  "已发送给 {n} 台设备": {
     "one": "Sent to {n} device",
     "other": "Sent to {n} devices"
   },
-  "推送未成功：{reason}": "Push failed: {reason}",
+  "发送未成功：{reason}": "Send failed: {reason}",
   "全部失败": "all failed",
-  "推送完成：成功 {done} · 失败 {failed}": "Push finished: {done} done · {failed} failed",
-  "「{name}」不在网上，推送未发送": "“{name}” is offline; nothing was pushed",
-  "所选设备都不在网上，推送未发送": "None of the selected devices are online; nothing was pushed",
-  "推送到{targets}": "Send to {targets}",
+  "发送完成：成功 {done} · 失败 {failed}": "Send finished: {done} done · {failed} failed",
+  "「{name}」不在网上，文件未发送": "“{name}” is offline; file not sent",
+  "所选设备都不在网上，文件未发送": "None of the selected devices are online; file not sent",
+  "发送到{targets}": "Send to {targets}",
   "文件与文件夹都可以选，双击文件夹进入，选中项跨目录累积；已选项目在底部角标里可查看、逐项取消或全部取消。同一份内容会分别发给每台设备：已配对且长连接在线的直接收，已配对但没连的看对方开关，其余各自点同意；进度与成败都记在右下角那张卡片上。": "Pick files and folders together; double-click a folder to open it, and selections accumulate across folders. Review, remove items or clear all from the badge at the bottom. The same content goes to every device: paired devices with a live link receive it directly, paired devices without one follow their auto-receive switch, everyone else approves it; progress and results are shown on the card in the bottom-right corner.",
   "文件与文件夹都可以选，双击文件夹进入，选中项跨目录累积；已选项目在底部角标里可查看、逐项取消或全部取消。同一份内容会分别发给每台设备：已配对且长连接在线的直接收，已配对但没连的看对方开关，其余各自点同意；离线的设备会先排队，等它上线再发；进度与成败都记在右下角那张卡片上。": "Pick files and folders together; double-click a folder to open it, and selections accumulate across folders. Review, remove items or clear all from the badge at the bottom. The same content goes to every device: paired devices with a live link receive it directly, paired devices without one follow their auto-receive switch, everyone else approves it; offline devices wait in a queue and are sent once they come online; progress and results are shown on the card in the bottom-right corner.",
-  "推送到 {n} 台设备": {
+  "发送到 {n} 台设备": {
     "one": "Send to {n} device",
     "other": "Send to {n} devices"
   },
-  "推送": "Push",
   "「{name}」": "“{name}”",
   "「{a}」「{b}」": "“{a}” and “{b}”",
   "「{a}」「{b}」等 {n} 台设备": {
@@ -136,11 +135,11 @@
   "等待「{name}」确认配对": "Waiting for “{name}” to confirm pairing",
   "「{name}」请求建立长连接": "“{name}” requests a live connection",
   "等待「{name}」同意连接": "Waiting for “{name}” to accept the connection",
-  "收到「{name}」的推送（{n} 项）": {
+  "收到「{name}」发来的文件（{n} 项）": {
     "one": "Incoming from “{name}” ({n} item)",
     "other": "Incoming from “{name}” ({n} items)"
   },
-  "已收到「{name}」的推送（{n} 项）": {
+  "已收到「{name}」发来的文件（{n} 项）": {
     "one": "Received from “{name}” ({n} item)",
     "other": "Received from “{name}” ({n} items)"
   },
@@ -152,14 +151,14 @@
     "one": "Receive failed ({n} item)",
     "other": "Receive failed ({n} items)"
   },
-  "收到「{name}」的推送（目录）": "Incoming folder from “{name}”",
-  "收到「{name}」的推送（文件）": "Incoming file from “{name}”",
-  "已收到「{name}」的推送（目录）": "Received folder from “{name}”",
-  "已收到「{name}」的推送（文件）": "Received file from “{name}”",
+  "收到「{name}」发来的文件夹": "Incoming folder from “{name}”",
+  "收到「{name}」发来的文件": "Incoming file from “{name}”",
+  "已收到「{name}」发来的文件夹": "Received folder from “{name}”",
+  "已收到「{name}」发来的文件": "Received file from “{name}”",
   "正在接收 · {name}": "Receiving · {name}",
   "接收失败 · {name}": "Receive failed · {name}",
-  "注意：它自称是本机已配对的设备，却没带上本机发给它的凭据（它重新装过 / 解除过配对？）。接收即按它现在这个地址重新配对。接受后两台设备互为「已配对」（互相交换凭据），之后就能建立长连接、互相推送；60 秒内未处理自动作废。": "Note: it claims to be a device already paired with this one, but it didn't present the credential this device issued to it (reinstalled, or unpaired?). Accepting pairs it again at its current address. Once accepted, both devices become “paired” (exchanging credentials) and can open a live connection and push to each other; the invite expires after 60 seconds.",
-  "接受后两台设备互为「已配对」（互相交换凭据），之后就能建立长连接、互相推送；60 秒内未处理自动作废。": "Once accepted, both devices become “paired” (exchanging credentials) and can then open a live connection and push to each other; the invite expires after 60 seconds.",
+  "注意：它自称是本机已配对的设备，却没带上本机发给它的凭据（它重新装过 / 解除过配对？）。接收即按它现在这个地址重新配对。接受后两台设备互为「已配对」（互相交换凭据），之后就能建立长连接、互相发送文件；60 秒内未处理自动作废。": "Note: it claims to be a device already paired with this one, but it didn't present the credential this device issued to it (reinstalled, or unpaired?). Accepting pairs it again at its current address. Once accepted, both devices become “paired” (exchanging credentials) and can open a live connection and send files to each other; the invite expires after 60 seconds.",
+  "接受后两台设备互为「已配对」（互相交换凭据），之后就能建立长连接、互相发送文件；60 秒内未处理自动作废。": "Once accepted, both devices become “paired” (exchanging credentials) and can then open a live connection and send files to each other; the invite expires after 60 seconds.",
   "已把邀请推到「{name}」：它在自己的通知里点「接收」即配对成功。60 秒内没人处理自动作废。": "Invite sent to “{name}”: pairing completes once it taps Accept in its own notifications. Expires after 60 seconds.",
   "接受后「{name}」会与本机建立长连接（实时通道：共享项变更自动广播、消息即时送达）。60 秒内没人处理自动作废。": "Once accepted, “{name}” opens a live connection to this device (real-time channel: share changes broadcast automatically, messages arrive instantly). Expires after 60 seconds.",
   "已把连接请求发给「{name}」：它在自己的通知里点「接受」即建立长连接。60 秒内没人处理自动作废。": "Connection request sent to “{name}”: it opens a live connection once it taps Accept in its own notifications. Expires after 60 seconds.",
@@ -215,7 +214,7 @@
   "BeyondCompare 启动失败：{error}": "Couldn't start BeyondCompare: {error}",
   "开始向「{name}」传输": "Started transferring to “{name}”",
   "「{name}」已同意接收，开始传输": "“{name}” accepted — transfer started",
-  "推送邀请已作废：{reason}": "Push invite expired: {reason}",
+  "文件接收邀请已作废：{reason}": "File invite expired: {reason}",
   "接收没能开始：{reason}": "Receiving couldn't start: {reason}",
   "已收到文件": "File received",
   "配对邀请已作废：{reason}": "Pairing invite expired: {reason}",
@@ -250,7 +249,7 @@
     "one": "Skipped {n} item (link / unreadable)",
     "other": "Skipped {n} items (links / unreadable)"
   },
-  "取消推送给「{name}」": "Cancel the push to “{name}”",
+  "取消发送给「{name}」": "Cancel sending to “{name}”",
   "取消这一台（其余几台照常）": "Cancel just this device (the others continue)",
   "还有 {n} 台 ▾": {
     "one": "{n} more device ▾",
@@ -274,7 +273,7 @@
   "端口（留空自动扫描）": "Port (empty = auto-scan)",
   "添加并配对": "Add and pair",
   "设备备注": "Device note",
-  "备注是你给这台设备起的名字，只保存在本机（config.toml），不会发给对端，也不改对方自己的设备名。设好之后局域网设备列表那一行显示成「备注(设备名)」，其余地方（会话列表与标题、标签栏、收件人选择框、推送卡与通知）只写备注本身；名字太长时把鼠标放上去能看全。备注跟着设备走，不跟地址走 —— 换网段、重新配对之后它还在；留空保存即清除。": "A note is the name you give this device. It is stored only on this device (config.toml), is never sent to the peer, and doesn't change the peer's own device name. Once set, the device list shows “note(device name)”, while everywhere else (conversation list and titles, tab bar, recipient picker, push cards and notifications) shows just the note; hover a long name to see it in full. A note belongs to the device, not the address — it survives subnet changes and re-pairing. Save with an empty field to clear it.",
+  "备注是你给这台设备起的名字，只保存在本机（config.toml），不会发给对端，也不改对方自己的设备名。设好之后局域网设备列表那一行显示成「备注(设备名)」，其余地方（会话列表与标题、标签栏、收件人选择框、文件卡片与通知）只写备注本身；名字太长时把鼠标放上去能看全。备注跟着设备走，不跟地址走 —— 换网段、重新配对之后它还在；留空保存即清除。": "A note is the name you give this device. It is stored only on this device (config.toml), is never sent to the peer, and doesn't change the peer's own device name. Once set, the device list shows “note(device name)”, while everywhere else (conversation list and titles, tab bar, recipient picker, file cards and notifications) shows just the note; hover a long name to see it in full. A note belongs to the device, not the address — it survives subnet changes and re-pairing. Save with an empty field to clear it.",
   "当前设备名：{name}": "Current device name: {name}",
   "备注": "Note",
   "例如：客厅台式机": "e.g. Living room desktop",
@@ -315,6 +314,12 @@
   "对端已更新「{name}」，本地也有修改；写回会冲突": "The peer updated “{name}” and you have local changes too; writing back will conflict",
   "刷新本地副本「{name}」失败：{error}": "Couldn't refresh the local copy of “{name}”: {error}",
   "操作失败：{error}": "Operation failed: {error}",
+  "重命名…": "Rename…",
+  "重命名共享项失败：{error}": "Couldn't rename shared item: {error}",
+  "只改显示名，不会重命名本机上的文件或文件夹。": "Only changes the display name; files and folders on this device are not renamed.",
+  "更新记录": "Update history",
+  "查看本机与对端对这项共享内容的修改记录。": "View local and peer change history for this shared item.",
+  "查看这一项的修改记录。": "View update history for this item.",
   "更新记录…": "Update history…",
   "更新记录：{name}": "Update history: {name}",
   "共享项根目录": "Share root",
@@ -327,7 +332,7 @@
   "返回目录": "Back to folder",
   "本机": "This device",
   "对端": "Peer",
-  "创建": "Created",
+  "新建": "Created",
   "修改": "Modified",
   "关闭": "Close",
   "对端文件已变化": "the peer's file has changed",

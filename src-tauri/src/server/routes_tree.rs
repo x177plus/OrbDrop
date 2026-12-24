@@ -166,14 +166,20 @@ pub async fn tree_handler(
                 )
             })?
     };
+    let Some(access) = caller.access_to(&state, &share) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("Share '{}' not found", share_id),
+        ));
+    };
     // 语法非法（`..`、绝对路径等）是明确的 403；隐藏/内部临时路径才按“不存在”回 404。
     if !crate::server::safe_relative_share_path(rel_path) {
         return Err((StatusCode::FORBIDDEN, "Path access denied".into()));
     }
-    if !crate::server::share_rel_path_visible(rel_path, share.include_hidden) {
+    if !crate::server::share_rel_path_visible(rel_path, access.include_hidden) {
         return Err((StatusCode::NOT_FOUND, "Path not found".into()));
     }
 
-    let entries = list_entries(&share.path, rel_path, share.include_hidden).await?;
+    let entries = list_entries(&share.path, rel_path, access.include_hidden).await?;
     Ok(Json(TreeResponse { entries }))
 }

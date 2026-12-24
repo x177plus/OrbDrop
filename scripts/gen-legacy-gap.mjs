@@ -25,6 +25,9 @@ const CSS_PATH = path.join(ROOT, "src/mobile/mobile.css");
 const OUT_PATH = path.join(ROOT, "static/legacy-gap.css");
 const GENERATED_BY = "scripts/gen-legacy-gap.mjs";
 
+/** 统一按 LF 比较/生成，避免 Windows 检出的 CRLF 被当成内容漂移。 */
+const normalizeEol = (s) => String(s).replace(/\r\n?/g, "\n");
+
 /** 剥注释但**保留换行**（行号与逐行判断才不跑偏）。 */
 const stripComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
 
@@ -62,7 +65,7 @@ const splitTopLevel = (v) => {
 
 /** 从 `mobile.css` 正文里抽出所有"flex 容器 + gap"的规则。 */
 export function collect(source) {
-  const text = stripComments(source);
+  const text = stripComments(normalizeEol(source));
   const rules = [];
   const notes = [];
   const keep = []; // 应用里"故意的外边距"，生成时原样再声明一遍（见下面 render）
@@ -170,7 +173,7 @@ const next = render(collected);
 if (process.argv[1] && import.meta.url.endsWith(path.basename(process.argv[1]))) {
   if (process.argv.includes("--check")) {
     const current = fs.existsSync(OUT_PATH) ? fs.readFileSync(OUT_PATH, "utf8") : "";
-    if (current !== next) {
+    if (normalizeEol(current) !== normalizeEol(next)) {
       console.error(`✗ ${path.relative(ROOT, OUT_PATH)} 与 mobile.css 不同步：请运行 \`npm run legacy:gen\``);
       process.exit(1);
     }

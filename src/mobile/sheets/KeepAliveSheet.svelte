@@ -142,6 +142,25 @@
         {/if}
       </div>
 
+      {#if keepAlive && (keepAlive.backgroundRestricted || keepAlive.powerSaveMode)}
+        <div class="srow">
+          <div class="srow-top">
+            <span class="slabel">{t("系统当前限制")}</span>
+            <span class="slabel side tone-warn">
+              {keepAlive.backgroundRestricted ? t("后台活动受限") : t("省电模式")}
+            </span>
+          </div>
+          <p class="shelp">
+            {keepAlive.backgroundRestricted
+              ? t("系统已限制 OrbDrop 的后台活动：到「应用信息 → 电池 → 不受限制」里解除，否则熄屏后会对端显示离线。")
+              : t("系统正处在省电模式，后台网络可能被延迟；需要持续在线时请关闭省电模式或把 OrbDrop 加入电池优化白名单。")}
+          </p>
+          <button class="btn btn-primary btn-sm" type="button" onclick={() => void allowBackground()}>
+            {t("允许后台运行")}
+          </button>
+        </div>
+      {/if}
+
       <div class="srow">
         <div class="srow-top">
           <span class="slabel">{t("自启动 / 关联启动 / 后台活动")}</span>

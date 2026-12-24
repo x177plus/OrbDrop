@@ -1684,9 +1684,8 @@ mod tests {
     async fn open_refuses_to_target_ourselves_or_loopback() {
         let config = crate::config::test_config();
         let own_id = config.device_id.clone();
-        let config_path =
-            std::env::temp_dir().join(format!("orbdrop_relay_cfg_{}.toml", uuid::Uuid::new_v4()));
-        let state = Arc::new(AppState::new(config, config_path));
+        let cfg = crate::test_support::TestFile::new("relay_cfg", "config.toml");
+        let state = Arc::new(AppState::new(config, cfg.pathbuf()));
         let from: StdIpAddr = "192.0.2.10".parse().unwrap();
 
         let err = match open(&state, &own_id, from, "some-other-device", None, false).await {
@@ -1778,12 +1777,8 @@ mod tests {
     }
 
     fn memory_state(own_id: &str) -> Arc<AppState> {
-        let dir = std::env::temp_dir().join(format!(
-            "orbdrop_relay_self_{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        Arc::new(AppState::new(
+        let dir = crate::test_support::TestDir::new("relay_self");
+        let state = AppState::new(
             crate::config::Config {
                 device_id: own_id.into(),
                 device_name: "OWN".into(),
@@ -1791,7 +1786,9 @@ mod tests {
                 ..Default::default()
             },
             dir.join("config.toml"),
-        ))
+        );
+        state.hold_test_dir(dir);
+        Arc::new(state)
     }
 
     /// 池里留着本机自己的 id/地址（旧配置 / 对端推回来的记录）时，选路永远不把自己当中转：

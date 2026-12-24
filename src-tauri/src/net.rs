@@ -160,14 +160,13 @@ pub struct Identity {
 }
 
 pub(crate) fn identity_path() -> PathBuf {
-    // 同 `credential::vault_path`：库内测试走临时文件、且**按线程**分一个（测试并行，
-    // 而"身份文件已存在就不能重新生成"这类用例会真的写它）。集成测试各自把
-    // `ORBDROP_DATA_DIR` 指到临时目录。
+    // 同 `credential::vault_path`：库内测试归入进程级共享测试根目录（随机后缀、退出清理），
+    // 且**按线程**分一个（测试并行，而"身份文件已存在就不能重新生成"这类用例会真的写它）。
+    // 集成测试各自把 `ORBDROP_DATA_DIR` 指到临时目录。
     #[cfg(test)]
     {
-        return std::env::temp_dir().join(format!(
-            "unit_{}_{:?}_{IDENTITY_FILE}",
-            std::process::id(),
+        return crate::test_support::unit_root().join(format!(
+            "unit_{:?}_{IDENTITY_FILE}",
             std::thread::current().id()
         ));
     }

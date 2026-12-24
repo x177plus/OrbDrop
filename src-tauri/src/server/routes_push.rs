@@ -123,7 +123,7 @@ where
     impl<'de> Visitor<'de> for FilesVisitor {
         type Value = Vec<FileEntry>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("推送文件清单数组")
+            f.write_str("文件清单数组")
         }
         fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
         where
@@ -305,7 +305,7 @@ pub async fn push_invite_handler(
     if !paired && !crate::server::allow_public_invite(addr.ip()) {
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
-            "推送邀请过于频繁，请稍后再试".into(),
+            "文件发送过于频繁，请稍后再试".into(),
         ));
     }
     // 信任等级：已配对 + 长连接在线 = 直接收（与共享项写入同一级）；已配对但当前没连 =
@@ -415,7 +415,7 @@ pub async fn push_invite_handler(
             crate::transfer::push_job::InsertInviteResult::Rejected => {
                 return Err((
                     StatusCode::TOO_MANY_REQUESTS,
-                    "接收队列已满，暂时不能接收新的推送".into(),
+                    "接收队列已满，暂时不能接收新的文件".into(),
                 ));
             }
         }
@@ -443,7 +443,7 @@ pub async fn push_invite_handler(
             }
             crate::transfer::push_job::InsertInviteResult::Rejected => Err((
                 StatusCode::TOO_MANY_REQUESTS,
-                "接收队列已满，暂时不能接收新的推送".into(),
+                "接收队列已满，暂时不能接收新的文件".into(),
             )),
         };
     }
@@ -461,7 +461,7 @@ pub async fn push_invite_handler(
         crate::transfer::push_job::InsertInviteResult::Rejected => {
             return Err((
                 StatusCode::TOO_MANY_REQUESTS,
-                "接收队列已满，暂时不能接收新的推送".into(),
+                "接收队列已满，暂时不能接收新的文件".into(),
             ));
         }
     }
@@ -530,7 +530,7 @@ pub async fn push_upload_invite_handler(
     // **不用 404**：404 留给"对面根本没有这条路由"（老版本），否则发送方分不清
     // "共享项没了"与"对方版本太旧"。错误详情只记本机日志 —— 它可能带着共享方的真实
     // 磁盘路径，不该回给对端。
-    let share_name = crate::transfer::validate_upload_dest(&state, &dest).map_err(|reason| {
+    let share_name = crate::transfer::validate_upload_dest(&state, &dest, &caller).map_err(|reason| {
         warn!(%invite_id, %reason, "上传邀请被拒：目标共享项不可用");
         if reason.contains("只读") {
             (
@@ -610,7 +610,7 @@ pub async fn push_upload_invite_handler(
         crate::transfer::push_job::InsertInviteResult::Rejected => {
             return Err((
                 StatusCode::TOO_MANY_REQUESTS,
-                "接收队列已满，暂时不能接收新的推送".into(),
+                "接收队列已满，暂时不能接收新的文件".into(),
             ));
         }
     }
@@ -700,7 +700,7 @@ pub async fn push_report_handler(
                 .map(|inv| inv.sender.id.clone());
             match pending {
                 Some(id) => id,
-                None => return Err((StatusCode::GONE, "推送不存在或已取消".to_string())),
+                None => return Err((StatusCode::GONE, "文件发送不存在或已取消".to_string())),
             }
         }
     };
@@ -759,12 +759,12 @@ pub async fn push_download_handler(
         match state.push.download_target(id, file_path) {
             // 这条推送已经被发送方取消 / 传完了。
             DownloadTarget::Missing => {
-                return Err((StatusCode::GONE, "推送不存在或已取消".into()));
+                return Err((StatusCode::GONE, "文件发送不存在或已取消".into()));
             }
             // `path` 是清单里的相对路径：清单里没有的取不到 —— 越界路径（`../` 之类）
             // 自然也不在表里，因为这张表是发送方按自己选中的那些源建的。
             DownloadTarget::NotInManifest => {
-                return Err((StatusCode::NOT_FOUND, "文件不在这次推送里".into()));
+                return Err((StatusCode::NOT_FOUND, "文件不在这次发送里".into()));
             }
             DownloadTarget::Found {
                 path,
@@ -848,10 +848,10 @@ pub async fn push_stream_handler(
     };
     let (peer_paired, peer_id) = match state.push.download_target(&req.id, &first.path) {
         DownloadTarget::Missing => {
-            return Err((StatusCode::GONE, "推送不存在或已取消".into()));
+            return Err((StatusCode::GONE, "文件发送不存在或已取消".into()));
         }
         DownloadTarget::NotInManifest => {
-            return Err((StatusCode::NOT_FOUND, "文件不在这次推送里".into()));
+            return Err((StatusCode::NOT_FOUND, "文件不在这次发送里".into()));
         }
         DownloadTarget::Found {
             peer_paired,
@@ -952,12 +952,10 @@ mod tests {
     use std::sync::Arc;
 
     fn state() -> Arc<AppState> {
-        let dir = std::env::temp_dir().join(format!("orbdrop_push_rep_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Arc::new(AppState::new(
-            crate::config::test_config(),
-            dir.join("config.toml"),
-        ))
+        let dir = crate::test_support::TestDir::new("push_rep");
+        let state = AppState::new(crate::config::test_config(), dir.join("config.toml"));
+        state.hold_test_dir(dir);
+        Arc::new(state)
     }
 
     fn json_request(body: &impl serde::Serialize) -> Request {
@@ -1114,8 +1112,7 @@ mod tests {
     #[tokio::test]
     async fn upload_invite_needs_a_paired_token_a_live_link_and_a_visible_share() {
         let st = state();
-        let root =
-            std::env::temp_dir().join(format!("orbdrop_upload_route_{}", uuid::Uuid::new_v4()));
+        let root = crate::test_support::TestDir::new("upload_route");
         let share_root = root.join("share");
         std::fs::create_dir_all(&share_root).unwrap();
         st.config.lock().shares.push(crate::config::ShareItem {
@@ -1126,6 +1123,7 @@ mod tests {
             broadcast_enabled: true,
             include_hidden: false,
             allow_write_back: true,
+            peer_access: None,
         });
         crate::credential::set_peer_credential("peer-up", "tok-upload", &"d".repeat(64)).unwrap();
 

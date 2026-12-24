@@ -768,9 +768,8 @@ mod tests {
     async fn uuid_announcement_falls_back_to_the_certificate() {
         let mut config = crate::config::test_config();
         config.localsend_enabled = true;
-        let config_path =
-            std::env::temp_dir().join(format!("orbdrop_ls_disc_{}.toml", uuid::Uuid::new_v4()));
-        let state = Arc::new(AppState::new(config, config_path));
+        let cfg = crate::test_support::TestFile::new("ls_disc", "config.toml");
+        let state = Arc::new(AppState::new(config, cfg.pathbuf()));
         let port = crate::server::start_server_loopback(state.clone(), 4400)
             .await
             .expect("server start");
@@ -847,13 +846,8 @@ mod tests {
     fn announcement_uses_the_advertised_port() {
         let mut config = crate::config::test_config();
         config.localsend_enabled = true;
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!(
-                "orbdrop_ls_announce_{}.toml",
-                uuid::Uuid::new_v4()
-            )),
-        ));
+        let cfg = crate::test_support::TestFile::new("ls_announce", "config.toml");
+        let state = Arc::new(AppState::new(config, cfg.pathbuf()));
         state.server_port.store(3890, Ordering::SeqCst);
         state.localsend.port.store(53317, Ordering::SeqCst);
 

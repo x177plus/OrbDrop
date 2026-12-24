@@ -3,13 +3,18 @@
   import { getDevices, loadDevices, deviceState, deviceInteractionChip, needsRepair, deviceDisplayName, deviceShortName, unicastBlockedTip, isLocalOnline, connectionHelpVisible, showConnectionHelp, hideConnectionHelp } from '$lib/stores/devices.svelte';
   import { connectPeer, disconnectPeer } from '$lib/api';
   import * as chat from '$lib/stores/chat.svelte';
-  import Hint from '$lib/components/Hint.svelte';
+  import Icon from '$lib/components/Icon.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import ConnectionHelp from '$lib/components/ConnectionHelp.svelte';
   import { onMount, tick } from 'svelte';
   import { t } from '$lib/i18n.svelte';
-  import { matchesSearch } from '$lib/search';
+  import { joinSearchText } from '$lib/search';
+  import { createSectionSearch, filterBySearch } from '$lib/sectionSearch.svelte';
+  import SectionSearchButton from '$lib/components/SectionSearchButton.svelte';
+  import SectionSearchRow from '$lib/components/SectionSearchRow.svelte';
   import { roving } from '$lib/roving';
+  import { LIST_PAGE_SIZE, focusAfterMore } from '$lib/listPage';
+  import { ensurePeerShares, getPeerSharesState } from '$lib/stores/peers.svelte';
 
   let {
     onToast,
@@ -39,19 +44,54 @@
    * （大小写不敏感）。空串 / 纯空白 = 不过滤。
    *
    * 只过滤显示，不动数据：右键菜单与动作处理都按 `devices` 查表，筛只是少画几行。
+   * 搜索入口与文件页三处共用同一套交互/样式（`createSectionSearch` + `.ua-dev-search-*`）。
    */
-  let query = $state('');
-  let filtered = $derived.by(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return devices;
-    return devices.filter((d) => matchesSearch(deviceDisplayName(d), q) || `${d.ip}:${d.port}`.toLowerCase().includes(q));
+  const search = createSectionSearch({ count: () => devices.length, shortcut: true });
+  /** Ctrl+F / ⌘F 由 App 协调：展开并聚焦设备搜索；低于阈值返回 false 交给 App 回退。 */
+  export async function openSearch(): Promise<boolean> {
+    if (!search.canSearch) return false;
+    await search.openSearch();
+    return true;
+  }
+  let filtered = $derived(
+    filterBySearch(devices, search.query, (d) =>
+      joinSearchText([deviceDisplayName(d), `${d.ip}:${d.port}`]),
+    ),
+  );
+  let listLimit = $state(LIST_PAGE_SIZE);
+  const shownFiltered = $derived(filtered.slice(0, listLimit));
+  const remainingDevices = $derived(Math.max(0, filtered.length - listLimit));
+  $effect(() => {
+    for (const d of shownFiltered) {
+      if (d.transport !== 'localsend' && d.paired && d.online && d.connected) ensurePeerShares(d.id);
+    }
   });
+  /** 对端共享项数量：已连接且清单已加载才显示（与手机端 `peerShareCount` 同一口径）。 */
+  function shareCount(d: PeerDevice): number {
+    if (d.transport === 'localsend' || !d.connected) return 0;
+    const st = getPeerSharesState(d.id);
+    return st.loaded && !st.error ? st.items.length : 0;
+  }
+  $effect(() => {
+    void search.query;
+    listLimit = LIST_PAGE_SIZE;
+  });
+
+  async function showMoreDevices(e: MouseEvent) {
+    const button = e.currentTarget as HTMLButtonElement;
+    const scope = button.closest('.device-list');
+    const hadFocus = document.activeElement === button;
+    const start = shownFiltered.length;
+    listLimit = Math.min(filtered.length, listLimit + LIST_PAGE_SIZE);
+    if (!hadFocus) return;
+    await focusAfterMore(scope, '.d-open', start);
+  }
 
   /** 筛选时换成"匹配 x / 共 y 台"：一眼看出是筛剩这么多，而不是设备真的只有这么几台。 */
   let devCountStr = $derived(
-    query.trim()
+    search.query.trim()
       ? t('匹配 {matched} / {total} 台', { matched: filtered.length, total: devices.length })
-      : t('{total} 台', { total: devices.length })
+      : t('{total} 台', { total: devices.length }),
   );
 
   function deviceInitial(name: string): string {
@@ -80,7 +120,7 @@
     }
   }
   $effect(() => {
-    void filtered.map((d) => deviceDisplayName(d)).join('\u0000');
+    void shownFiltered.map((d) => deviceDisplayName(d)).join('\u0000');
     void tick().then(markClipped);
   });
 
@@ -246,31 +286,26 @@
 {/if}
 
 <div class="list-label dev-label">
-  <span class="ll-name"><span class="ll-text">{t('已发现设备')}</span><Hint>
-    <p>
-      {t('设备名与图标：正常显示=在线，置灰=离线。设备名旁的状态胶囊显示交互状态（长连接 / 已配对 / 未配对 / 重连中 / 需配对），行尾只放动作：配对 / 重配 / 连接 / 断开 / 解除。悬停可看每档的原因与下一步。')}
-      {t('点击设备行或「发消息」按钮都能打开与这台设备的会话 —— 消息长连接优先、HTTP 兜底：已配对的不点「连接」也能收发，未配对设备也能收能发（对端名字是它自报的）；对端不在网上时那条消息排着队，它一上线就自动发出去（界面那一刻写「等待发送」）；已配对设备点「连接」建立长连接（配对本身不建链）；处于长连接的设备会自动收到你拖入悬浮球文件的广播，无需逐条操作；关机时连着长连接的设备，下次启动 OrbDrop 时会自动接回来（点过「断开」的不会）。')}
-      {t('已配对但离线的设备排在列表下方（在线的在上），可以「解除配对」—— 解除是本机动作，不需要对方在线。')}
-      {t('推送在会话里（输入框左边那颗「＋」）：选文件发过去就是推送 —— 一对一发给这一台；「群发」那条会话里同样有那颗「＋」，一次发给名单上的所有设备（各自邀请、各自进度）。上面的新建会话一次选几台、选模式：单向群发是每台各自收到一条单独消息，共享群聊是所有人的同一条消息流（收到邀请的人点「加入」才算入群）；群那条会话里也有那颗「＋」，按名册逐台推过去。')}
-      {t('搜索框只在这里筛显示（显示名或 IP），不影响长连接与消息。')}
-      {t('右键设备行可以「修改备注」：备注只存在本机（对端看不到），设好之后这一行显示成「备注(设备名)」—— 其余地方（会话、标签栏、收件人选择框…）只写备注本身；名字太长时悬停能看到完整的。')}
-    </p>
-  </Hint></span>
-  <span class="ua-dev-right">
-  {#if devices.length > 0}
-    <input
-      class="dev-search ua-dev-search"
-      type="search"
-      bind:value={query}
-      placeholder={t('搜索名称 / IP')}
-      aria-label={t('搜索局域网设备（设备名或 IP）')}
-      autocomplete="off"
-      autocapitalize="off"
-      spellcheck="false"
-    />
-  {/if}
-  <span class="num" id="devCount">{devCountStr}</span>
+  <span class="ll-name">
+    <span class="ll-text">{t('已发现设备')}</span>
+    {#if search.canSearch}
+      <SectionSearchButton
+        {search}
+        label={t('搜索局域网设备（设备名或 IP）')}
+        controls="devSearchRow"
+        keyshortcuts="Control+F /"
+      />
+    {/if}
   </span>
+  <span class="ua-dev-right">
+    <span class="num" id="devCount">{devCountStr}</span>
+  </span>
+  <SectionSearchRow
+    {search}
+    id="devSearchRow"
+    placeholder={t('搜索名称 / IP')}
+    label={t('搜索局域网设备（设备名或 IP）')}
+  />
 </div>
 
 {#if devices.length === 0}
@@ -283,18 +318,18 @@
   <!-- 设备在、只是没匹配上：别摆"还没有已配对设备"那张空态（会像是设备丢了）。 -->
   <EmptyState
     icon="devices"
-    title={t('没有匹配「{query}」的设备', { query: query.trim() })}
+    title={t('没有匹配「{query}」的设备', { query: search.query.trim() })}
     sub={t('搜索只匹配设备名与 IP（{n} 台都没命中）。', { n: devices.length })}
   >
     {#snippet children()}
-      <button class="btn btn-secondary btn-sm" onclick={() => (query = '')}>{t('清除搜索')}</button>
+      <button class="btn btn-secondary btn-sm" onclick={() => search.clearKeepFocus()}>{t('清除搜索')}</button>
     {/snippet}
   </EmptyState>
 {:else}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <ul class="ua-card ua-list device-list" id="deviceList" bind:this={listEl} onclick={handleDeviceAction} use:roving={{ mode: 'list' }}>
-    {#each filtered as d (d.id)}
+    {#each shownFiltered as d (d.id)}
       <!-- 交互状态判据与状态点同源（`stores/devices` 的 `deviceState`）：行尾按钮/「重连中」只看它。 -->
       {@const st = deviceState(d)}
       {@const chip = deviceInteractionChip(d)}
@@ -305,6 +340,7 @@
       {@const notice = noticeCount?.(d.id) ?? 0}
       {@const pending = unread + notice}
       {@const ls = d.transport === 'localsend'}
+      {@const shares = shareCount(d)}
       <li
         class="device-row"
         class:online={d.online}
@@ -345,9 +381,20 @@
             </span>
             <span class="d-meta">
               <!-- 第二行：地址 + LocalSend 协议徽标 + 交互状态胶囊（靠右）。 -->
-              <span class="d-ip">{addressLabel(d)}</span>
+              <span class="d-ip" class:num={!!(d.ip && d.port)}>{addressLabel(d)}</span>
               {#if ls}
                 <span class="ls-badge" title="LocalSend">LS</span>
+              {/if}
+              {#if shares > 0}
+                <span
+                  class="d-share-summary"
+                  title={t('共享 {n} 项', { n: shares })}
+                  aria-label={t('共享 {n} 项', { n: shares })}
+                >
+                  <Icon name="folder" />
+                  <span class="d-share-num num">{shares}</span>
+                  <span class="d-share-full">{t('共享 {n} 项', { n: shares })}</span>
+                </span>
               {/if}
               {#if chip}
                 <span class="state-chip {chip.tone}" title={linkHint(d) || chip.label}>
@@ -383,5 +430,12 @@
         </div>
       </li>
     {/each}
+    {#if remainingDevices > 0}
+      <li class="list-more">
+        <button class="btn btn-ghost btn-sm tree-more-btn" type="button" tabindex="-1" data-roving-row onclick={(e) => void showMoreDevices(e)}>
+          {t('显示更多（还有 {n} 项）', { n: remainingDevices })}
+        </button>
+      </li>
+    {/if}
   </ul>
 {/if}

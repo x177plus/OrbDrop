@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { ShareItem, AppSettings, PeerDevice, PeerShareItem, TreeEntry, PushInvite, PushBatch, BcTarget, BcStatus, DragOutSource, DragTicket, FsDrive, FsListing, LocalPick, PickerFavorite, PickedFile, InstalledApp, ChatFileMsg, ChatQuote, ChatSnapshot, InboxEntry, SavedFile, RelayTraffic, UpdateState, KeepAliveState, OpenedPage, NotifyState, LocalSendStatus, ShortcutStatus, FirewallStatus, AndroidShareState, AndroidShareRoot, AndroidShareListing, ShareUpdateEntry, StickerItem, StickerSearch, StickerSync, StickerFetch, StickerAddInput, BlockedPeer } from './types';
+import type { ShareItem, SharePeerGrant, AppSettings, PeerDevice, PeerShareItem, TreeEntry, PushInvite, PushBatch, BcTarget, BcStatus, DragOutSource, DragTicket, FsDrive, FsListing, LocalPick, PickerFavorite, PickedFile, InstalledApp, ChatFileMsg, ChatQuote, ChatSnapshot, ChatExportResult, InboxEntry, InboxChild, SavedFile, RelayTraffic, UpdateState, KeepAliveState, OpenedPage, NotifyState, LocalSendStatus, ShortcutStatus, FirewallStatus, AndroidShareState, AndroidShareRoot, AndroidShareListing, ShareUpdateEntry, StickerItem, StickerSearch, StickerSync, StickerFetch, StickerAddInput, BlockedPeer } from './types';
 import type { ScreenMetrics, ScreenRect } from './orbLayout';
 
 // Share management
@@ -29,23 +29,32 @@ export function renameShare(shareId: string, name: string): Promise<void> {
   return invoke('rename_share', { shareId, name });
 }
 
+/** 按给定 id 顺序重排本机共享项（拖拽排序）；对端顺序跟随共享方数组顺序。 */
+export function reorderShares(shareIds: string[]): Promise<void> {
+  return invoke('reorder_shares', { shareIds });
+}
+
 export function toggleBroadcast(shareId: string, enabled: boolean): Promise<void> {
   return invoke('toggle_broadcast', {
     req: { shareId, enabled },
   });
 }
 
-/** 切换共享项是否向远程面开放隐藏项（.env/.git 等）；默认关闭。 */
-export function toggleIncludeHidden(shareId: string, enabled: boolean): Promise<void> {
-  return invoke('toggle_include_hidden', {
-    req: { shareId, enabled },
-  });
-}
-
-/** 切换共享项的「允许对端写回」；关闭后对端只能浏览/下载，不能上传、删除或经 WebDAV 写回。 */
-export function toggleAllowWriteBack(shareId: string, enabled: boolean): Promise<void> {
-  return invoke('toggle_allow_write_back', {
-    req: { shareId, enabled },
+/**
+ * 整份保存共享项的「共享范围 + 权限」（共享设置弹窗每一下改动走这一条）。
+ *
+ * `peerAccess === null` = 所有设备（用 `allowWriteBack` / `includeHidden` 统一权限）；
+ * 数组 = 仅指定设备（每台自带两项权限，`[]` = 一台都没选）。未广播时也能保存，
+ * 下次开启广播才生效。
+ */
+export function setShareAccess(
+  shareId: string,
+  peerAccess: SharePeerGrant[] | null,
+  allowWriteBack: boolean,
+  includeHidden: boolean,
+): Promise<void> {
+  return invoke('set_share_access', {
+    req: { shareId, peerAccess, allowWriteBack, includeHidden },
   });
 }
 
@@ -251,10 +260,6 @@ export function forgetPeer(peerId: string): Promise<void> {
  */
 export function setDeviceRemark(peerId: string, remark: string): Promise<string | null> {
   return invoke('set_device_remark', { peerId, remark });
-}
-
-export function getPeerToken(peerId: string): Promise<string | null> {
-  return invoke('get_peer_token', { peerId });
 }
 
 /** 拉黑一台设备（F-71）：撤销本机凭据、断开链路并从设备表移除，之后其请求一律拒绝。 */
@@ -670,6 +675,22 @@ export function chatClear(peerId: string): Promise<ChatSnapshot> {
 }
 
 /**
+ * 导出一个会话的本地聊天记录（JSON / HTML，不含图片与文件本体）。
+ *
+ * `path` = 保存对话框选定的目标（桌面端）；空/null = 后端写到应用临时导出区，移动端随后
+ * 交给 `saveFileToPhone` 复制进系统共享存储。`format` 由扩展名或保存框过滤器决定。
+ */
+export function chatExport(
+  mode: 'direct' | 'broadcast' | 'group',
+  id: string,
+  path: string | null,
+  format: 'json' | 'html',
+  lang: string,
+): Promise<ChatExportResult> {
+  return invoke('chat_export', { mode, id, path, format, lang });
+}
+
+/**
  * 把一台设备的**文件消息记录**整份落盘（会话里那条文件气泡的唯一持久物）。
  *
  * **不是每条进度都写**：传输中的进度每 200ms 一跳，那是内存里的事；界面只在"能定下来"的
@@ -996,6 +1017,11 @@ export function copyText(text: string): Promise<void> {
 /** 列收件索引：只返回顶层文件/目录，子文件在展开时实时读盘。 */
 export function listInbox(): Promise<InboxEntry[]> {
   return invoke('list_inbox');
+}
+
+/** 移动端收件树：列某个收件子文件夹的一层子项。 */
+export function listInboxChildren(path: string): Promise<InboxChild[]> {
+  return invoke('list_inbox_children', { path });
 }
 
 /** 删掉收件目录里的一项文件或文件夹（后端会挡住下载目录之外的路径与根目录本身）。 */

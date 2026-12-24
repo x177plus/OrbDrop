@@ -8,6 +8,7 @@
   import RemarkDeviceSheet from "./sheets/RemarkDeviceSheet.svelte";
   import FileActionsSheet from "./sheets/FileActionsSheet.svelte";
   import ChatActionsSheet from "./sheets/ChatActionsSheet.svelte";
+  import ChatSearchSheet from "./sheets/ChatSearchSheet.svelte";
   import AppPickerSheet from "./sheets/AppPickerSheet.svelte";
   import BrowsePeerSheet from "./sheets/BrowsePeerSheet.svelte";
   import ConvoSheet from "./sheets/ConvoSheet.svelte";
@@ -17,9 +18,12 @@
   import UpdateSheet from "./sheets/UpdateSheet.svelte";
   import SharePathSheet from "./sheets/SharePathSheet.svelte";
   import ShareActionsSheet from "./sheets/ShareActionsSheet.svelte";
+  import ShareSettingsSheet from "./sheets/ShareSettingsSheet.svelte";
   import ShareEntryActionsSheet from "./sheets/ShareEntryActionsSheet.svelte";
+  import ShareHistorySheet from "./sheets/ShareHistorySheet.svelte";
   import BrowseEntryActionsSheet from "./sheets/BrowseEntryActionsSheet.svelte";
   import RenameShareSheet from "./sheets/RenameShareSheet.svelte";
+  import LocalAddressSheet from "./sheets/LocalAddressSheet.svelte";
   import ShareTargetSheet from "./sheets/ShareTargetSheet.svelte";
   import ConfirmSheet from "./sheets/ConfirmSheet.svelte";
 
@@ -44,6 +48,8 @@
   <FileActionsSheet entry={sheet.entry} {onClose} />
 {:else if sheet.kind === "chatActions"}
   <ChatActionsSheet convoKey={sheet.key} {onClose} />
+{:else if sheet.kind === "chatSearch"}
+  <ChatSearchSheet convoKey={sheet.key} {onClose} />
 {:else if sheet.kind === "appPicker"}
   <AppPickerSheet {onClose} />
 {:else if sheet.kind === "browsePeer"}
@@ -60,8 +66,21 @@
   <UpdateSheet {onClose} />
 {:else if sheet.kind === "sharePath"}
   <SharePathSheet {onClose} />
-{:else if sheet.kind === "shareActions"}
+ {:else if sheet.kind === "shareActions"}
   <ShareActionsSheet shareId={sheet.shareId} {onClose} />
+ {:else if sheet.kind === "shareSettings"}
+  <ShareSettingsSheet shareId={sheet.shareId} {onClose} />
+ {:else if sheet.kind === "shareHistory"}
+  <ShareHistorySheet
+    peerId={sheet.peerId}
+    shareId={sheet.shareId}
+    path={sheet.path}
+    name={sheet.name}
+    isDir={sheet.isDir}
+    {onClose}
+  />
+ {:else if sheet.kind === "localAddresses"}
+  <LocalAddressSheet {onClose} />
  {:else if sheet.kind === "shareEntryActions"}
   <ShareEntryActionsSheet
     shareId={sheet.shareId}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { t } from '$lib/i18n.svelte';
+  import { trapTabKey } from '$lib/focusTrap';
 
   /**
    * 桌面端的应用内确认框。
@@ -33,6 +34,7 @@
     onCancel: () => void;
   } = $props();
 
+  let dialogEl = $state<HTMLDivElement | null>(null);
   let cancelEl = $state<HTMLButtonElement | null>(null);
   let confirmEl = $state<HTMLButtonElement | null>(null);
   /** 打开前的焦点：关掉之后还给触发它的那颗按钮。 */
@@ -45,21 +47,24 @@
         (danger ? cancelEl : confirmEl)?.focus();
       });
     } else if (previousFocus) {
-      previousFocus.focus();
+      if (previousFocus.isConnected) previousFocus.focus({ preventScroll: true });
       previousFocus = null;
     }
   });
 
   $effect(() => {
     if (!open) return;
-    // Escape 挂在 window 上：焦点被 Tab 带到对话框外时，仍然与原生确认框一样能取消。
+    // Escape / Tab 挂在 window 捕获阶段：确认框开着时，Esc 只取消它，Tab 不能跑到遮罩后；
+    // 后面的会话浮层 / 收件人框也不会误以为自己该收。
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      // 捕获阶段 + stopPropagation：确认框开着时，Esc 只取消它，不再顺带关掉后面的
-      // 会话浮层 / 收件人框（那些监听在 document 冒泡阶段，先到的会以为自己该收）。
-      event.preventDefault();
-      event.stopPropagation();
-      onCancel();
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+        return;
+      }
+      trapTabKey(event, dialogEl);
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -81,6 +86,7 @@
       aria-modal="true"
       aria-label={title}
       tabindex="-1"
+      bind:this={dialogEl}
     >
       <h3>{title}</h3>
       <p class="confirm-message">{message}</p>

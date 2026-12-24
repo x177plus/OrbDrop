@@ -2,6 +2,7 @@
   import { onMount, tick, type Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   import { t } from '$lib/i18n.svelte';
+  import { trapTabKey } from '$lib/focusTrap';
 
   /**
    * 桌面端应用内弹窗的公共外壳：关闭 X、点遮罩、Esc、焦点进入/归还与 Tab 循环都在这里。
@@ -41,15 +42,6 @@
     ? document.activeElement
     : null;
 
-  function focusables(): HTMLElement[] {
-    if (!dialogEl) return [];
-    const selector =
-      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
-    return [...dialogEl.querySelectorAll<HTMLElement>(selector)].filter(
-      (el) => el.getClientRects().length > 0 && !el.hasAttribute('inert'),
-    );
-  }
-
   function onScrimPointerDown(event: PointerEvent) {
     scrimPressed = event.target === event.currentTarget;
   }
@@ -70,25 +62,7 @@
         onClose();
         return;
       }
-      if (event.key !== 'Tab') return;
-      const items = focusables();
-      if (items.length === 0) {
-        event.preventDefault();
-        dialogEl?.focus();
-        return;
-      }
-      const first = items[0];
-      const last = items[items.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey) {
-        if (active === first || !dialogEl?.contains(active)) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (active === last || !dialogEl?.contains(active)) {
-        event.preventDefault();
-        first.focus();
-      }
+      trapTabKey(event, dialogEl);
     };
     window.addEventListener('keydown', onKey, true);
     return () => {

@@ -7,7 +7,7 @@
   import * as shares from "$lib/stores/shares.svelte";
   import { openLocalShareEntry } from "../shareTree";
   import { t } from "$lib/i18n.svelte";
-  import { shareWriteAllowed } from "$lib/types";
+  import { isShareScoped, shareAccessSummary } from "$lib/shareAccess";
 
   /**
    * 本机共享项的操作表：复制下载链接 / 重命名 / 移除。
@@ -18,6 +18,12 @@
   let { shareId, onClose }: { shareId: string; onClose: () => void } = $props();
 
   const share = $derived(shares.getShares().find((s) => s.id === shareId));
+  const list = $derived(shares.getShares());
+  const index = $derived(share ? list.findIndex((s) => s.id === share.id) : -1);
+  /** 与桌面端 `ctxShareBroadcastOn` 同一判据：开播、未限定设备、本机有内网地址才给复制链接。 */
+  const canCopyLink = $derived(
+    !!share && share.broadcastEnabled && !isShareScoped(share) && !!store.getLocalAddr()?.ip,
+  );
 
   /** 共享项本身就是一个文件（例如 APK）：与行上短按同一个落点，交给系统应用打开。 */
   async function open(): Promise<void> {
@@ -38,6 +44,10 @@
       store.toast(t("先打开广播开关，其他设备才能下载"));
       return;
     }
+    if (isShareScoped(s)) {
+      store.toast(t("仅指定设备模式下不可用：下载链接不认设备，会绕过上面的范围。"));
+      return;
+    }
     try {
       const url = await api.shareDownloadUrl(s.id, "", s.name, s.isDir);
       await api.copyText(url);
@@ -55,28 +65,62 @@
     store.openSheet({ kind: "renameShare", shareId: share.id });
   }
 
-  /** 切换「包含隐藏文件」：默认关；开启后隐藏项才进入远程树/下载链接/WebDAV。 */
-  async function toggleHidden(): Promise<void> {
+  /** 打开共享设置底板：范围 + 每台设备的写回 / 隐藏文件权限。 */
+  function openSettings(): void {
+    if (!share) return;
+    store.openSheet({ kind: "shareSettings", shareId: share.id });
+  }
+
+  /** 复制共享项在手机上的绝对路径（桌面端右键「复制共享路径」同义）。 */
+  async function copyPath(): Promise<void> {
     const s = share;
     if (!s) return;
     try {
-      await shares.toggleIncludeHidden(s.id, !s.includeHidden);
-      store.toast(!s.includeHidden ? t("已开启「包含隐藏文件」") : t("已关闭「包含隐藏文件」"), "file");
+      await api.copyText(s.path);
+      store.toast(t("已复制共享路径"), "copy");
     } catch (e) {
-      store.failed(t("切换「包含隐藏文件」"), e);
+      store.failed(t("复制共享路径"), e);
     }
   }
 
-  /** 切换「允许对端写回」：关闭后对端只能浏览/下载，上传、删除与 WebDAV 写回全部拒绝。 */
-  async function toggleWriteBack(): Promise<void> {
+  function openHistory(): void {
+    if (!share) return;
+    store.openSheet({
+      kind: "shareHistory",
+      peerId: null,
+      shareId: share.id,
+      path: "",
+      name: share.name,
+      isDir: share.isDir,
+    });
+  }
+
+  async function move(delta: number): Promise<void> {
     const s = share;
     if (!s) return;
-    const next = !shareWriteAllowed(s);
+    const ids = list.map((x) => x.id);
+    const from = ids.indexOf(s.id);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
     try {
-      await shares.toggleAllowWriteBack(s.id, next);
-      store.toast(next ? t("已允许对端写回") : t("已关闭对端写回（只读）"), next ? "share" : "lock");
+      await shares.reorderShares(ids);
+      onClose();
     } catch (e) {
-      store.failed(t("切换「允许对端写回」"), e);
+      store.failed(t("移动共享项"), e);
+    }
+  }
+
+  async function toggleBroadcast(): Promise<void> {
+    const s = share;
+    if (!s) return;
+    const next = !s.broadcastEnabled;
+    try {
+      await shares.toggleBroadcast(s.id, next);
+      store.toast(next ? t("已开启广播") : t("已停止广播该共享项"), next ? "share" : "lock");
+      onClose();
+    } catch (e) {
+      store.failed(t("切换广播"), e);
     }
   }
 
@@ -119,27 +163,35 @@
       </button>
     {/if}
 
-    <button class="opt" type="button" onclick={() => void copyLink()}>
-      <span class="oi"><Icon name="link" /></span>
+    <button class="opt" type="button" onclick={() => void copyPath()}>
+      <span class="oi"><Icon name="copy" /></span>
       <span class="om">
-        <span class="on">{t("复制下载链接")}</span>
-        <span class="od">{t("同一局域网里的设备用浏览器打开即可下载，不需要配对。")}</span>
+        <span class="on">{t("复制共享路径")}</span>
+        <span class="od">{t("复制手机上的完整路径。")}</span>
       </span>
     </button>
 
-    <button class="opt" type="button" onclick={() => void toggleHidden()}>
-      <span class="oi"><Icon name="file" /></span>
-      <span class="om">
-        <span class="on">{t("包含隐藏文件")}{#if share.includeHidden} · {t("已开启")}{/if}</span>
-        <span class="od">{t("开启后，点开头的隐藏文件/目录也会出现在远程浏览、下载链接、WebDAV 和上传中。")}</span>
-      </span>
-    </button>
+    {#if canCopyLink}
+      <button class="opt" type="button" onclick={() => void copyLink()}>
+        <span class="oi"><Icon name="link" /></span>
+        <span class="om">
+          <span class="on">{t("复制下载链接")}</span>
+          <span class="od">
+            {#if share.includeHidden}
+              {t("注意：免配对下载链接不认设备，也会带出隐藏文件。")}
+            {:else}
+              {t("同一局域网里的设备用浏览器打开即可下载，不需要配对。")}
+            {/if}
+          </span>
+        </span>
+      </button>
+    {/if}
 
-    <button class="opt" type="button" onclick={() => void toggleWriteBack()}>
-      <span class="oi"><Icon name="lock" /></span>
+    <button class="opt" type="button" onclick={openSettings}>
+      <span class="oi"><Icon name="devices" /></span>
       <span class="om">
-        <span class="on">{t("允许对端写回")}{#if !shareWriteAllowed(share)} · {t("只读")}{/if}</span>
-        <span class="od">{t("关闭后，已连接设备仍可浏览和下载，但不能上传、删除或通过 WebDAV / Beyond Compare 写回这个共享项。")}</span>
+        <span class="on">{t("共享设置")}</span>
+        <span class="od">{shareAccessSummary(share)}</span>
       </span>
     </button>
 
@@ -150,6 +202,43 @@
         <span class="od">{t("只改共享项显示名，不改手机上的文件名。")}</span>
       </span>
     </button>
+
+    <button class="opt" type="button" onclick={() => void toggleBroadcast()}>
+      <span class="oi"><Icon name="share" /></span>
+      <span class="om">
+        <span class="on">{share.broadcastEnabled ? t("停止广播") : t("开启广播")}</span>
+        <span class="od">{share.broadcastEnabled ? t("停止向长连接设备广播这一项。") : t("打开广播后，长连接设备才能看到并下载。")}</span>
+      </span>
+    </button>
+
+    <button class="opt" type="button" onclick={openHistory}>
+      <span class="oi"><Icon name="refresh" /></span>
+      <span class="om">
+        <span class="on">{t("更新记录…")}</span>
+        <span class="od">{t("查看本机与对端对这项共享内容的修改记录。")}</span>
+      </span>
+    </button>
+
+    {#if list.length > 1}
+      {#if index > 0}
+        <button class="opt" type="button" onclick={() => void move(-1)}>
+          <span class="oi"><Icon name="chev" cls="up" /></span>
+          <span class="om">
+            <span class="on">{t("上移")}</span>
+            <span class="od">{t("在本机共享列表里往前移一位。")}</span>
+          </span>
+        </button>
+      {/if}
+      {#if index >= 0 && index < list.length - 1}
+        <button class="opt" type="button" onclick={() => void move(1)}>
+          <span class="oi"><Icon name="chev" cls="down" /></span>
+          <span class="om">
+            <span class="on">{t("下移")}</span>
+            <span class="od">{t("在本机共享列表里往后移一位。")}</span>
+          </span>
+        </button>
+      {/if}
+    {/if}
 
     <button class="opt danger" type="button" onclick={() => void remove()}>
       <span class="oi"><Icon name="trash" /></span>

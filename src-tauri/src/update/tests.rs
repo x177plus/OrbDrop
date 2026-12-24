@@ -55,8 +55,7 @@ fn signature_of_another_file_is_rejected() {
 #[test]
 fn verify_file_checks_hash_size_and_signature() {
     let bytes = fixture_bytes();
-    let dir = std::env::temp_dir().join("orbdrop-update-verify-test");
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::test_support::TestDir::new("update_verify");
     let path = dir.join("payload.json");
     std::fs::write(&path, &bytes).unwrap();
 
@@ -292,7 +291,7 @@ async fn download_rejects_a_declared_oversize_body() {
     )
     .await;
     let res = http_client().unwrap().get(&url).send().await.unwrap();
-    let dest = std::env::temp_dir().join("orbdrop-download-declared-cap-test.bin");
+    let dest = crate::test_support::TestFile::new("download_declared_cap", "payload.bin");
     let err = stream_to_file(res, &dest, 1024, |_, _| {})
         .await
         .expect_err("比清单大的响应必须中止");
@@ -311,7 +310,7 @@ async fn download_stops_when_the_body_exceeds_the_declared_size() {
     ))
     .await;
     let res = http_client().unwrap().get(&url).send().await.unwrap();
-    let dest = std::env::temp_dir().join("orbdrop-download-stream-cap-test.bin");
+    let dest = crate::test_support::TestFile::new("download_stream_cap", "payload.bin");
     let err = stream_to_file(res, &dest, 1024, |_, _| {})
         .await
         .expect_err("超过清单声明的身体必须中止");

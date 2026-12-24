@@ -19,37 +19,41 @@ use orbdrop_lib::credential;
 use orbdrop_lib::server::{file_handler, shares_handler, tree_handler, Caller};
 use orbdrop_lib::state::AppState;
 
-fn temp_share_dir() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("orbdrop_vis_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+mod common;
+use common::{Held, TestDir};
+
+fn temp_share_dir() -> TestDir {
+    let dir = TestDir::new("vis");
     std::fs::write(dir.join("hello.txt"), b"hello world").unwrap();
     dir
 }
 
 /// 给测试一个"便携版"假 BeyondCompare：预写 profile 只会写进临时目录，不碰用户真实 BC 配置。
-fn hermetic_bc_exe() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("orbdrop_vis_bc_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn hermetic_bc_exe() -> (std::path::PathBuf, TestDir) {
+    let dir = TestDir::new("vis_bc");
     std::fs::write(dir.join("BCompare.exe"), b"stub").unwrap();
     std::fs::write(dir.join("BCState.xml"), b"<BCState/>").unwrap();
-    dir.join("BCompare.exe")
+    let exe = dir.join("BCompare.exe");
+    (exe, dir)
 }
 
 /// 一个共享项、开播开关关着；对端 `peer-a` 有一条（假的）长连接。
-fn make_state(root: std::path::PathBuf, peer_connected: bool) -> Arc<AppState> {
+fn make_state(root: TestDir, peer_connected: bool) -> Held<Arc<AppState>> {
+    common::isolate_data_dir();
     // 身份走 `test_config`：这些用例里有两条要拨本机内网地址（服务器绑 0.0.0.0），
     // 用 `Config::default()` 的话局域网对端看到的是一台**与本机同名**的"新设备"。
     let mut config = orbdrop_lib::config::test_config();
-    config.shares.push(ShareItem::new(root));
-    config.bc_exe_path = Some(hermetic_bc_exe());
-    let config_path =
-        std::env::temp_dir().join(format!("orbdrop_vis_cfg_{}.toml", uuid::Uuid::new_v4()));
+    config.shares.push(ShareItem::new(root.pathbuf()));
+    let (bc_exe, bc_guard) = hermetic_bc_exe();
+    config.bc_exe_path = Some(bc_exe);
+    let cfg = TestDir::new("vis_cfg");
+    let config_path = cfg.join("config.toml");
     let state = Arc::new(AppState::new(config, config_path));
     if peer_connected {
         let (tx, _rx) = tokio::sync::mpsc::channel(16);
         state.ws.register("peer-a", tx);
     }
-    state
+    Held::new(state, vec![root, bc_guard, cfg])
 }
 
 fn peer_a() -> Caller {
@@ -77,6 +81,7 @@ async fn shares_seen_by(state: &Arc<AppState>, caller: Caller) -> Vec<serde_json
 
 #[tokio::test]
 async fn peer_sees_only_broadcast_shares_while_connected() {
+    common::isolate_data_dir();
     let root = temp_share_dir();
     let state = make_state(root.clone(), true);
     let share_id = state.config.lock().shares[0].id.clone();
@@ -106,12 +111,11 @@ async fn peer_sees_only_broadcast_shares_while_connected() {
     // 断开长连接 → 可见性立刻消失，不需要谁去回填目标列表（F-25）
     state.ws.drop_peer("peer-a");
     assert!(shares_seen_by(&state, peer_a()).await.is_empty());
-
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[tokio::test]
 async fn peer_cannot_read_an_unbroadcast_share() {
+    common::isolate_data_dir();
     let root = temp_share_dir();
     let state = make_state(root.clone(), true);
     let share_id = state.config.lock().shares[0].id.clone();
@@ -171,13 +175,12 @@ async fn peer_cannot_read_an_unbroadcast_share() {
     )
     .await;
     assert!(listed.is_ok());
-
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// 未配对的来源不得读写：`Caller` 只由 token 反解而来，没有身份就没有可见范围。
 #[tokio::test]
 async fn unpaired_source_is_rejected() {
+    common::isolate_data_dir();
     let root = temp_share_dir();
     let state = make_state(root.clone(), false);
     let port = orbdrop_lib::server::start_server(state.clone(), 4050)
@@ -211,7 +214,6 @@ async fn unpaired_source_is_rejected() {
     assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
 
     orbdrop_lib::server::stop_server(&state).await;
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// 真实 HTTP + 真实中间件：token 反解出对端身份 → 可见性按「谁在看」生效。
@@ -221,6 +223,7 @@ async fn unpaired_source_is_rejected() {
 /// 避免上一次失败残留把别的测试带红。
 #[tokio::test]
 async fn peer_identity_from_token_scopes_the_share_list() {
+    common::isolate_data_dir();
     const PEER_ID: &str = "orbdrop-test-peer-visibility";
     const TOKEN: &str = "orbdrop-test-token-visibility";
     credential::remove_peer(PEER_ID).ok();
@@ -231,7 +234,7 @@ async fn peer_identity_from_token_scopes_the_share_list() {
     {
         let mut config = state.config.lock();
         config.shares[0].broadcast_enabled = true; // 开播
-        config.shares.push(ShareItem::new(hidden.clone())); // 未开播
+        config.shares.push(ShareItem::new(hidden.pathbuf())); // 未开播
     }
     let hidden_id = state.config.lock().shares[1].id.clone();
     let (tx, _rx) = tokio::sync::mpsc::channel(16);
@@ -287,8 +290,6 @@ async fn peer_identity_from_token_scopes_the_share_list() {
 
     orbdrop_lib::server::stop_server(&state).await;
     orbdrop_lib::credential::remove_peer(PEER_ID).ok();
-    let _ = std::fs::remove_dir_all(shared);
-    let _ = std::fs::remove_dir_all(hidden);
 }
 
 /// 本机在局域网上的地址：用一次不发包的 UDP connect 让内核挑出出口网卡。
@@ -308,11 +309,13 @@ fn local_lan_ip() -> Option<std::net::IpAddr> {
 /// 永不被翻动**（走早返回，开关始终是用户在界面上设的那个）。
 #[tokio::test]
 async fn new_share_inherits_auto_broadcast_setting() {
+    common::isolate_data_dir();
     let root = temp_share_dir(); // 目录里那条共享项还没登记，留给测试自己加
     let mut config = orbdrop_lib::config::test_config();
-    config.bc_exe_path = Some(hermetic_bc_exe());
-    let config_path =
-        std::env::temp_dir().join(format!("orbdrop_vis_cfg_{}.toml", uuid::Uuid::new_v4()));
+    let (bc_exe, _bc_guard) = hermetic_bc_exe();
+    config.bc_exe_path = Some(bc_exe);
+    let cfg = TestDir::new("vis_cfg");
+    let config_path = cfg.join("config.toml");
     let state = Arc::new(AppState::new(config, config_path));
     // `peer-a` 的长连接：**接收端要活到测试结束** —— 登记共享项会通知在线的对端，
     // 通道那头一断，发送失败就会把这条连接摘掉（判可见性时 `has_connection` 就成假了）。
@@ -361,6 +364,4 @@ async fn new_share_inherits_auto_broadcast_setting() {
         .unwrap();
     assert_eq!(again.id, dto2.id, "同一条路径不新增");
     assert!(again.broadcast_enabled, "已登记项的开关不被设置改动翻动");
-
-    let _ = std::fs::remove_dir_all(root);
 }

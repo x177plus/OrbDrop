@@ -479,6 +479,8 @@ pub struct PushBatch {
     pub per_target_total: u64,
     /// 上传到共享项的目标（`Some` = 这一批是上传，不是普通推送）。
     pub dest: Option<UploadDest>,
+    /// 用户这次选择的源路径（仅本机内存/界面用；用于「仅重试失败设备」）。
+    pub roots: Vec<String>,
     pub targets: Vec<BatchTarget>,
     /// 上次发快照的时刻：纯进度更新按 `REPORT_INTERVAL` 合并，
     /// 状态跃迁（成功/失败/取消）不受它约束（见 `batch_set`）。
@@ -505,6 +507,9 @@ pub struct BatchView {
     /// 上传目标（`None` = 普通推送）。界面据此把卡片标题写成"上传到 …"。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dest: Option<UploadDest>,
+    /// 重试失败目标时复用的源路径（空 = 不支持重试）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub source_paths: Vec<String>,
     pub targets: Vec<BatchTargetView>,
 }
 
@@ -552,6 +557,7 @@ fn snapshot(batch: &PushBatch) -> BatchView {
         received,
         total,
         dest: batch.dest.clone(),
+        source_paths: batch.roots.clone(),
         targets: batch
             .targets
             .iter()
@@ -1435,6 +1441,7 @@ pub fn restore_outbound(state: &Arc<AppState>) -> usize {
             skipped: rec.skipped,
             per_target_total: rec.per_target_total,
             dest: rec.dest,
+            roots: rec.roots.clone(),
             targets,
             last_emit: Instant::now(),
         };
@@ -1767,6 +1774,8 @@ fn spawn_download_legacy(
     crate::task::spawn("push download", async move {
         // 暂停闸表项跟着这条任务活（完成 / 失败 / 取消都摘掉，见 `ReceiveGate`）。
         let _gate = gate;
+        // 与流式接收共用同一组并发槽位（全局 2 会话、同对端 1 会话）。
+        let _slots = crate::transfer::acquire_receive_slots(&peer_id).await;
         // 带 token 的拨号按目标建表：同一地址上另一台已配对设备不能顶替它。
         let paired = state.is_paired(&peer_id);
         let dial_host = callback
@@ -2451,6 +2460,7 @@ mod tests {
             skipped: 0,
             per_target_total: 10 * 1024 * 1024,
             dest: None,
+            roots: Vec::new(),
             targets,
             last_emit: Instant::now(),
         }
@@ -2939,6 +2949,7 @@ mod reconcile_tests {
             skipped: 0,
             per_target_total: 10,
             dest: None,
+            roots: Vec::new(),
             targets: vec![
                 t("pc", "w1", TargetState::Invited),
                 t("pc", "w2", TargetState::Sending),
@@ -2976,7 +2987,7 @@ mod receive_gate_tests {
     /// 留着的后果是界面永远点得动一个没人等的闸门（命令回 `true`，进度却永远不动）。
     #[test]
     fn a_receive_gate_unregisters_when_the_task_ends() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_gate_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("gate");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::Config::default(),

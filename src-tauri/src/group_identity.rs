@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn sign_and_verify_round_trip() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_gid_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("gid");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("group-identity.key");
         let id = load_at(&path).unwrap();

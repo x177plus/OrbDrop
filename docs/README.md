@@ -1,15 +1,15 @@
 # OrbDrop 文档
 
-这个目录是**改代码的人**的地图：实现状态、需求基线、设计与专题文档 + 1 份历史审计快照 + 本索引，全部为简体中文。
+这个目录是**改代码的人**的地图：实现状态、需求基线、设计与专题文档、验收矩阵与资源基线 + 1 份历史审计快照 + 本索引，全部为简体中文。
 面向使用者/下载者的入口在根目录：[README.zh-CN.md](../README.zh-CN.md)（中文）、[README.md](../README.md)（英文）。
 
-> **先看 [feature-status.md](feature-status.md)**：它按当前代码（2026-12-21）列出已落地功能、部分实现、未实现与被替代的原稿条目；`requirements.md` 是 2026-09-14 的原始需求基线，不能当作现状说明。
+> **先看 [feature-status.md](feature-status.md)**：它按当前代码（2026-12-23）列出已落地功能、部分实现、未实现与被替代的原稿条目；`requirements.md` 是 2026-09-14 的原始需求基线，不能当作现状说明。
 
 ## 一、文档清单
 
 | 文档 | 内容 | 状态 | 配套代码 |
 |---|---|---|---|
-| [feature-status.md](feature-status.md) | **当前实现状态（As-Built，2026-12-21）**：按需求编号列出 ✅ 已实现 / ◐ 部分实现 / ❌ 未实现暂缓 / ↪ 已替代合并，另列真实平台形态与真机未验证边界 | **现行** —— 判断“现在项目到底有什么”先看这份 | 全仓；与 `requirements.md` 编号一一对照 |
+| [feature-status.md](feature-status.md) | **当前实现状态（As-Built，2026-12-23）**：按需求编号列出 ✅ 已实现 / ◐ 部分实现 / ❌ 未实现暂缓 / ↪ 已替代合并，另列真实平台形态与真机未验证边界 | **现行** —— 判断“现在项目到底有什么”先看这份 | 全仓；与 `requirements.md` 编号一一对照 |
 | [requirements.md](requirements.md) | 原始需求基线 v0.5（2026-09-14）：功能需求 F-01…F-122、开关与策略 S-01…S-12、非功能需求 N-01…，附风险与早期技术草案 | **历史需求基线**（编号是引用单位；正文部分结论已被后续实现改写，头部有对齐提示；**现状看 `feature-status.md`**） | 需求编号（F-xx / S-xx / N-xx）是整个仓库的引用单位 |
 | [design-system.md](design-system.md) | UI 设计标准：颜色/字体/间距/圆角、顶层列表行、行内左右对齐、按钮与开关、动效、无障碍、外部设计系统评估 | **现行**；新 UI 必须遵守，旧 UI 按 §13 收敛 | `designV2/`、`src/styles/main.css`、`src/styles/unified.css`、`src/mobile/mobile.css` |
 | [orb-functional-design.md](orb-functional-design.md) | 悬浮球形态提案：形态与状态机、条目盘布局、手势消歧、贴边/角标/多显示器 | **提案** —— 方向已定、细节待评审；§9 的需求增量**未并入** `requirements.md` | `src/lib/components/Orb.svelte`、`RectOrb.svelte`、`src/lib/orbShape.ts` |
@@ -21,6 +21,8 @@
 | [update.md](update.md) | 自更新与发行链路（F-110）：不用官方 updater 的理由、清单与信任链、Gitee 镜像切换、覆盖 exe、发布流程 | **现行**（运维向） | `src-tauri/src/update/`、`scripts/release.mjs` |
 | [macos.md](macos.md) | macOS 移植：窗口外壳、拖出/暂存、BC、自更新、构建与真机验证清单 | **现行代码，已构建/启动冒烟，功能待逐项验证** | 全仓的 `cfg(target_os = "macos")` 分支、`Info.plist`、`scripts/macos-artifact.mjs` |
 | [stickers.md](stickers.md) | 表情包：本机收藏面板（两行横滑、上传、长按删除、管理多选）、压缩、表情联想、发送形态；数据源为 ChineseBQB 本地索引 + 斗图啦 HTML 直取（C 方案） | **已实现**（v0.2，2026-12-08） | 已落地 |
+| [resource-baseline.md](resource-baseline.md) | 常驻资源基线（N-04）：Windows release 空闲基线，以及 tree / chat / transfer / connections / attach 等自动场景的内存/句柄/线程/CPU 采样与复跑方法 | **现行**（2026-12-23 场景扩展） | `scripts/measure-resource.ps1` |
+| [acceptance-matrix.md](acceptance-matrix.md) | 真机 / 跨平台验收矩阵（A-01～A-13）：双机发现、配对、长连接、千兆带宽、AP 隔离、跨网段、群聊、Android 真机、Windows 长路径等步骤、预期与结果记录 | **现行**（2026-12-23 创建；结果栏待真机填写） | 对应 `feature-status.md` §5 未闭合项 |
 | [audit-2026-09-26.md](audit-2026-09-26.md) | 定点全项目审计（只读）：P0 致命、P1、P2、功能缺失、未验证、修复状态 | **历史快照**（2026-09-26）；当轮 P0/P1 已修复，逐条见 §7；**不是现状，当前状态看 `feature-status.md`** | — |
 
 ## 二、建议阅读顺序

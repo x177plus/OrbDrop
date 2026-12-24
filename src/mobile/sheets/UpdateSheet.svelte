@@ -10,7 +10,7 @@
   // 在手机上落到这一张板 —— 移动端没有桌面那组右下角气泡，而"有新版本"是要用户当场决定的事。
   //
   // 与桌面上那条通知气泡**同一份状态、同一份文案**（`updateTitleText` / `updateStatusText`）：
-  // 点过「下载并安装」之后这一张板就从"提示"变成"进度"（阶段由后端推，见 `update://state`）。
+  // 点过「立即更新」之后这一张板就从"提示"变成"进度"（阶段由后端推，见 `update://state`）。
   // 下载中关掉这张板**不会停下载** —— 只是这一版不再自动弹（`dismissUpdatePrompt`，
   // 按版本落盘），进度在设置页「版本与更新」那一格照旧看得见（同 F-110 §8）。
   let { onClose }: { onClose: () => void } = $props();
@@ -29,7 +29,7 @@
     onClose();
   }
 
-  /** 「下载并安装」：下载 → 校验 → 交给系统安装器（用户确认一次），安装会杀掉本进程。 */
+  /** 「立即更新」：下载 → 校验 → 交给系统安装器（用户确认一次），安装会杀掉本进程。 */
   async function install(): Promise<void> {
     try {
       await upd.installUpdate();
@@ -62,7 +62,7 @@
     {#if update?.phase === "available"}
       <button class="btn btn-secondary" type="button" onclick={later}>{t("稍后")}</button>
       <button class="btn btn-primary" type="button" disabled={upd.isApplying()} onclick={() => void install()}>
-        {upd.isApplying() ? t("准备中…") : t("下载并安装")}
+        {upd.isApplying() ? t("准备中…") : t("立即更新")}
       </button>
     {:else if update?.phase === "error"}
       <button class="btn btn-secondary" type="button" onclick={later}>{t("关闭")}</button>

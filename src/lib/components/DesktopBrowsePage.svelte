@@ -24,6 +24,12 @@
 
   // 浏览设备下拉：单行摘要 + 自绘 listbox。桌面端不弹整层对话框，菜单贴着触发钮展开，
   // 与设置里的语言下拉（`LanguageSelect`）同一套打开/收起与键盘约定。
+  let peerTab: ReturnType<typeof PeerTab> | null = $state(null);
+  /** Ctrl+F / ⌘F 由 App 协调：转发给当前浏览设备的共享项搜索。 */
+  export function openSearch(): Promise<boolean> {
+    return peerTab?.openSearch() ?? Promise.resolve(false);
+  }
+
   let open = $state(false);
   let pickerEl = $state<HTMLDivElement | null>(null);
   let triggerEl = $state<HTMLButtonElement | null>(null);
@@ -218,7 +224,7 @@
   {#if selected}
     <section class="ua-section">
       {#key selected.id}
-        <PeerTab device={selected} headless refreshToken={refresh} {onToast} />
+        <PeerTab bind:this={peerTab} device={selected} headless refreshToken={refresh} {onToast} />
       {/key}
     </section>
   {:else}

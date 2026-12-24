@@ -958,15 +958,11 @@ mod tests {
         }
     }
 
-    fn state_for(name: &str) -> (Arc<AppState>, std::path::PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_pair_{name}_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = Arc::new(AppState::new(
-            crate::config::test_config(),
-            dir.join("config.toml"),
-        ));
-        (state, dir)
+    fn state_for(name: &str) -> (Arc<AppState>, crate::test_support::TestDir) {
+        let dir = crate::test_support::TestDir::new(&format!("pair_{name}"));
+        let state = AppState::new(crate::config::test_config(), dir.join("config.toml"));
+        state.hold_test_dir(dir.clone());
+        (Arc::new(state), dir)
     }
 
     fn unused_port() -> u16 {
@@ -1109,7 +1105,7 @@ mod tests {
     /// 发起邀请前要先探测对端：能拿到证书指纹、且对端声明支持 SAS，才返回邀请 id + 码。
     #[tokio::test]
     async fn invite_peer_probes_and_returns_a_sas() {
-        let b_dir = std::env::temp_dir().join(format!("orbdrop_invite_b_{}", uuid::Uuid::new_v4()));
+        let b_dir = crate::test_support::TestDir::new("invite_b");
         std::fs::create_dir_all(&b_dir).unwrap();
         let b_state = Arc::new(AppState::new(
             crate::config::test_config(),
@@ -1120,7 +1116,7 @@ mod tests {
             .expect("server start");
         let b_id = b_state.config.lock().device_id.clone();
 
-        let a_dir = std::env::temp_dir().join(format!("orbdrop_invite_a_{}", uuid::Uuid::new_v4()));
+        let a_dir = crate::test_support::TestDir::new("invite_a");
         std::fs::create_dir_all(&a_dir).unwrap();
         let a_state = Arc::new(AppState::new(
             crate::config::test_config(),

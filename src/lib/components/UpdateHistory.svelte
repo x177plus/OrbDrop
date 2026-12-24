@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { t } from '$lib/i18n.svelte';
+  import { getLocale, t } from '$lib/i18n.svelte';
   import ModalDialog from '$lib/components/ModalDialog.svelte';
+  import { peerShortName } from '$lib/stores/devices.svelte';
   import type { ShareUpdateEntry } from '$lib/types';
 
   let {
@@ -32,11 +33,21 @@
 
   function when(at: number): string {
     const date = new Date(at);
-    return date.toLocaleString();
+    try {
+      return date.toLocaleString(getLocale());
+    } catch {
+      return date.toLocaleString();
+    }
+  }
+
+  /** 设备名跟项目其余界面同一口径：本机备注优先，取不到设备行时退回记录里的旧名字。 */
+  function actorLabel(entry: ShareUpdateEntry): string {
+    if (entry.mine) return entry.actorName || t('本机');
+    return peerShortName(entry.actorId, entry.actorName);
   }
 
   function kindLabel(kind: string): string {
-    if (kind === 'created') return t('创建');
+    if (kind === 'created') return t('新建');
     if (kind === 'deleted') return t('删除');
     return t('修改');
   }
@@ -50,15 +61,15 @@
 {#if open}
   <ModalDialog
     id="historyDialog"
-    overlayClass="history-overlay"
-    dialogClass="history-dialog dialog-wide"
+    overlayClass="dialog-fixed-overlay"
+    dialogClass="history-dialog dialog-wide dialog-fixed"
     labelledBy="historyDialogTitle"
     onClose={onClose}
   >
       <header class="history-head">
         <div>
           <h3 id="historyDialogTitle">{title}</h3>
-          <p class="history-sub">{subtitle || t('共享项根目录')}</p>
+          <p class="history-sub" class:is-path={!!subtitle}>{subtitle || t('共享项根目录')}</p>
         </div>
         {#if onBack}
           <button class="history-back" onclick={onBack}>{t('返回目录')}</button>
@@ -79,9 +90,9 @@
               <span class="history-name">{entry.path}</span>
               <span class="history-meta">
                 <span class="history-badge" class:mine={entry.mine}>{entry.mine ? t('本机') : t('对端')}</span>
-                <span>{entry.actorName}</span>
+                <span>{actorLabel(entry)}</span>
                 <span class="history-kind">{kindLabel(entry.kind)}</span>
-                <time>{when(entry.at)}</time>
+                <time class="history-time">{when(entry.at)}</time>
               </span>
             </button>
           {/each}
@@ -91,8 +102,8 @@
           <div class="history-card">
             <span class="history-label">{t('本机最近更新')}</span>
             {#if latestMine}
-              <strong>{when(latestMine.at)}</strong>
-              <span>{latestMine.actorName} · {kindLabel(latestMine.kind)}</span>
+              <time class="history-time history-card-time">{when(latestMine.at)}</time>
+              <span>{actorLabel(latestMine)} · {kindLabel(latestMine.kind)}</span>
             {:else}
               <span class="history-empty">{t('暂无')}</span>
             {/if}
@@ -100,8 +111,8 @@
           <div class="history-card">
             <span class="history-label">{t('对端最近更新')}</span>
             {#if latestPeer}
-              <strong>{when(latestPeer.at)}</strong>
-              <span>{latestPeer.actorName} · {kindLabel(latestPeer.kind)}</span>
+              <time class="history-time history-card-time">{when(latestPeer.at)}</time>
+              <span>{actorLabel(latestPeer)} · {kindLabel(latestPeer.kind)}</span>
             {:else}
               <span class="history-empty">{t('暂无')}</span>
             {/if}
@@ -112,9 +123,9 @@
             <div class="history-row static" class:latest={index === 0}>
               <span class="history-meta">
                 <span class="history-badge" class:mine={entry.mine}>{entry.mine ? t('本机') : t('对端')}</span>
-                <span>{entry.actorName}</span>
+                <span>{actorLabel(entry)}</span>
                 <span class="history-kind">{kindLabel(entry.kind)}</span>
-                <time>{when(entry.at)}</time>
+                <time class="history-time">{when(entry.at)}</time>
               </span>
             </div>
           {/each}
@@ -143,16 +154,22 @@
   }
   .history-sub {
     margin: 4px 0 0;
-    font-family: var(--font-mono);
-    font-size: var(--fs-xs);
+    font-family: var(--font-body);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-title);
     color: var(--muted);
     word-break: break-all;
+  }
+  /* 只有真实路径才是机器数据；空路径时的「共享项根目录」是界面文案，跟其余文字同一套 UI 字体。 */
+  .history-sub.is-path {
+    font-family: var(--font-mono);
   }
   .history-back {
     flex: none;
     padding: 5px 9px;
     border-radius: 7px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-title);
     color: var(--muted);
     border: 1px solid var(--border);
   }
@@ -164,7 +181,7 @@
   .history-error {
     margin: 0;
     font-size: var(--fs-sm);
-    color: rgb(134, 71, 0);
+    color: var(--warn-deep);
     word-break: break-word;
   }
   .history-summary {
@@ -180,17 +197,19 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--fg-soft);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-title);
     color: var(--muted);
     word-break: break-word;
   }
-  .history-card strong {
+  .history-card-time {
     color: var(--fg);
     font-size: var(--fs-sm);
     font-weight: var(--fw-semibold);
+    line-height: var(--lh-title);
   }
   .history-label {
-    font-size: var(--fs-xs);
+    font-size: var(--fs-caption);
     color: var(--muted);
   }
   .history-empty {
@@ -225,6 +244,7 @@
   .history-name {
     font-family: var(--font-mono);
     font-size: var(--fs-xs);
+    line-height: var(--lh-title);
     word-break: break-all;
   }
   .history-meta {
@@ -232,14 +252,27 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 7px;
-    font-size: var(--fs-xs);
+    font-family: var(--font-body);
+    font-size: var(--fs-caption);
+    line-height: var(--lh-title);
     color: var(--muted);
   }
+  /* 「本机 / 对端」也是胶囊标签，跟设备状态胶囊同 19px 高、11px/600 字阶。 */
   .history-badge {
-    padding: 1px 5px;
-    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 6px;
+    border-radius: var(--radius-pill);
     border: 1px solid var(--border);
     color: var(--muted);
+    font-size: var(--fs-micro);
+    font-weight: var(--fw-semibold);
+    line-height: 1;
+  }
+  .history-time {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
   }
   .history-badge.mine {
     color: var(--fg);

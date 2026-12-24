@@ -28,6 +28,7 @@
   import * as sharesStore from "$lib/stores/shares.svelte";
   import * as upd from "$lib/stores/update.svelte";
   import { loadPlatform } from "$lib/stores/platform.svelte";
+  import { modalLayerState, searchShortcutKey } from "$lib/keyboard";
   import type { IconName } from "$lib/icons";
 
   const tab = $derived(store.currentTab());
@@ -75,8 +76,66 @@
       });
     });
   });
-  const chatEditLabel = $derived(chatThread?.mode === "broadcast" ? t("编辑群发") : t("编辑群聊"));
   const sheet = $derived(store.currentSheet());
+  /** 各 tab 实例：物理键盘 Ctrl+K / Ctrl+F 需要调用当前页的「展开搜索」入口。 */
+  let convosTab: ReturnType<typeof ConvosTab> | null = $state(null);
+  let filesTab: ReturnType<typeof FilesTab> | null = $state(null);
+  let devicesTab: ReturnType<typeof DevicesTab> | null = $state(null);
+
+  /** 拨到会话列表路由并等 `hashchange` 同步与目标页挂载；当前在聊天页时同时退回列表。 */
+  async function showConvosListForSearch(): Promise<void> {
+    if (location.hash !== "#/convos") {
+      await new Promise<void>((resolve) => {
+        const onHash = () => {
+          window.removeEventListener("hashchange", onHash);
+          resolve();
+        };
+        window.addEventListener("hashchange", onHash);
+        store.navigateTab("convos");
+      });
+    }
+    await tick();
+  }
+
+  /** Ctrl+K / ⌘K：任意页面落到会话页并展开「最近会话」行内搜索。 */
+  async function openConvoInlineSearch(): Promise<void> {
+    await showConvosListForSearch();
+    await convosTab?.openSearch();
+  }
+
+  /** 打开当前会话「查找聊天记录」底板并确保输入框拿到焦点。 */
+  async function openChatSearchSheet(key: string): Promise<void> {
+    store.openSheet({ kind: "chatSearch", key });
+    await tick();
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLInputElement>("#chatSearchInput")?.focus({ preventScroll: true });
+    });
+  }
+
+  /** Ctrl+F / ⌘F：搜索当前页面；当前页无搜索入口时回退会话全局搜索。 */
+  async function openCurrentPageSearch(): Promise<void> {
+    const active = chat.activeThread();
+    if (active) {
+      await openChatSearchSheet(active.key);
+      return;
+    }
+    if (store.currentTab() === "convos") {
+      await convosTab?.openSearch();
+      return;
+    }
+    if (store.currentTab() === "devices") {
+      if (await devicesTab?.openSearch()) return;
+      await openConvoInlineSearch();
+      return;
+    }
+    if (store.currentTab() === "files") {
+      if (await filesTab?.openSearch()) return;
+      await openConvoInlineSearch();
+      return;
+    }
+    // 设置等没有搜索入口的页面：回退会话页全局行内搜索
+    await openConvoInlineSearch();
+  }
 
   // 「会话」页签那颗角标 = 未读 + 还没确认的群邀请（见 `convoBadgeTotal`）：邀请卡只画在
   // 「会话」页里，不计数的话停在别的页时它就完全没有提示。
@@ -150,6 +209,8 @@
       };
     }
     if (tab === "devices") {
+      // 与桌面端 `panelAction` 一致：设备页顶部已有「配对设备 / 新建会话」两颗整宽按钮，
+      // 标题栏不再重复挂一颗 `+`（手动添加入口在「配对设备」里，见 AddDeviceSheet）。
       return {
         title: t("设备"),
         sub: addr
@@ -157,10 +218,12 @@
             ? t("本机 · {addr}:{port}", { addr: addr.ip, port: addr.port })
             : t("本机 · {addr}", { addr: t("未获取到地址") })
           : t("本机"),
-        act: { icon: "plus", label: t("手动添加设备"), run: () => store.openSheet({ kind: "addDevice" }) },
       };
     }
-    return { title: t("设置"), sub: t("OrbDrop 移动端 · 局域网文件共享") };
+    return {
+      title: t("设置"),
+      sub: t("OrbDrop v{version} · 局域网文件共享", { version: upd.getUpdateState()?.current ?? "…" }),
+    };
   });
 
   const tabs = $derived([
@@ -184,10 +247,10 @@
     chatActionsPress.end();
   }
 
-  /** 一次把三处数据拉齐（下拉刷新没有：桌面端也没有，靠这颗按钮与后端事件）。 */
+  /** 一次把四处数据拉齐（下拉刷新没有：桌面端也没有，靠这颗按钮与后端事件）。 */
   async function refreshAll(): Promise<void> {
-    await Promise.all([devices.loadDevices(), chat.refresh(), store.loadInbox()]);
-    store.toast(t("已刷新设备与共享项"), "refresh");
+    await Promise.all([devices.loadDevices(), chat.refresh(), sharesStore.loadShares(), store.loadInbox()]);
+    store.toast(t("已刷新"), "refresh");
   }
 
   onMount(() => {
@@ -260,6 +323,8 @@
         }
         // 会话详情永远挂在「会话」页签下：footer 常驻，退回去落在会话列表。
         store.setTab("convos");
+        // 这里是移动端唯一的会话打开入口（调用方只拨 hash）；同一会话重复进入时
+        // openConversation 自己会跳过未读起点重算。
         chat.openConversation(key);
         return;
       }
@@ -270,8 +335,34 @@
     if (!location.hash) location.hash = "#/convos";
     sync();
 
+    // 物理键盘快捷键（Android 外接键盘 / 平板键盘也可用）：
+    // - Ctrl+K / ⌘K：切到会话页展开「最近会话」行内全局搜索（聊天中先退回列表）。
+    // - Ctrl+F / ⌘F：搜索当前页面 —— 聊天中打开当前会话「查找聊天记录」底板；设备/文件按当前页签
+    //   展开搜索；会话页走行内全局搜索；设置等无入口页与低于阈值的页签回退会话全局搜索。
+    // 已有「查找聊天记录」底板时只把焦点送回输入框；其他底板/弹窗/大图/菜单不叠层。
+    const onSearchShortcut = (e: KeyboardEvent) => {
+      const key = searchShortcutKey(e);
+      if (!key) return;
+      const modal = modalLayerState();
+      if (modal.search) {
+        const input = modal.search.querySelector<HTMLInputElement>("#chatSearchInput");
+        if (input) {
+          e.preventDefault();
+          input.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (modal.any || store.currentSheet()) return;
+      e.preventDefault();
+      if (key === "k") void openConvoInlineSearch();
+      else void openCurrentPageSearch();
+    };
+    document.addEventListener("keydown", onSearchShortcut);
+
     void devices.loadDevices();
     void chat.refresh();
+    // 本机共享项在启动时就拉：文件页「本机」段角标与顶栏共享数不该等切到那一段才出现。
+    void sharesStore.loadShares();
     void store.loadInbox();
     void store.loadLocalAddr();
     // 语言配置优先于 localStorage 的上一份（首帧已按后者渲染，这里只是对齐）。
@@ -284,6 +375,7 @@
     void store.offerKeepAliveGuide();
     return () => {
       window.removeEventListener("hashchange", sync);
+      document.removeEventListener("keydown", onSearchShortcut);
       delete (window as unknown as Record<string, unknown>).__orbdropBack;
       delete (window as unknown as Record<string, unknown>).__orbdropOpen;
       delete (window as unknown as Record<string, unknown>).__orbdropShare;
@@ -296,7 +388,7 @@
   <header
     class="appbar"
     class:is-chat={!!chatThread}
-    class:has-two-acts={!!chatThread && (chatThread.mode !== "direct" || !chatHeader.localSend)}
+    class:has-two-acts={!!chatThread && chatThread.mode === "direct" && !chatHeader.localSend}
     onpointerdown={startChatActionsPress}
     onpointermove={(e) => chatActionsPress.move(e)}
     onpointerup={endChatActionsPress}
@@ -326,6 +418,9 @@
           {#if chatHeader.localSend}
             <span class="ls-badge" title="LocalSend">LS</span>
           {/if}
+          {#if chatThread.participants.length > 1}
+            <span class="ab-chatcount">{t("{n} 台", { n: chatThread.participants.length })}</span>
+          {/if}
         </div>
         <p class="ab-sub ab-chatsub">
           {#if chatHeader.chip}
@@ -338,17 +433,7 @@
         </p>
       </div>
       <div class="ab-chatacts">
-        {#if chatThread.mode !== "direct"}
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label={chatEditLabel}
-            title={chatEditLabel}
-            onclick={() => store.openSheet({ kind: "editRecipients", key: chatThread.key })}
-          >
-            <Icon name={chatThread.mode === "broadcast" ? "bc" : "group"} />
-          </button>
-        {:else if !chatHeader.localSend}
+        {#if chatThread.mode === "direct" && !chatHeader.localSend}
           <button
             class="icon-btn"
             type="button"
@@ -390,11 +475,11 @@
         <ChatScreen convoKey={chatThread.key} />
       </div>
     {:else if tab === "convos"}
-      <ConvosTab />
+      <ConvosTab bind:this={convosTab} />
     {:else if tab === "files"}
-      <FilesTab />
+      <FilesTab bind:this={filesTab} />
     {:else if tab === "devices"}
-      <DevicesTab />
+      <DevicesTab bind:this={devicesTab} />
     {:else}
       <SettingsTab />
     {/if}
@@ -415,9 +500,9 @@
         <span class="ti-ic">
           <Icon name={t.icon} />
           {#if t.id === "convos" && convoBadge > 0}
-            <span class="ti-badge">{convoBadge}</span>
+            <span class="ti-badge">{convoBadge > 99 ? "99+" : convoBadge}</span>
           {:else if t.id === "files" && fileOpenCount > 0}
-            <span class="ti-badge hot">{fileOpenCount}</span>
+            <span class="ti-badge hot">{fileOpenCount > 99 ? "99+" : fileOpenCount}</span>
           {:else if t.id === "settings" && updateBadge > 0}
             <span class="ti-badge">{updateBadge}</span>
           {/if}

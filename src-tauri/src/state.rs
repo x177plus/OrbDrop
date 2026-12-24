@@ -226,6 +226,9 @@ pub struct AppState {
     /// 键是**对端给的共享项 id**（未鉴权的载荷）：满了就按时间戳清一遍陈旧的（见
     /// [`AppState::share_changed_due`]），不给它无界增长的机会。
     share_changed_at: Mutex<HashMap<String, Instant>>,
+    /// 单元测试夹具的临时目录守卫（生产构建不包含）：随 `AppState` 一起释放。
+    #[cfg(test)]
+    temp_guards: Mutex<Vec<crate::test_support::TestDir>>,
 }
 
 /// 同一条共享项的两次上报之间至少隔这么久（见 [`AppState::share_changed_due`]）。
@@ -517,6 +520,12 @@ impl AppState {
         &self.own_id
     }
 
+    /// 单测把临时目录守卫挂到状态上：状态释放时目录跟着递归删除。
+    #[cfg(test)]
+    pub(crate) fn hold_test_dir(&self, dir: crate::test_support::TestDir) {
+        self.temp_guards.lock().push(dir);
+    }
+
     pub fn new(mut config: Config, config_path: PathBuf) -> Self {
         // Peers: config address book + paired entries from the credential store.
         // Our own device id is never a peer: two instances sharing one credential
@@ -746,6 +755,8 @@ impl AppState {
             adopted: Mutex::new(HashMap::new()),
             share_changed_at: Mutex::new(HashMap::new()),
             probe_failures: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            temp_guards: Mutex::new(Vec::new()),
         };
         // 启动时先合并同一地址上的重复未配对行（knownPeers 按 device id 存，对端换过 id
         // 就会留下多条指向同一格的死行 —— 每 5s 各拨一次）。
@@ -5063,9 +5074,8 @@ mod tests {
 
     /// 一个不落盘、不碰真实数据目录的 state（F-107 的记忆逻辑都作用在它上面）。
     fn memory_state() -> Arc<AppState> {
-        let dir = std::env::temp_dir().join(format!("orbdrop_mem_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Arc::new(AppState::new(
+        let dir = crate::test_support::TestDir::new("mem");
+        let state = AppState::new(
             crate::config::Config {
                 device_id: "own-mem".into(),
                 device_name: "OWN".into(),
@@ -5073,7 +5083,9 @@ mod tests {
                 ..Default::default()
             },
             dir.join("config.toml"),
-        ))
+        );
+        state.hold_test_dir(dir);
+        Arc::new(state)
     }
 
     /// F-71：拉黑期间发现/手动添加/地址观察都不能把这一行重建出来；解除后恢复。
@@ -6186,7 +6198,7 @@ mod tests {
     /// （对端自己发来的消息带着它当时的设备名、落盘在会话记录里），不该等第二次观察。
     #[test]
     fn a_placeholder_name_is_seeded_from_the_chat_record_on_boot() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_boot_name_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("boot_name");
         std::fs::create_dir_all(&dir).unwrap();
         // 记录里：dev-x 有一条**对端发来的**消息（带真名），dev-y 只有本机发出去的（没名字）。
         std::fs::write(
@@ -6304,7 +6316,7 @@ mod tests {
     /// 未配对 + 不在地址簿的行只活在内存里，不记这一份就重启即忘。
     #[test]
     fn a_known_peer_gets_a_row_at_boot() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_known_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("known");
         std::fs::create_dir_all(&dir).unwrap();
         let mut config = crate::config::test_config();
         config.device_id = "me".into();
@@ -6460,7 +6472,7 @@ mod tests {
     /// 启动第一拍就会去借那条记得的路，于是"需要中转的设备"不必先自己开口。
     #[test]
     fn a_remembered_relay_link_gets_a_row_at_boot() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_relayrow_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("relayrow");
         std::fs::create_dir_all(&dir).unwrap();
         let mut config = crate::config::test_config();
         config.device_id = "me".into();
@@ -7014,7 +7026,7 @@ mod tests {
     /// 真相只由启动即跑的第一拍探活与链路建立给出，见 `probe_peers_once` 的调用点（`lib.rs`）。
     #[test]
     fn persisted_online_is_not_the_first_frame() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_boot_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("boot");
         std::fs::create_dir_all(&dir).unwrap();
         let state = Arc::new(AppState::new(
             crate::config::Config {

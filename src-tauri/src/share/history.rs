@@ -119,6 +119,8 @@ struct Disk {
 pub struct HistoryStore {
     path: PathBuf,
     inner: Mutex<Inner>,
+    #[cfg(test)]
+    temp_guard: Option<crate::test_support::TestDir>,
 }
 
 impl HistoryStore {
@@ -157,6 +159,8 @@ impl HistoryStore {
         Self {
             path,
             inner: Mutex::new(inner),
+            #[cfg(test)]
+            temp_guard: None,
         }
     }
 
@@ -473,11 +477,11 @@ mod tests {
     use super::*;
 
     fn store() -> (HistoryStore, PathBuf) {
-        let path = std::env::temp_dir().join(format!(
-            "orbdrop_history_{}.json",
-            uuid::Uuid::new_v4()
-        ));
-        (HistoryStore::with_path(path.clone()), path)
+        let dir = crate::test_support::TestDir::new("history");
+        let path = dir.join("share-history.json");
+        let mut store = HistoryStore::with_path(path.clone());
+        store.temp_guard = Some(dir);
+        (store, path)
     }
 
     fn ev(path: &str, kind: &str) -> ChangeEvent {

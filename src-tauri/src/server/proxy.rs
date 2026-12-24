@@ -793,8 +793,7 @@ mod tests {
     /// 3. 按列表里的 href `GET` 一次 → 真的拿到对端那个文件的内容。
     #[tokio::test]
     async fn bc_reaches_the_peer_through_the_loopback_proxy() {
-        let peer_root =
-            std::env::temp_dir().join(format!("orbdrop_proxy_peer_{}", uuid::Uuid::new_v4()));
+        let peer_root = crate::test_support::TestDir::new("proxy_peer");
         std::fs::create_dir_all(peer_root.join("sub")).unwrap();
         std::fs::write(peer_root.join("hello.txt"), b"hello from the peer").unwrap();
         // 用户实际踩到的那个形状：文件名带空格与中文（BC 会用列表里那条 href 回去取它）
@@ -802,12 +801,11 @@ mod tests {
 
         // ---- B：对端 ----
         let mut peer_config = crate::config::test_config();
-        let share = ShareItem::new(peer_root.clone());
+        let share = ShareItem::new(peer_root.pathbuf());
         let share_id = share.id.clone();
         peer_config.shares.push(share);
-        let peer_config_path =
-            std::env::temp_dir().join(format!("orbdrop_proxy_cfg_{}.toml", uuid::Uuid::new_v4()));
-        let peer_state = Arc::new(AppState::new(peer_config, peer_config_path));
+        let peer_cfg = crate::test_support::TestFile::new("proxy_cfg", "config.toml");
+        let peer_state = Arc::new(AppState::new(peer_config, peer_cfg.pathbuf()));
         peer_state.config.lock().shares[0].broadcast_enabled = true;
         let peer_port = crate::server::start_server_loopback(peer_state.clone(), 4151)
             .await
@@ -821,9 +819,10 @@ mod tests {
         peer_state.ws.register(&caller_id, tx);
 
         // ---- A：本机（代理这一侧） ----
+        let own_cfg = crate::test_support::TestFile::new("proxy_own_cfg", "config.toml");
         let own_state = Arc::new(AppState::new(
             crate::config::test_config(),
-            std::env::temp_dir().join(format!("orbdrop_proxy_own_{}.toml", uuid::Uuid::new_v4())),
+            own_cfg.pathbuf(),
         ));
         let own_port = crate::server::start_server_loopback(own_state.clone(), 4150)
             .await

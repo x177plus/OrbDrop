@@ -12,13 +12,15 @@
 
 #![cfg(windows)]
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use orbdrop_lib::config::{Config, PeerDevice, ShareItem};
 use orbdrop_lib::credential;
 use orbdrop_lib::mirror::{self, MirroredItem};
 use orbdrop_lib::state::AppState;
+
+mod common;
+use common::TestDir;
 
 /// 故意的**非** 4 KiB 对齐长度：末尾那一段按文档可以不带对齐，正是容易写错的地方。
 const BIG_LEN: usize = 3 * 1024 * 1024 + 1234;
@@ -37,8 +39,8 @@ fn cancel_payload() -> Vec<u8> {
     (0..CANCEL_LEN).map(|i| (i % 241) as u8).collect()
 }
 
-fn remote_share_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("orbdrop_mirror_src_{}", uuid::Uuid::new_v4()));
+fn remote_share_dir() -> TestDir {
+    let dir = TestDir::new("mirror_src");
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("big.bin"), big_payload()).unwrap();
     std::fs::write(dir.join("cancel.bin"), cancel_payload()).unwrap();
@@ -156,22 +158,16 @@ async fn placeholder_hydrates_from_peer_and_leaves_nothing_behind() {
         .with_writer(std::io::stdout)
         .try_init();
 
-    // 数据目录整包搬走：凭据、身份证书、镜像根全落在这个临时目录里，不碰真实数据。
-    let data_dir =
-        std::env::temp_dir().join(format!("orbdrop_mirror_data_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&data_dir).unwrap();
-    std::env::set_var("ORBDROP_DATA_DIR", &data_dir);
+    // 凭据、身份证书、镜像根走进程级隔离数据目录，不碰真实数据。
+    common::isolate_data_dir();
+    let data_dir = TestDir::new("mirror_data");
 
     let share_root = remote_share_dir();
-    let data_dir_cleanup = data_dir.clone();
-    let share_root_cleanup = share_root.clone();
-    // 从这一刻起，无论测试怎么结束（包括 panic）都会把镜像与临时目录收干净。
-    let _cleanup = Cleanup {
-        data_dir: data_dir_cleanup,
-        share_root: share_root_cleanup,
-    };
+    // 从这一刻起，无论测试怎么结束（包括 panic）都会把镜像同步根收干净；
+    // 目录本身由 TestDir 守卫在成功时删除、失败时保留。
+    let _cleanup = Cleanup;
     let state = make_state(&data_dir, free_port());
-    let share = ShareItem::new(share_root.clone());
+    let share = ShareItem::new(share_root.pathbuf());
     let share_id = share.id.clone();
     state.config.lock().shares.push(share);
     let base = state.config.lock().port;
@@ -812,7 +808,7 @@ async fn placeholder_hydrates_from_peer_and_leaves_nothing_behind() {
     assert!(err.contains("镜像"), "{err}");
     // 数据目录**里面**的东西（这里用真的凭据文件）同样不行：它既不是数据目录本身、也不在
     // 镜像里，只查那两条会把它放过去 —— 而它是全部设备的 token。
-    let vault = data_dir.join("credentials.dat");
+    let vault = credential::vault_path();
     assert!(vault.exists(), "测试里应当已经写过凭据（vault）");
     let err = orbdrop_lib::add_share_impl(&state, vault.to_string_lossy().to_string())
         .await
@@ -985,8 +981,6 @@ async fn placeholder_hydrates_from_peer_and_leaves_nothing_behind() {
 
     orbdrop_lib::server::stop_server(&state).await;
     credential::remove_peer(&peer).ok();
-    let _ = std::fs::remove_dir_all(&share_root);
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 /// 用资源管理器的复制引擎（`IFileOperation`）复制一项。
@@ -1042,17 +1036,12 @@ fn shell_copy(src: &std::path::Path, dest_dir: &std::path::Path) -> Result<(), S
 /// 失败（panic）时也要收摊：否则每次跑挂的测试都会在本机留下一个同步根注册 —— 实测踩过这坑，
 /// 六个失败运行留下六个（`%TEMP%` 里那几坨，得手动注销）。所以清理挂在一个 Drop 上，
 /// 而不是只写在测试末尾。
-struct Cleanup {
-    data_dir: PathBuf,
-    share_root: PathBuf,
-}
+struct Cleanup;
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
         // 幂等：正常跑完时末尾已经收过一遍（再收一次只是"目录不存在"）。
         mirror::shutdown();
-        let _ = std::fs::remove_dir_all(&self.data_dir);
-        let _ = std::fs::remove_dir_all(&self.share_root);
     }
 }
 

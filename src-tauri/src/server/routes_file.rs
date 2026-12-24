@@ -51,13 +51,19 @@ pub async fn file_handler(
                 )
             })?
     };
+    let Some(access) = caller.access_to(&state, &share) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("Share '{}' not found", share_id),
+        ));
+    };
 
     // 先校验再 `join`：Windows 上绝对/UNC 路径会让 `join` 清空共享项基址，`canonicalize`
     // 会真的去打开那个网络路径（SMB 认证），然后才轮到前缀检查。
     if !crate::server::safe_relative_share_path(rel_path) {
         return Err((StatusCode::FORBIDDEN, "Path access denied".into()));
     }
-    if !crate::server::share_rel_path_visible(rel_path, share.include_hidden) {
+    if !crate::server::share_rel_path_visible(rel_path, access.include_hidden) {
         return Err((StatusCode::NOT_FOUND, "Path not found".into()));
     }
     let share_root = share.path;
@@ -181,10 +187,16 @@ pub async fn delete_entry_handler(
                 )
             })?
     };
-    if !crate::server::share_rel_path_visible(&rel_path, share.include_hidden) {
+    let Some(access) = caller.access_to(&state, &share) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("Share '{share_id}' not found"),
+        ));
+    };
+    if !crate::server::share_rel_path_visible(&rel_path, access.include_hidden) {
         return Err((StatusCode::NOT_FOUND, "路径不存在".to_string()));
     }
-    if !caller.is_local() && !share.allow_write_back {
+    if !access.allow_write_back {
         return Err((StatusCode::FORBIDDEN, "共享项为只读，已关闭写回".to_string()));
     }
     let share_root = share.path;
@@ -246,7 +258,7 @@ mod tests {
     /// 起拖成功、落下报"未指定的错误"、文件始终不出现。
     #[tokio::test]
     async fn file_root_share_is_served_with_an_empty_path() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_file_test_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("file_test");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("single.txt");
         std::fs::write(&file, b"hello from a file share").unwrap();
@@ -255,9 +267,7 @@ mod tests {
         let share = ShareItem::new(file.clone()); // 共享项根指向一个文件
         let share_id = share.id.clone();
         config.shares.push(share);
-        let config_path =
-            std::env::temp_dir().join(format!("orbdrop_file_cfg_{}.toml", uuid::Uuid::new_v4()));
-        let state = Arc::new(AppState::new(config, config_path));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server_loopback(state.clone(), 4070)
             .await
             .expect("起服务");
@@ -286,18 +296,16 @@ mod tests {
     /// 一律拒绝，且被拒时磁盘上的东西一个都不动。
     #[tokio::test]
     async fn delete_entry_removes_files_and_directories_inside_the_share() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_delete_test_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("delete_test");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("hello.txt"), b"hello").unwrap();
         std::fs::write(dir.join("sub").join("inner.txt"), b"inner").unwrap();
 
         let mut config = crate::config::test_config();
-        let share = ShareItem::new(dir.clone());
+        let share = ShareItem::new(dir.pathbuf());
         let share_id = share.id.clone();
         config.shares.push(share);
-        let config_path =
-            std::env::temp_dir().join(format!("orbdrop_delete_cfg_{}.toml", uuid::Uuid::new_v4()));
-        let state = Arc::new(AppState::new(config, config_path));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server_loopback(state.clone(), 4095)
             .await
             .expect("起服务");
@@ -354,26 +362,17 @@ mod tests {
     /// 只读共享项：对端 DELETE /entry 被 403 拒绝，文件保留；本机回环仍可删除。
     #[tokio::test]
     async fn readonly_share_blocks_remote_delete_entry() {
-        let dir = std::env::temp_dir().join(format!(
-            "orbdrop_readonly_entry_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = crate::test_support::TestDir::new("readonly_entry");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("keep.txt"), b"keep").unwrap();
 
         let mut config = crate::config::test_config();
-        let mut share = ShareItem::new(dir.clone());
+        let mut share = ShareItem::new(dir.pathbuf());
         let share_id = share.id.clone();
         share.broadcast_enabled = true;
         share.allow_write_back = false;
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!(
-                "orbdrop_readonly_entry_cfg_{}.toml",
-                uuid::Uuid::new_v4()
-            )),
-        ));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let (tx, _rx) = tokio::sync::mpsc::channel::<crate::ws::events::WsEvent>(8);
         state.ws.register("peer-ro", tx);
 
@@ -410,26 +409,17 @@ mod tests {
     /// 共享方显式打开 include_hidden 后同一批路径才可用（共享根自身不受影响）。
     #[tokio::test]
     async fn hidden_entries_are_denied_until_share_opt_in() {
-        let dir = std::env::temp_dir().join(format!(
-            "orbdrop_hidden_file_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = crate::test_support::TestDir::new("hidden_file");
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         std::fs::write(dir.join(".env"), b"SECRET=1").unwrap();
         std::fs::write(dir.join(".git").join("config"), b"[core]").unwrap();
         std::fs::write(dir.join("visible.txt"), b"ok").unwrap();
 
         let mut config = crate::config::test_config();
-        let share = ShareItem::new(dir.clone());
+        let share = ShareItem::new(dir.pathbuf());
         let share_id = share.id.clone();
         config.shares.push(share);
-        let state = Arc::new(AppState::new(
-            config,
-            std::env::temp_dir().join(format!(
-                "orbdrop_hidden_file_cfg_{}.toml",
-                uuid::Uuid::new_v4()
-            )),
-        ));
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
         let port = crate::server::start_server_loopback(state.clone(), 4131)
             .await
             .expect("起服务");
@@ -502,6 +492,140 @@ mod tests {
         assert!(names.contains(&".env") && names.contains(&".git"));
 
         crate::server::stop_server(&state).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 按设备授权：范围外设备不可见；范围内设备各用各的「可写 / 含隐藏」；
+    /// `/shares` 返回的 `allowWriteBack` 也按调用方计算。
+    #[tokio::test]
+    async fn scoped_share_applies_per_device_permissions() {
+        let dir = crate::test_support::TestDir::new("scoped_file");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".env"), b"SECRET=1").unwrap();
+        std::fs::write(dir.join("a.txt"), b"ok").unwrap();
+
+        let mut config = crate::config::test_config();
+        let mut share = ShareItem::new(dir.pathbuf());
+        share.broadcast_enabled = true;
+        // 共享项级默认是「不含隐藏 / 可写」，但指定设备模式下只看每台设备自己的授权。
+        share.include_hidden = false;
+        share.allow_write_back = true;
+        share.peer_access = Some(vec![
+            crate::config::SharePeerGrant {
+                peer_id: "peer-full".into(),
+                allow_write_back: true,
+                include_hidden: true,
+            },
+            crate::config::SharePeerGrant {
+                peer_id: "peer-ro".into(),
+                allow_write_back: false,
+                include_hidden: false,
+            },
+        ]);
+        let share_id = share.id.clone();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+        for peer in ["peer-full", "peer-ro"] {
+            let (tx, _rx) = tokio::sync::mpsc::channel::<crate::ws::events::WsEvent>(8);
+            state.ws.register(peer, tx);
+        }
+
+        let query = |path: &str| {
+            Query(HashMap::from([
+                ("share".to_string(), share_id.clone()),
+                ("path".to_string(), path.to_string()),
+            ]))
+        };
+
+        // 不在共享范围里的设备（即使已登记长连接）看不到任何东西。
+        let (tx_stranger, _rx_stranger) = tokio::sync::mpsc::channel::<crate::ws::events::WsEvent>(8);
+        state.ws.register("peer-stranger", tx_stranger);
+        let res = file_handler(
+            State(state.clone()),
+            Extension(Caller::Peer("peer-stranger".into())),
+            query(".env"),
+        )
+        .await;
+        assert_eq!(res.err().unwrap().0, StatusCode::NOT_FOUND);
+        let res = file_handler(
+            State(state.clone()),
+            Extension(Caller::Peer("peer-stranger".into())),
+            query("a.txt"),
+        )
+        .await;
+        assert_eq!(res.err().unwrap().0, StatusCode::NOT_FOUND);
+
+        // 开「含隐藏」的设备能读隐藏文件；没开的设备读不到（即使共享项级默认也关着）。
+        let res = file_handler(
+            State(state.clone()),
+            Extension(Caller::Peer("peer-full".into())),
+            query(".env"),
+        )
+        .await;
+        assert!(res.is_ok(), "授予含隐藏的设备应能读隐藏文件");
+        let res = file_handler(
+            State(state.clone()),
+            Extension(Caller::Peer("peer-ro".into())),
+            query(".env"),
+        )
+        .await;
+        assert_eq!(
+            res.err().unwrap().0,
+            StatusCode::NOT_FOUND,
+            "未授予含隐藏的设备不能读隐藏文件"
+        );
+
+        // 只读设备：可读普通文件，删除被 403 拒绝；可写设备删除成功。
+        let res = file_handler(
+            State(state.clone()),
+            Extension(Caller::Peer("peer-ro".into())),
+            query("a.txt"),
+        )
+        .await;
+        assert!(res.is_ok(), "只读设备仍可浏览下载");
+        let res = delete_entry_handler(
+            State(state.clone()),
+            Extension(Caller::Peer("peer-ro".into())),
+            query("a.txt"),
+        )
+        .await;
+        assert_eq!(res.err().unwrap().0, StatusCode::FORBIDDEN);
+        assert!(dir.join("a.txt").exists());
+        let res = delete_entry_handler(
+            State(state.clone()),
+            Extension(Caller::Peer("peer-full".into())),
+            query("a.txt"),
+        )
+        .await;
+        assert_eq!(res.unwrap(), StatusCode::NO_CONTENT, "可写设备能删除");
+        assert!(!dir.join("a.txt").exists());
+
+        // /shares 的 allowWriteBack 跟着调用方走。
+        let ro = crate::server::routes_shares::shares_handler(
+            State(state.clone()),
+            Extension(Caller::Peer("peer-ro".into())),
+        )
+        .await
+        .0;
+        assert_eq!(ro["shares"][0]["allowWriteBack"], false);
+        let full = crate::server::routes_shares::shares_handler(
+            State(state.clone()),
+            Extension(Caller::Peer("peer-full".into())),
+        )
+        .await
+        .0;
+        assert_eq!(full["shares"][0]["allowWriteBack"], true);
+        let stranger = crate::server::routes_shares::shares_handler(
+            State(state.clone()),
+            Extension(Caller::Peer("peer-stranger".into())),
+        )
+        .await
+        .0;
+        assert!(
+            stranger["shares"].as_array().unwrap().is_empty(),
+            "范围外设备的 /shares 里不能出现该共享项"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

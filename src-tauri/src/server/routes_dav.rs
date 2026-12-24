@@ -316,16 +316,18 @@ async fn dispatch(
     let Some(share) = share else {
         return (StatusCode::NOT_FOUND, "Share not found").into_response();
     };
+    let Some(access) = caller.access_to(&state, &share) else {
+        return (StatusCode::NOT_FOUND, "Share not found").into_response();
+    };
     if !crate::server::safe_relative_share_path(&rel_path) {
         return (StatusCode::FORBIDDEN, "Path access denied").into_response();
     }
-    if !crate::server::share_rel_path_visible(&rel_path, share.include_hidden) {
+    if !crate::server::share_rel_path_visible(&rel_path, access.include_hidden) {
         return (StatusCode::NOT_FOUND, "Path not found").into_response();
     }
-    // 只读共享项：对端可以浏览/下载，但不能写入、删除、改名、复制或加写锁；
-    // 本机回环（文件管理器/Beyond Compare 自己）不受这个策略限制。
-    if !caller.is_local()
-        && !share.allow_write_back
+    // 只读权限：对端可以浏览/下载，但不能写入、删除、改名、复制或加写锁；
+    // 本机回环（文件管理器/Beyond Compare 自己）的 `access.allow_write_back` 恒为 true。
+    if !access.allow_write_back
         && matches!(
             req.method().as_str(),
             "PUT" | "DELETE" | "MKCOL" | "MOVE" | "COPY" | "LOCK" | "UNLOCK"
@@ -358,7 +360,7 @@ async fn dispatch(
                 &rel_path,
                 &target,
                 &headers,
-                share.include_hidden,
+                access.include_hidden,
                 &state.dav_locks,
             )
             .await
@@ -368,7 +370,7 @@ async fn dispatch(
                 &target,
                 &headers,
                 method == Method::HEAD,
-                share.include_hidden,
+                access.include_hidden,
             )
             .await
         }
@@ -417,7 +419,7 @@ async fn dispatch(
                 &target,
                 &headers,
                 false,
-                share.include_hidden,
+                access.include_hidden,
                 &state.dav_locks,
             )
             .await
@@ -432,7 +434,7 @@ async fn dispatch(
                 &target,
                 &headers,
                 true,
-                share.include_hidden,
+                access.include_hidden,
                 &state.dav_locks,
             )
             .await
@@ -1975,22 +1977,23 @@ mod tests {
     use crate::config::ShareItem;
     use reqwest::{Client, Method as HttpMethod, StatusCode as HttpStatus};
 
-    fn fixture_root() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("orbdrop_dav_test_{}", uuid::Uuid::new_v4()));
+    fn fixture_root() -> crate::test_support::TestDir {
+        let dir = crate::test_support::TestDir::new("dav_test");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("hello.txt"), b"hello world").unwrap();
         std::fs::write(dir.join("sub").join("nested.txt"), b"nested content").unwrap();
         dir
     }
 
-    fn local_state_with_share(path: PathBuf) -> (Arc<AppState>, String) {
+    fn local_state_with_share(path: impl AsRef<std::path::Path>) -> (Arc<AppState>, String) {
         let mut config = crate::config::test_config();
-        let share = ShareItem::new(path);
+        let share = ShareItem::new(path.as_ref().to_path_buf());
         let share_id = share.id.clone();
         config.shares.push(share);
-        let config_path =
-            std::env::temp_dir().join(format!("orbdrop_dav_cfg_{}.toml", uuid::Uuid::new_v4()));
-        (Arc::new(AppState::new(config, config_path)), share_id)
+        let cfg = crate::test_support::TestFile::new("dav_cfg", "config.toml");
+        let state = AppState::new(config, cfg.pathbuf());
+        state.hold_test_dir(cfg.guard());
+        (Arc::new(state), share_id)
     }
 
     /// `.`/`./` 归一后就是共享项根：不能借 `DELETE` 删掉整个共享根，也不能借 `PUT`
@@ -2121,16 +2124,18 @@ mod tests {
     async fn serve(base_port: u16) -> (Arc<AppState>, u16, PathBuf, String) {
         let root = fixture_root();
         let mut config = crate::config::test_config();
-        let share = ShareItem::new(root.clone());
+        let share = ShareItem::new(root.pathbuf());
         let share_id = share.id.clone();
         config.shares.push(share);
-        let config_path =
-            std::env::temp_dir().join(format!("orbdrop_dav_cfg_{}.toml", uuid::Uuid::new_v4()));
-        let state = Arc::new(AppState::new(config, config_path));
+        let cfg = crate::test_support::TestFile::new("dav_cfg", "config.toml");
+        let app = AppState::new(config, cfg.pathbuf());
+        app.hold_test_dir(cfg.guard());
+        app.hold_test_dir(root.clone());
+        let state = Arc::new(app);
         let port = crate::server::start_server(state.clone(), base_port)
             .await
             .expect("server start");
-        (state, port, root, share_id)
+        (state, port, root.pathbuf(), share_id)
     }
 
     fn propfind() -> HttpMethod {
@@ -2152,9 +2157,10 @@ mod tests {
     async fn move_and_copy_refuse_overlapping_paths_without_deleting_data() {
         let root = fixture_root();
         let hello = root.join("hello.txt");
+        let cfg = crate::test_support::TestFile::new("dav_cfg", "config.toml");
         let state = Arc::new(AppState::new(
             crate::config::test_config(),
-            std::env::temp_dir().join(format!("orbdrop_dav_cfg_{}.toml", uuid::Uuid::new_v4())),
+            cfg.pathbuf(),
         ));
         let caller = Caller::Local;
 
@@ -2869,8 +2875,7 @@ mod tests {
     #[tokio::test]
     async fn copy_and_propfind_skip_links_and_reject_linked_paths() {
         let root = fixture_root();
-        let outside =
-            std::env::temp_dir().join(format!("orbdrop_dav_outside_{}", uuid::Uuid::new_v4()));
+        let outside = crate::test_support::TestDir::new("dav_outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("secret.txt"), b"outside secret").unwrap();
         let src = root.join("src");

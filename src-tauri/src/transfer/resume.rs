@@ -160,6 +160,8 @@ pub struct ResumeStore {
     /// 为什么不落盘：重启一次就该立刻再试一遍（上一趟已经随进程没了），把"已经等了几轮"
     /// 也带过去是最糟的 —— 用户重启往往就是为了让它再试一次。
     attempts: Mutex<HashMap<String, (u32, Instant)>>,
+    #[cfg(test)]
+    temp_guard: Option<crate::test_support::TestDir>,
 }
 
 impl ResumeStore {
@@ -196,6 +198,8 @@ impl ResumeStore {
                 last_flush: Instant::now(),
             }),
             attempts: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            temp_guard: None,
         }
     }
 
@@ -1120,9 +1124,11 @@ mod legacy_record_tests {
     use super::*;
 
     fn store(name: &str) -> (ResumeStore, PathBuf) {
-        let path =
-            std::env::temp_dir().join(format!("orbdrop_legacy_{name}_{}", uuid::Uuid::new_v4()));
-        (ResumeStore::with_path(path.clone()), path)
+        let dir = crate::test_support::TestDir::new(&format!("legacy_{name}"));
+        let path = dir.join("resume.json");
+        let mut store = ResumeStore::with_path(path.clone());
+        store.temp_guard = Some(dir);
+        (store, path)
     }
 
     /// 老协议那份按**邀请 id** 存的记录也在 30 天窗口里：只要没人再来续它（`save` 会刷新那个
@@ -1158,8 +1164,8 @@ mod legacy_record_tests {
     /// 就被当成太老当场删掉 —— 它可能就是正在续传的那一条（`with_path` 给它一个从现在起算的窗口）。
     #[test]
     fn an_old_file_without_timestamps_still_loads() {
-        let path =
-            std::env::temp_dir().join(format!("orbdrop_legacy_old_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("legacy_old");
+        let path = dir.join("resume.json");
         std::fs::write(
             &path,
             r#"{"records":{"inv-1":{"a.bin":1024}},"files":{},"pending":{}}"#,
@@ -1242,9 +1248,11 @@ mod pending_tests {
     }
 
     fn store(name: &str) -> (ResumeStore, PathBuf) {
-        let path =
-            std::env::temp_dir().join(format!("orbdrop_pending_{name}_{}", uuid::Uuid::new_v4()));
-        (ResumeStore::with_path(path.clone()), path)
+        let dir = crate::test_support::TestDir::new(&format!("pending_{name}"));
+        let path = dir.join("resume.json");
+        let mut store = ResumeStore::with_path(path.clone());
+        store.temp_guard = Some(dir);
+        (store, path)
     }
 
     /// 待续传任务**要能活过一次重启**：重开一份 store（同一个文件）之后，那几样

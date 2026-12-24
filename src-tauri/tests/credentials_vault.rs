@@ -12,34 +12,38 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod common;
+use common::{Held, TestDir};
+
 use orbdrop_lib::bc;
 use orbdrop_lib::config::{Config, PeerDevice};
 use orbdrop_lib::credential::{self, PeerCredential};
 use orbdrop_lib::state::AppState;
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("orbdrop_vault_{tag}_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> TestDir {
+    TestDir::new(&format!("vault_{tag}"))
 }
 
 /// 便携版"假 BeyondCompare"：预写 profile 只写进这个临时目录，不碰用户真实的 BC 配置。
-fn hermetic_bc_exe() -> PathBuf {
+fn hermetic_bc_exe() -> (PathBuf, TestDir) {
     let dir = temp_dir("bc");
     std::fs::write(dir.join("BCompare.exe"), b"stub").unwrap();
     std::fs::write(dir.join("BCState.xml"), b"<BCState/>").unwrap();
-    dir.join("BCompare.exe")
+    let exe = dir.join("BCompare.exe");
+    (exe, dir)
 }
 
-fn make_state(device_id: &str, bc_exe: PathBuf) -> Arc<AppState> {
+fn make_state(device_id: &str, bc_exe: PathBuf) -> Held<Arc<AppState>> {
     let mut config = Config::default();
     config.port = 0;
     config.device_id = device_id.to_string();
     config.device_name = "vault-test".to_string();
-    config.download_dir = temp_dir("dl");
+    let download = temp_dir("dl");
+    config.download_dir = download.pathbuf();
     config.bc_exe_path = Some(bc_exe);
-    let config_path = temp_dir("cfg").join("config.toml");
-    Arc::new(AppState::new(config, config_path))
+    let cfg = temp_dir("cfg");
+    let config_path = cfg.join("config.toml");
+    Held::new(Arc::new(AppState::new(config, config_path)), vec![download, cfg])
 }
 
 fn peer(id: &str, ip: &str, port: u16) -> PeerDevice {
@@ -63,10 +67,9 @@ fn peer(id: &str, ip: &str, port: u16) -> PeerDevice {
 /// 自己那张证书上的对端指纹是错记录（来源见那个函数的说明），要抹掉，其余记录一个字不动。
 #[test]
 fn wipe_clears_vault_address_book_and_our_bc_profiles_only() {
-    let data_dir = temp_dir("data");
     // 必须在任何 `load_peers` 之前把 `ORBDROP_DATA_DIR` 指到临时目录：本机真实那份凭据
     // 就在用户的数据目录里，测试碰它一次就可能把人家的配对清掉。
-    std::env::set_var("ORBDROP_DATA_DIR", &data_dir);
+    common::isolate_data_dir();
 
     let seeded: HashMap<String, PeerCredential> = [
         ("device-a".to_string(), "tok-a".to_string()),
@@ -119,7 +122,7 @@ fn wipe_clears_vault_address_book_and_our_bc_profiles_only() {
     credential::remove_peer("device-dirty").unwrap();
 
     // 状态与 profile 写入必须是**同一个** BC 目录，否则 prune 剪的不是这一份。
-    let bc_exe = hermetic_bc_exe();
+    let (bc_exe, _bc_guard) = hermetic_bc_exe();
     let bc_dir = bc_exe.parent().unwrap().to_path_buf();
     let state = make_state("vault-test-own", bc_exe);
     state.add_peer_book(peer("device-a", "127.0.0.1", 3901));
@@ -162,6 +165,4 @@ fn wipe_clears_vault_address_book_and_our_bc_profiles_only() {
         text.contains("alice"),
         "用户手建的 profile 一个都不能动:\n{text}"
     );
-
-    let _ = std::fs::remove_dir_all(&data_dir);
 }

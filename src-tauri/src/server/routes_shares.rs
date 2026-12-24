@@ -28,6 +28,10 @@ pub async fn shares_handler(
     let shares = state.config.lock().shares.clone();
     let mut items = Vec::new();
     for s in shares.iter().filter(|s| caller.sees_share(&state, s)) {
+        // 写回权限跟着调用方走：同一共享项，可选设备与只读设备拿到的 `allowWriteBack` 不同。
+        let Some(access) = caller.access_to(&state, s) else {
+            continue;
+        };
         // 真去问文件系统。早先用"名字里有没有点"猜（无扩展名算目录），猜错的代价不只是
         // 图标：对端按这个 `isDir` 决定"展开成树"还是"当成一个文件"，一旦把文件当成目录，
         // 展开就是一句 `Path is not a directory`（拖拽同样会被当成目录走）。
@@ -49,7 +53,7 @@ pub async fn shares_handler(
             "createdAt": s.created_at,
             "isDir": is_dir,
             "available": meta.is_some(),
-            "allowWriteBack": s.allow_write_back,
+            "allowWriteBack": access.allow_write_back,
             "size": size,
             "itemCount": item_count,
         }));
@@ -119,7 +123,7 @@ mod tests {
 
     #[tokio::test]
     async fn count_children_ignores_dot_entries_and_aborts_over_the_scan_limit() {
-        let dir = std::env::temp_dir().join(format!("orbdrop_count_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("count");
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["a.txt", "b.txt", "c.txt", ".hidden"] {
             std::fs::write(dir.join(name), b"x").unwrap();

@@ -20,6 +20,7 @@
   --accent-deep: #0d4fa8;
   --accent-deeper: #0b438f;
   --accent-soft: #e9f1ff;
+  --accent-line: #c9dcfb;
 
   --ok: #0b8f5a;
   --ok-deep: #076743;
@@ -27,10 +28,12 @@
   --warn: #b66a00;
   --warn-deep: #824a00;
   --warn-soft: #fff4e2;
+  --warn-line: #f0d3a8;
   --notif: #b66a00;
   --danger: #d14343;
   --danger-deep: #9d2c2c;
   --danger-soft: #ffeded;
+  --danger-line: #e5b7b4;
 
   --bc: #c05621;
   --bc-deep: #7a3415;
@@ -43,6 +46,7 @@
   --fg-5: rgba(16, 23, 34, .05);
   --fg-60: rgba(16, 23, 34, .6);
   --hairline: #c8d4e2;
+  --dot-idle: #aab6c4;
   --dl-paused-tint: rgba(102, 115, 132, .24);
 
   --sp-1: #1f6feb;
@@ -109,6 +113,7 @@
   /* Shape / control / motion roles. UI code consumes roles, not ad-hoc px. */
   --radius-control: 8px;
   --radius-icon: 9px;
+  --radius-check: 5px;
   --radius-action: 10px;
   --radius-tile: 11px;
   --radius-avatar: 13px;
@@ -118,6 +123,8 @@
 
   --control-h: 34px;
   --control-h-sm: 28px;
+  --shadow-control: 0 1px 2px rgba(16, 23, 34, 0.09);
+  --shadow-card: 0 1px 2px rgba(16, 28, 46, 0.035);
 
   --motion-fast: 150ms;
   --motion-base: 200ms;

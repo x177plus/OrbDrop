@@ -68,6 +68,12 @@ fn handle() -> Result<&'static PluginHandle<tauri::Wry>, String> {
 #[serde(rename_all = "camelCase")]
 pub struct KeepAliveState {
     pub battery_optimization_ignored: bool,
+    /// Android 9+ `ActivityManager.isBackgroundRestricted`：系统层是否禁止后台活动。
+    #[serde(default)]
+    pub background_restricted: bool,
+    /// 系统当前是否处于省电模式（会限制后台网络/任务）。
+    #[serde(default)]
+    pub power_save_mode: bool,
 }
 
 /// 读回保活状态（Kotlin `SystemSettingsPlugin.keepAliveState`）。

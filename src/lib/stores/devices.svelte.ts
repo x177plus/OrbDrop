@@ -56,6 +56,22 @@ function mergeRemarks(all: PeerDevice[], saved: Record<string, string> | null): 
 
 export function getDevices() { return devices; }
 export function getBlockedDevices() { return blocked; }
+
+/**
+ * 搜索面板用的设备版本：只随会话标题 / 发言人名字与可见性判据变化
+ * （名字、备注、在线/配对/可见状态、拉黑名单），其余设备刷新不让搜索索引整体失效。
+ */
+export function searchSourceKey(): string {
+  const parts: string[] = [];
+  for (const d of allDevices) {
+    parts.push(
+      `${d.id}\u0001${d.name}\u0001${d.remark ?? ''}\u0001${d.online ? 1 : 0}\u0001${d.paired ? 1 : 0}\u0001${d.seen ? 1 : 0}\u0001${d.transport ?? ''}`,
+    );
+  }
+  for (const [id, remark] of Object.entries(remarks)) parts.push(`r\u0001${id}\u0001${remark}`);
+  for (const b of blocked) parts.push(`b\u0001${b.id}`);
+  return parts.join('\u0002');
+}
 /** 这台设备是否在本机拉黑名单里（会话列表 / 未读 / 打开会话都用它隐藏该设备的一对一会话）。 */
 export function isDeviceBlocked(peerId: string): boolean {
   return blocked.some((b) => b.id === peerId);

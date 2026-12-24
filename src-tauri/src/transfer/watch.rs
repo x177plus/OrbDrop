@@ -108,19 +108,15 @@ mod tests {
     use crate::transfer::push_job::{BatchTarget, PushBatch, PushJob, TargetState};
     use std::time::{Duration, Instant};
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_watch_{tag}_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("watch_{tag}"))
     }
 
     fn state() -> Arc<AppState> {
         let dir = temp_dir("state");
-        Arc::new(AppState::new(
-            crate::config::Config::default(),
-            dir.join("config.toml"),
-        ))
+        let state = AppState::new(crate::config::Config::default(), dir.join("config.toml"));
+        state.hold_test_dir(dir);
+        Arc::new(state)
     }
 
     /// 等点头期间**源真被改了一下** → 这批当场作废（卡片落「已取消」，原因写清是源变了）。
@@ -139,6 +135,7 @@ mod tests {
             skipped: 0,
             per_target_total: 3,
             dest: None,
+            roots: Vec::new(),
             targets: vec![BatchTarget {
                 peer_id: "p1".into(),
                 peer_name: "p1".into(),
@@ -167,7 +164,7 @@ mod tests {
             false,
         ));
 
-        watch_sources(&state, "b1", &[src.clone()]);
+        watch_sources(&state, "b1", &[src.pathbuf()]);
         std::fs::write(src.join("a.txt"), b"two").unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -206,6 +203,7 @@ mod tests {
             skipped: 0,
             per_target_total: 3,
             dest: None,
+            roots: Vec::new(),
             targets: vec![BatchTarget {
                 peer_id: "p1".into(),
                 peer_name: "p1".into(),
@@ -219,7 +217,7 @@ mod tests {
             last_emit: Instant::now(),
         });
         assert!(!state.push.batch_needs_watch("b2"), "没人等点头");
-        watch_sources(&state, "b2", &[src.clone()]);
+        watch_sources(&state, "b2", &[src.pathbuf()]);
         std::fs::write(src.join("a.txt"), b"two").unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(
@@ -243,6 +241,7 @@ mod tests {
             skipped: 0,
             per_target_total: 3,
             dest: None,
+            roots: Vec::new(),
             targets: vec![BatchTarget {
                 peer_id: "p1".into(),
                 peer_name: "p1".into(),
@@ -271,7 +270,7 @@ mod tests {
             true,
         ));
 
-        watch_sources(&state, "b3", &[src.clone()]);
+        watch_sources(&state, "b3", &[src.pathbuf()]);
         std::fs::write(src.join("a.txt"), b"two").unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(10);

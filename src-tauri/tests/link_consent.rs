@@ -19,26 +19,24 @@ use orbdrop_lib::config::{Config, PeerDevice};
 use orbdrop_lib::state::AppState;
 use orbdrop_lib::{credential, link, server};
 
+mod common;
+use common::{Held, TestDir};
+
 fn isolate_data_dir() {
-    static INIT: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
-        let dir = std::env::temp_dir().join(format!("orbdrop_it_link_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("建临时数据目录");
-        std::env::set_var("ORBDROP_DATA_DIR", &dir);
-    });
-    std::sync::LazyLock::force(&INIT);
+    common::isolate_data_dir();
 }
 
-fn make_state(port: u16, device_id: &str, device_name: &str) -> Arc<AppState> {
+fn make_state(port: u16, device_id: &str, device_name: &str) -> Held<Arc<AppState>> {
     isolate_data_dir();
-    let dir = std::env::temp_dir().join(format!("orbdrop_link_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("link");
     let mut config = Config::default();
     config.port = port;
     config.device_id = device_id.to_string();
     config.device_name = device_name.to_string();
-    config.download_dir = dir.clone();
+    config.download_dir = dir.pathbuf();
     config.bc_exe_path = None;
-    Arc::new(AppState::new(config, dir.join("config.toml")))
+    let state = AppState::new(config, dir.join("config.toml"));
+    Held::new(Arc::new(state), vec![dir])
 }
 
 fn two_free_ports() -> (u16, u16) {
@@ -76,7 +74,7 @@ fn peer(id: &str, name: &str, ip: &str, port: u16) -> PeerDevice {
 }
 
 /// 两边互相已配对（同一枚 token），互指地址簿，服务器都起好。
-async fn paired_pair() -> (Arc<AppState>, Arc<AppState>) {
+async fn paired_pair() -> (Held<Arc<AppState>>, Held<Arc<AppState>>) {
     let (port_a, port_b) = two_free_ports();
     let state_a = make_state(port_a, "device-link-a", "PC-LINK-A");
     let state_b = make_state(port_b, "device-link-b", "PC-LINK-B");

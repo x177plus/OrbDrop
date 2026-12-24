@@ -1,10 +1,12 @@
 <script lang="ts">
   import type { TreeEntry } from '$lib/types';
   import { formatFileSize, formatTime, formatTreeTime } from '$lib/types';
-  import { untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import FileIcon from '$lib/components/FileIcon.svelte';
   import TreeCollapse from '$lib/components/TreeCollapse.svelte';
   import { fetchTree, peerTree } from '$lib/api';
+  import { loadTree, localTreeKey, peerTreeKey, peekTreeCache, prefetchTree } from '$lib/treeCache';
+  import { TREE_PAGE_SIZE, autoMore } from '$lib/treePage';
   import { getServerPort } from '$lib/stores/shares.svelte';
   import { dragOut } from '$lib/dragOut';
   import { peerDownloadActive, peerDownloadOf, peerDownloadPct, togglePeerDownloadPause } from '$lib/stores/peerDownloads.svelte';
@@ -49,6 +51,10 @@
 
   /** 本节点的共享项内相对路径（父目录路径 + 自己这一层名字）。 */
   let ownPath = $derived(parentPath ? `${parentPath}/${entry.name}` : entry.name);
+	/** 缓存/预取的唯一键：本机与对端、设备、共享项、目录路径共同定位一层。 */
+	let treeKey = $derived(
+		peerId ? peerTreeKey(peerId, shareId, ownPath) : localTreeKey(shareId, ownPath),
+	);
 
   /** 子项修改时间：今天给时间，历史给短日期（日期带轻标签）；旧对端缺字段/非法时间时为 null。 */
   const modified = $derived(formatTreeTime(entry.modified));
@@ -113,49 +119,115 @@
     action();
   }
 
-  let expanded = $state(false);
-  let children = $state<TreeEntry[]>([]);
-  let loaded = $state(false);
-  let loading = $state(false);
-  let error = $state<string | null>(null);
+	let expanded = $state(false);
+	let children = $state<TreeEntry[]>([]);
+	let visibleCount = $state(TREE_PAGE_SIZE);
+	let loaded = $state(false);
+	let loading = $state(false);
+	let error = $state<string | null>(null);
+	let moreButton = $state<HTMLButtonElement | null>(null);
 
-  async function loadChildren() {
-    loading = true;
-    error = null;
-    try {
-      if (peerId) {
-        children = await peerTree(peerId, shareId, ownPath);
-      } else {
-        children = await fetchTree(getServerPort(), shareId, ownPath);
-      }
-      loaded = true;
-    } catch (e: any) {
-      error = e?.message ?? t('加载失败');
-    } finally {
-      loading = false;
-    }
-  }
+	const shownChildren = $derived(children.slice(0, visibleCount));
+	const remainingChildren = $derived(Math.max(0, children.length - visibleCount));
 
-  function toggle() {
-    if (!entry.isDir) return;
-    if (!expanded) {
-      expanded = true;
-      if (!loaded && !loading) void loadChildren();
-      return;
-    }
-    expanded = false;
-  }
+	function fetchChildren(): Promise<TreeEntry[]> {
+		return peerId
+			? peerTree(peerId, shareId, ownPath)
+			: fetchTree(getServerPort(), shareId, ownPath);
+	}
+
+	async function loadChildren(force = false) {
+		const key = treeKey;
+		if (!force) {
+			const cached = peekTreeCache(key);
+			if (cached !== undefined) {
+				children = cached;
+				if (!loaded) visibleCount = TREE_PAGE_SIZE;
+				loaded = true;
+				error = null;
+				loading = false;
+				return;
+			}
+		}
+		loading = true;
+		error = null;
+		try {
+			children = await loadTree(key, fetchChildren, { force });
+			if (!loaded) visibleCount = TREE_PAGE_SIZE;
+			loaded = true;
+		} catch (e: any) {
+			error = e?.message ?? t('加载失败');
+		} finally {
+			loading = false;
+		}
+	}
+
+	function toggle() {
+		if (!entry.isDir) return;
+		if (!expanded) {
+			expanded = true;
+			if (!loaded && !loading) void loadChildren();
+			return;
+		}
+		expanded = false;
+	}
+
+	async function showMore() {
+		const button = moreButton;
+		const scope = button?.closest('.tree-anim-inner') ?? null;
+		const hadFocus = button !== null && document.activeElement === button;
+		const start = visibleCount;
+		visibleCount = Math.min(children.length, visibleCount + TREE_PAGE_SIZE);
+		if (!hadFocus || !scope) return;
+		await tick();
+		const rows = scope.querySelectorAll<HTMLElement>(`[data-roving-level="${level + 1}"]`);
+		rows[start]?.focus();
+	}
+
+	/**
+	 * hover / 聚焦目录行先等一小会儿再预取下一层：鼠标扫过列表、方向键连续移动时
+	 * 不把每个经过的目录都发出请求；停住 120ms 才真正发。
+	 */
+	const PREFETCH_DELAY_MS = 120;
+	let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+	let cancelPrefetch: (() => void) | null = null;
+
+	function clearScheduledPrefetch() {
+		if (prefetchTimer !== null) {
+			clearTimeout(prefetchTimer);
+			prefetchTimer = null;
+		}
+	}
+
+	function schedulePrefetch() {
+		if (!entry.isDir || loaded || loading || prefetchTimer !== null) return;
+		prefetchTimer = setTimeout(() => {
+			prefetchTimer = null;
+			if (loaded || loading) return;
+			cancelPrefetch?.();
+			cancelPrefetch = prefetchTree(treeKey, fetchChildren);
+		}, PREFETCH_DELAY_MS);
+	}
+
+	function cancelPrefetchOnUnmount() {
+		clearScheduledPrefetch();
+		cancelPrefetch?.();
+		cancelPrefetch = null;
+	}
+
+	onDestroy(cancelPrefetchOnUnmount);
 
   // 对端目录变更（F-33）：已经加载过的那一层重拉，展开状态保持不变。
   // 依赖只取 refreshSignal —— 读 loaded/entry 会把自己变成响应式依赖，形成多余往返。
-  $effect(() => {
-    const signal = refreshSignal;
-    if (signal === 0) return;             // 初值：本地树与首次挂载都不触发
-    untrack(() => {
-      if (!entry.isDir || !loaded) return;
-      void loadChildren();
-    });
-  });
+	$effect(() => {
+		const signal = refreshSignal;
+		if (signal === 0) return;             // 初值：本地树与首次挂载都不触发
+		untrack(() => {
+			if (!entry.isDir || !loaded) return;
+			clearScheduledPrefetch();
+			void loadChildren(true);
+		});
+	});
 
   function openCtx(e: MouseEvent) {
     e.preventDefault();
@@ -189,11 +261,13 @@
       e.stopPropagation();
       void toggle();
     }}
-    oncontextmenu={openCtx}
-    use:dragOut={{ source: dragSource, onMessage: notify }}
-  >
-    <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-    <span class="chev" aria-hidden="true" onclick={(e) => { e.stopPropagation(); void toggle(); }}>
+		oncontextmenu={openCtx}
+		onpointerenter={(e) => { if (e.pointerType === 'mouse') schedulePrefetch(); }}
+		onpointerleave={clearScheduledPrefetch}
+		use:dragOut={{ source: dragSource, onMessage: notify }}
+	>
+		<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+		<span class="chev" aria-hidden="true" onclick={(e) => { e.stopPropagation(); void toggle(); }}>
       {@html ICON_CHEVRON}
     </span>
     <button
@@ -202,10 +276,12 @@
       tabindex="-1"
       data-roving-row
       data-roving-level={level}
-      data-drag-handle
-      aria-expanded={expanded}
-      onclick={(e) => nodeOpenClick(e, () => void toggle())}
-    >
+		data-drag-handle
+		aria-expanded={expanded}
+		onfocus={schedulePrefetch}
+		onblur={clearScheduledPrefetch}
+		onclick={(e) => nodeOpenClick(e, () => void toggle())}
+	>
       <span class="f-icon"><FileIcon name={entry.name} isDir size={14} /></span>
       <span class="n-name">{entry.name}</span>
       {#if modified}
@@ -219,16 +295,32 @@
     {#if loading}
       <div class="node" style={`--tree-depth: ${level + 1}`}><span class="n-name" style="color:var(--muted)">{t('加载中…')}</span></div>
     {:else if error}
-      <div class="node tree-err" style={`--tree-depth: ${level + 1}`}>
-        <span class="n-name">{t('读取目录失败')}</span>
-        <button class="btn btn-ghost btn-sm" type="button" onclick={(e) => { e.stopPropagation(); void loadChildren(); }}>{t('重试')}</button>
-      </div>
+			<div class="node tree-err" style={`--tree-depth: ${level + 1}`}>
+				<span class="n-name">{t('读取目录失败')}</span>
+				<button class="btn btn-ghost btn-sm" type="button" onclick={(e) => { e.stopPropagation(); void loadChildren(true); }}>{t('重试')}</button>
+			</div>
     {:else if loaded && children.length === 0}
       <div class="node" style={`--tree-depth: ${level + 1}`}><span class="n-name" style="color:var(--muted)">{t('空目录')}</span></div>
     {:else if loaded}
-      {#each children as child (child.name)}
+      {#each shownChildren as child (child.name)}
         <TreeNode {shareId} entry={child} level={level + 1} parentPath={ownPath} {peerId} {refreshSignal} {shareName} {writeAllowed} />
       {/each}
+      {#if remainingChildren > 0}
+        <div class="node tree-more" style={`--tree-depth: ${level + 1}`}>
+          <button
+            class="btn btn-ghost btn-sm tree-more-btn"
+            type="button"
+            tabindex="-1"
+            bind:this={moreButton}
+            data-roving-row
+            data-roving-level={level + 1}
+            use:autoMore
+            onclick={(e) => { e.stopPropagation(); void showMore(); }}
+          >
+            {t('显示更多（还有 {n} 项）', { n: remainingChildren })}
+          </button>
+        </div>
+      {/if}
     {/if}
   </TreeCollapse>
 

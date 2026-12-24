@@ -419,6 +419,9 @@ pub struct ChatStore {
     /// 正在补发的设备（`flush_queued` 的闸门）：一台设备同一时刻只跑一条补发。
     /// 值 = "这一轮在飞的时候又有人叫过一次" —— 那一轮跑完会再走一轮（见 `begin_flush`）。
     flushing: Mutex<HashMap<String, bool>>,
+    /// 单测夹具的临时目录守卫（生产构建不包含）。
+    #[cfg(test)]
+    temp_guard: Option<crate::test_support::TestDir>,
 }
 
 impl ChatStore {
@@ -488,6 +491,8 @@ impl ChatStore {
             blobs_root,
             inner: Mutex::new(inner),
             flushing: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            temp_guard: None,
         }
     }
 
@@ -607,7 +612,7 @@ impl ChatStore {
                 };
                 push_chat_message(&mut guard, peer_id, message, false, &self.blobs_root);
             }
-            persist(&self.path, &guard);
+            commit_peers(&self.path, &guard, &ids);
         }
         debug!(id, at, targets = targets.len(), "chat outbound recorded");
         self.snapshot()
@@ -747,7 +752,16 @@ impl ChatStore {
                     .convos
                     .get(peer_id)
                     .and_then(|c| c.messages.last())
-                    .map(|m| append_inbound_journal(&self.path, peer_id, false, m))
+                    .map(|m| {
+                        append_journal(
+                            &self.path,
+                            &JournalOp::Inbound {
+                                peer_id: peer_id.to_string(),
+                                localsend: false,
+                                message: m.clone(),
+                            },
+                        )
+                    })
             } else {
                 None
             };
@@ -843,7 +857,16 @@ impl ChatStore {
                     .convos
                     .get(peer_id)
                     .and_then(|c| c.localsend_messages.last())
-                    .map(|m| append_inbound_journal(&self.path, peer_id, true, m))
+                    .map(|m| {
+                        append_journal(
+                            &self.path,
+                            &JournalOp::Inbound {
+                                peer_id: peer_id.to_string(),
+                                localsend: true,
+                                message: m.clone(),
+                            },
+                        )
+                    })
             } else {
                 None
             };
@@ -884,7 +907,7 @@ impl ChatStore {
                 size: image.as_ref().map(|(_, s)| *s).unwrap_or(0),
             };
             push_chat_message(&mut guard, peer_id, message, true, &self.blobs_root);
-            persist(&self.path, &guard);
+            commit_peer(&self.path, &guard, peer_id);
         }
         self.snapshot()
     }
@@ -906,7 +929,7 @@ impl ChatStore {
                 {
                     if m.delivery == Delivery::Sending {
                         m.delivery = delivery;
-                        persist(&self.path, &guard);
+                        commit_peer(&self.path, &guard, peer_id);
                     }
                 }
             }
@@ -921,7 +944,7 @@ impl ChatStore {
             let convo = guard.convos.entry(peer_id.to_string()).or_default();
             if at > convo.localsend_read_at {
                 convo.localsend_read_at = at;
-                persist(&self.path, &guard);
+                commit_peer(&self.path, &guard, peer_id);
             }
         }
         self.snapshot()
@@ -970,7 +993,7 @@ impl ChatStore {
                 {
                     if matches!(m.delivery, Delivery::Sending | Delivery::Queued) {
                         m.delivery = delivery;
-                        persist(&self.path, &guard);
+                        commit_peer(&self.path, &guard, peer_id);
                     }
                 }
             }
@@ -996,7 +1019,7 @@ impl ChatStore {
                     }
                 }
             }
-            persist(&self.path, &guard);
+            commit_peer(&self.path, &guard, peer_id);
         }
         self.snapshot()
     }
@@ -1008,7 +1031,7 @@ impl ChatStore {
             let convo = guard.convos.entry(peer_id.to_string()).or_default();
             if at > convo.read_at {
                 convo.read_at = at;
-                persist(&self.path, &guard);
+                commit_peer(&self.path, &guard, peer_id);
             }
         }
         self.snapshot()
@@ -1183,7 +1206,7 @@ impl ChatStore {
             if let Some(found) = guard.batches.iter_mut().find(|b| b.id == want) {
                 if found.members != ids {
                     found.members = ids;
-                    persist(&self.path, &guard);
+                    commit_batches(&self.path, &guard);
                 }
                 return want.to_string();
             }
@@ -1198,7 +1221,7 @@ impl ChatStore {
         };
         let id = fresh.id.clone();
         guard.batches.push(fresh);
-        persist(&self.path, &guard);
+        commit_batches(&self.path, &guard);
         id
     }
 
@@ -1208,7 +1231,7 @@ impl ChatStore {
             let mut guard = self.inner.lock();
             if let Some(found) = guard.batches.iter_mut().find(|b| b.id == id) {
                 found.name = name.trim().to_string();
-                persist(&self.path, &guard);
+                commit_batches(&self.path, &guard);
             }
         }
         self.snapshot()
@@ -1222,7 +1245,7 @@ impl ChatStore {
             let before = guard.batches.len();
             guard.batches.retain(|b| b.id != id);
             if guard.batches.len() != before {
-                persist(&self.path, &guard);
+                commit_batches(&self.path, &guard);
             }
         }
         self.snapshot()
@@ -1247,11 +1270,42 @@ impl ChatStore {
                     .total_bytes
                     .saturating_sub(before)
                     .saturating_add(after);
-                persist(&self.path, &guard);
+                commit_peer(&self.path, &guard, peer_id);
             }
         }
         // 记录没了，那几张图也没有留着的道理（不然它们会一直占着盘、也没人再引用）。
         drop_blobs(&dropped, &self.blobs_root);
+        self.snapshot()
+    }
+
+    /// 清掉所有设备会话里属于某个群的**文件消息记录**（清空群聊天记录时用）。
+    ///
+    /// 群文件消息按设备存：一次群推送会在每个目标成员的会话里各留一条同 id 的记录并挂上
+    /// `group_id`。清空群记录时按 `group_id` 精确摘除，**不删磁盘上的实际文件**，也不碰
+    /// 一对一（`group_id` 为空）、群发（`chat_batch_id`）与其他群的记录。
+    pub fn clear_group_files(&self, group_id: &str) -> Snapshot {
+        if group_id.is_empty() {
+            return self.snapshot();
+        }
+        let mut changed: Vec<String> = Vec::new();
+        let mut freed = 0usize;
+        {
+            let mut guard = self.inner.lock();
+            for (peer_id, convo) in guard.convos.iter_mut() {
+                if !convo.files.iter().any(|f| f.group_id == group_id) {
+                    continue;
+                }
+                let before = convo_bytes(convo);
+                convo.files.retain(|f| f.group_id != group_id);
+                let after = convo_bytes(convo);
+                freed += before.saturating_sub(after);
+                changed.push(peer_id.clone());
+            }
+            if !changed.is_empty() {
+                guard.total_bytes = guard.total_bytes.saturating_sub(freed);
+                commit_peers(&self.path, &guard, &changed);
+            }
+        }
         self.snapshot()
     }
 
@@ -1277,7 +1331,7 @@ impl ChatStore {
             if guard.total_bytes > MAX_TOTAL_BYTES {
                 trim_to_budget(&mut guard, &self.blobs_root);
             }
-            persist(&self.path, &guard);
+            commit_peer(&self.path, &guard, peer_id);
         }
         self.snapshot()
     }
@@ -1292,7 +1346,7 @@ impl ChatStore {
                 guard.total_bytes = guard.total_bytes.saturating_sub(removed);
                 dropped = convo.messages;
                 dropped.extend(convo.localsend_messages);
-                persist(&self.path, &guard);
+                commit_peer(&self.path, &guard, peer_id);
             }
         }
         drop_blobs(&dropped, &self.blobs_root);
@@ -1521,22 +1575,36 @@ fn drop_blobs(messages: &[ChatMessage], root: &std::path::Path) {
     }
 }
 
-/// 入站消息的追加日志文件（与 `chat.dat` 同目录；每条记录仍是 envelope 封装，不落明文）。
+/// 入站消息/本地改动的追加日志文件（与 `chat.dat` 同目录；每条记录仍是 envelope 封装，不落明文）。
 fn journal_path(path: &PathBuf) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".journal");
     PathBuf::from(os)
 }
 
-/// 追加一条入站消息记录，返回日志文件当前大小。每条记录 = 4 字节长度 + envelope 帧。
-fn append_inbound_journal(
-    path: &PathBuf,
-    peer_id: &str,
-    localsend: bool,
-    message: &ChatMessage,
-) -> std::io::Result<u64> {
-    let bytes = serde_json::to_vec(&(peer_id, localsend, message))
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+/// 追加日志帧。旧版本只写 `(peer_id, localsend, message)` 元组；这里用带 `op` 的枚举，
+/// 兼容旧帧回放，同时把本地写操作也变成增量日志（不再每次重写整份 `chat.dat`）。
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+enum JournalOp {
+    /// 一条入站消息（OrbDrop 或 LocalSend）。
+    Inbound {
+        peer_id: String,
+        localsend: bool,
+        message: ChatMessage,
+    },
+    /// 一台设备的整份会话被替换（`convo: None` = 删除该设备会话）。
+    Peer {
+        peer_id: String,
+        convo: Option<PeerConvo>,
+    },
+    /// 群发名单整份替换。
+    Batches { batches: Vec<ChatBatch> },
+}
+
+/// 追加一条日志帧，返回日志文件当前大小。每条记录 = 4 字节长度 + envelope 帧。
+fn append_journal(path: &PathBuf, op: &JournalOp) -> std::io::Result<u64> {
+    let bytes = serde_json::to_vec(op).map_err(|e| std::io::Error::other(e.to_string()))?;
     let wrapped = envelope::encode("", &bytes);
     let len = u32::try_from(wrapped.len())
         .map_err(|_| std::io::Error::other("journal entry too large"))?;
@@ -1551,6 +1619,67 @@ fn append_inbound_journal(
     file.write_all(&wrapped)?;
     file.flush()?;
     Ok(file.metadata()?.len())
+}
+
+/// 把某台设备的当前状态写进追加日志；首次建库或日志攒满 1 MiB 才整份重写。
+fn commit_peer(path: &PathBuf, file: &ChatFile, peer_id: &str) {
+    if path.exists() {
+        let op = JournalOp::Peer {
+            peer_id: peer_id.to_string(),
+            convo: file.convos.get(peer_id).cloned(),
+        };
+        if let Ok(len) = append_journal(path, &op) {
+            if len < JOURNAL_COMPACT_BYTES {
+                return;
+            }
+        }
+    }
+    persist(path, file);
+}
+
+/// 多台设备同时变更（群发/入站批量）：逐台追加，最后统一判断是否需要压缩。
+fn commit_peers(path: &PathBuf, file: &ChatFile, peer_ids: &[String]) {
+    if path.exists() {
+        let mut last = 0u64;
+        let mut ok = true;
+        let mut seen: Vec<&str> = Vec::new();
+        for peer_id in peer_ids {
+            if seen.iter().any(|id| *id == peer_id.as_str()) {
+                continue;
+            }
+            seen.push(peer_id.as_str());
+            let op = JournalOp::Peer {
+                peer_id: peer_id.clone(),
+                convo: file.convos.get(peer_id).cloned(),
+            };
+            match append_journal(path, &op) {
+                Ok(len) => last = len,
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok && last < JOURNAL_COMPACT_BYTES {
+            return;
+        }
+    }
+    persist(path, file);
+}
+
+/// 群发名单的增量提交。
+fn commit_batches(path: &PathBuf, file: &ChatFile) {
+    if path.exists() {
+        let op = JournalOp::Batches {
+            batches: file.batches.clone(),
+        };
+        if let Ok(len) = append_journal(path, &op) {
+            if len < JOURNAL_COMPACT_BYTES {
+                return;
+            }
+        }
+    }
+    persist(path, file);
 }
 
 /// 启动时把追加日志回放进刚读出的 `chat.dat`；坏帧/截断尾帧停在这里并告警。
@@ -1574,49 +1703,81 @@ fn apply_journal(path: &PathBuf, file: &mut ChatFile, root: &Path) {
         }
         let frame = &raw[pos..pos + len];
         pos += len;
-        let decoded = match envelope::decode_if(frame) {
-            Ok(Some((_, bytes))) => serde_json::from_slice::<(String, bool, ChatMessage)>(&bytes),
-            Ok(None) => serde_json::from_slice::<(String, bool, ChatMessage)>(frame),
+        let raw_bytes: Vec<u8> = match envelope::decode_if(frame) {
+            Ok(Some((_, bytes))) => bytes,
+            Ok(None) => frame.to_vec(),
             Err(e) => {
                 warn!(%e, "chat journal 帧解码失败，跳过");
                 continue;
             }
         };
-        let (peer_id, localsend, message) = match decoded {
-            Ok(v) => v,
-            Err(e) => {
-                warn!(%e, "chat journal 帧内容不合法，跳过");
-                continue;
-            }
+        // 新帧是带 `op` 的枚举；旧版本写的是 `(peer_id, localsend, message)` 元组。
+        let op = match serde_json::from_slice::<JournalOp>(&raw_bytes) {
+            Ok(op) => op,
+            Err(_) => match serde_json::from_slice::<(String, bool, ChatMessage)>(&raw_bytes) {
+                Ok((peer_id, localsend, message)) => JournalOp::Inbound {
+                    peer_id,
+                    localsend,
+                    message,
+                },
+                Err(e) => {
+                    warn!(%e, "chat journal 帧内容不合法，跳过");
+                    continue;
+                }
+            },
         };
-        if !file.convos.contains_key(&peer_id) && file.convos.len() >= MAX_CONVOS {
-            continue;
-        }
-        let duplicate = file.convos.get(&peer_id).is_some_and(|c| {
-            let list = if localsend {
-                &c.localsend_messages
-            } else {
-                &c.messages
-            };
-            !message.from_me && list.iter().any(|m| m.id == message.id)
-        });
-        if duplicate {
-            continue;
-        }
-        let added = message_bytes(&message);
-        let removed = {
-            let convo = file.convos.entry(peer_id).or_default();
-            if localsend {
-                convo.localsend_messages.push(message);
-            } else {
-                convo.messages.push(message);
+        match op {
+            JournalOp::Inbound {
+                peer_id,
+                localsend,
+                message,
+            } => {
+                if !file.convos.contains_key(&peer_id) && file.convos.len() >= MAX_CONVOS {
+                    continue;
+                }
+                let duplicate = file.convos.get(&peer_id).is_some_and(|c| {
+                    let list = if localsend {
+                        &c.localsend_messages
+                    } else {
+                        &c.messages
+                    };
+                    !message.from_me && list.iter().any(|m| m.id == message.id)
+                });
+                if duplicate {
+                    continue;
+                }
+                let convo = file.convos.entry(peer_id).or_default();
+                if localsend {
+                    convo.localsend_messages.push(message);
+                } else {
+                    convo.messages.push(message);
+                }
+                prune(convo, root);
+                applied = true;
             }
-            prune(convo, root)
-        };
-        file.total_bytes = file.total_bytes.saturating_add(added).saturating_sub(removed);
-        applied = true;
+            JournalOp::Peer { peer_id, convo } => {
+                match convo {
+                    Some(c) if file.convos.contains_key(&peer_id) || file.convos.len() < MAX_CONVOS => {
+                        file.convos.insert(peer_id, c);
+                    }
+                    Some(_) => continue,
+                    None => {
+                        if let Some(c) = file.convos.remove(&peer_id) {
+                            drop_blobs(&c.messages, root);
+                        }
+                    }
+                }
+                applied = true;
+            }
+            JournalOp::Batches { batches } => {
+                file.batches = batches;
+                applied = true;
+            }
+        }
     }
     if applied {
+        // 帧里可能包含整台会话替换/裁剪，重算近似体积后再裁剪。
+        file.total_bytes = total_bytes(file);
         trim_to_budget(file, root);
     }
 }
@@ -2292,10 +2453,10 @@ mod tests {
     fn store(name: &str) -> ChatStore {
         // 每个用例自己**一个目录**（不只是自己一份文件）：图片消息的内容目录是从账本
         // 的位置推出来的（见 `with_path`），共用一个临时目录的话，并行跑的几条会互相删对方的图。
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_chat_{name}_{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        ChatStore::with_path(dir.join("chat.dat"))
+        let dir = crate::test_support::TestDir::new(&format!("chat_{name}"));
+        let mut store = ChatStore::with_path(dir.join("chat.dat"));
+        store.temp_guard = Some(dir);
+        store
     }
 
     fn peers(ids: &[&str]) -> Vec<(String, Delivery)> {
@@ -2734,8 +2895,8 @@ mod tests {
     /// 才不会整条从会话列表里消失（列表按"有没有内容"画）。
     #[test]
     fn file_messages_survive_a_restart() {
-        let path =
-            std::env::temp_dir().join(format!("orbdrop_chat_files_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("chat_files");
+        let path = dir.join("chat.dat");
         let s = ChatStore::with_path(path.clone());
         s.set_files("a", vec![sending_file("f1", 100)]);
         assert_eq!(s.snapshot().convos[0].files.len(), 1);
@@ -2812,6 +2973,67 @@ mod tests {
         let snap = s.clear_peer("a");
         let convo = snap.convos.into_iter().find(|c| c.peer_id == "a").unwrap();
         assert!(convo.messages.is_empty() && convo.files.is_empty());
+    }
+
+    fn grouped_file(id: &str, group_id: &str, chat_batch_id: &str, path: &str) -> ChatFileMsg {
+        let mut f = sending_file(id, 100);
+        f.sending = false;
+        f.pct = 100;
+        f.batch_id.clear();
+        f.group_id = group_id.to_string();
+        f.chat_batch_id = chat_batch_id.to_string();
+        f.path = path.to_string();
+        f
+    }
+
+    /// 清空一个群的聊天记录时，群文件记录（按设备散落在各会话里、带 `group_id` 的那些）
+    /// 也要一起摘掉；其他群、一对一、群发和磁盘上的实际文件一概不动，重启后仍不可搜。
+    #[test]
+    fn clearing_group_files_is_scoped_and_survives_reload() {
+        let dir = crate::test_support::TestDir::new("chat_group_clear");
+        let path = dir.join("chat.dat");
+        let actual = dir.join("实际文件.bin");
+        std::fs::write(&actual, b"keep me").unwrap();
+        let actual_path = actual.to_string_lossy().to_string();
+        let s = ChatStore::with_path(path.clone());
+        s.record_inbound("a", "PC-A", "m-a", "别的会话还在", 50);
+        s.set_files(
+            "a",
+            vec![
+                grouped_file("g1-a", "g1", "", &actual_path),
+                grouped_file("g2-a", "g2", "", &actual_path),
+                grouped_file("direct-a", "", "", &actual_path),
+                grouped_file("batch-a", "", "bc1", &actual_path),
+            ],
+        );
+        s.set_files("b", vec![grouped_file("g1-b", "g1", "", &actual_path)]);
+
+        let snap = s.clear_group_files("g1");
+        let files: Vec<&ChatFileMsg> = snap
+            .convos
+            .iter()
+            .flat_map(|c| c.files.iter())
+            .collect();
+        assert!(files.iter().all(|f| f.group_id != "g1"), "g1 的群文件记录清空");
+        assert!(files.iter().any(|f| f.id == "g2-a"), "其他群记录保留");
+        assert!(files.iter().any(|f| f.id == "direct-a"), "一对一记录保留");
+        assert!(files.iter().any(|f| f.id == "batch-a"), "群发记录保留");
+        let a = snap.convos.iter().find(|c| c.peer_id == "a").unwrap();
+        assert_eq!(a.messages.len(), 1, "同一会话里的文本不受影响");
+        assert!(actual.exists(), "磁盘上的实际文件不能删");
+
+        let reopened = ChatStore::with_path(path.clone());
+        let files: Vec<ChatFileMsg> = reopened
+            .snapshot()
+            .convos
+            .into_iter()
+            .flat_map(|c| c.files)
+            .collect();
+        assert!(files.iter().all(|f| f.group_id != "g1"), "重启后仍不可搜");
+        assert!(files.iter().any(|f| f.id == "g2-a"));
+        assert!(files.iter().any(|f| f.id == "direct-a"));
+        assert!(files.iter().any(|f| f.id == "batch-a"));
+        assert!(actual.exists());
     }
 
     /// 启动扫尾与**自动续传**的分工：还在接手的那些邀请（`resumable`）保住「接收中」，
@@ -3069,8 +3291,8 @@ mod tests {
     /// 别因为一个多余的键让整份历史读不出来。
     #[test]
     fn a_legacy_file_with_a_groups_key_still_loads() {
-        let path =
-            std::env::temp_dir().join(format!("orbdrop_chat_legacy_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("chat_legacy");
+        let path = dir.join("chat.dat");
         std::fs::write(
             &path,
             r#"{"convos":{"a":{"messages":[{"id":"m1","fromMe":false,"fromName":"PC-A","text":"你好","at":100,"delivery":"received","targets":["a"]}],"readAt":0}},"groups":[["a","b"]]}"#,
@@ -3104,7 +3326,8 @@ mod tests {
     /// 落盘不是明文：双击 `chat.dat` 看不到聊天内容；解封装后仍是完整 JSON。
     #[test]
     fn persisted_chat_is_enveloped_and_still_reloads() {
-        let path = std::env::temp_dir().join(format!("orbdrop_chat_env_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("chat_env");
+        let path = dir.join("chat.dat");
         {
             let s = ChatStore::with_path(path.clone());
             s.record_inbound("a", "PC-A", "m1", "你好，这是明文不该出现", 100);
@@ -3128,8 +3351,8 @@ mod tests {
 
     #[test]
     fn survives_a_restart() {
-        let path =
-            std::env::temp_dir().join(format!("orbdrop_chat_restart_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("chat_restart");
+        let path = dir.join("chat.dat");
         {
             let s = ChatStore::with_path(path.clone());
             s.record_inbound("a", "PC-A", "m1", "你好", 100);
@@ -3224,10 +3447,37 @@ mod tests {
         let _ = std::fs::remove_file(&s.path);
     }
 
+    /// P1-3：本地发送、已读、群发名单变更也走追加日志，不再每次重写整份 chat.dat；
+    /// 重启回放后状态完整一致。
+    #[test]
+    fn local_mutations_use_journal_and_survive_restart() {
+        let s = store("local_journal");
+        s.record_outbound("out-1", "first", 100, &peers(&["a"]), None);
+        let before = std::fs::read(&s.path).unwrap();
+        s.record_outbound("out-2", "second", 200, &peers(&["a"]), None);
+        s.mark_read_by_peer("a", 200);
+        s.mark_read_local("a", 150);
+        let batch = s.resolve_batch(None, &["a".to_string()]);
+        s.rename_batch(&batch, "团队");
+        let after = std::fs::read(&s.path).unwrap();
+        assert_eq!(before, after, "本地变更应追加日志，而不是重写 chat.dat");
+        assert!(journal_path(&s.path).exists());
+
+        let reopened = ChatStore::with_path(s.path.clone());
+        let snap = reopened.snapshot();
+        assert_eq!(snap.batches.len(), 1);
+        assert_eq!(snap.batches[0].name, "团队");
+        let convo = snap.convos.iter().find(|c| c.peer_id == "a").unwrap();
+        assert_eq!(convo.messages.len(), 2);
+        assert_eq!(convo.messages[0].delivery, Delivery::Read);
+        assert_eq!(convo.read_at, 150);
+        let _ = std::fs::remove_file(journal_path(&s.path));
+        let _ = std::fs::remove_file(&s.path);
+    }
+
     #[test]
     fn total_budget_trims_the_oldest_message() {
-        let dir =
-            std::env::temp_dir().join(format!("orbdrop_chat_budget_{}", uuid::Uuid::new_v4()));
+        let dir = crate::test_support::TestDir::new("chat_budget");
         let mut file = ChatFile::default();
         for (id, at) in [("old", 100u64), ("new", 200u64)] {
             push_chat_message(
