@@ -64,6 +64,8 @@ const check = (name, ok, detail) => {
 };
 
 try {
+  const i18n = await server.ssrLoadModule('/src/lib/i18n.svelte.ts');
+  i18n.setLanguagePreference('zh-CN');
   const chat = await server.ssrLoadModule('/src/lib/stores/chat.svelte.ts');
   // 模块加载时已经挂好 `chat://changed` 监听（`initListeners`）。
   await new Promise((r) => setTimeout(r, 50));
