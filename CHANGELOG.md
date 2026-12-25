@@ -16,6 +16,8 @@
 
 工程：**发布自动同步官网**。`release.mjs` 远端发布并校验成功后，从 `update.json` 自动同步官网的版本号、发布日期与下载数据（文件名 / 大小 / SHA-256 / GitHub 与 Gitee 链接），只提交官网仓库的 `src/data/release.json` 并推送触发 Vercel 部署；新增 `npm run sync:website` 与 `docs/update.md` 说明。
 
+补发：**macOS 通用包**。0.4.1 首发缺少 macOS 产物，本次补上通用包：首次安装用 `OrbDrop_0.4.1_macos_universal.dmg`，应用内自动更新使用 `OrbDrop_0.4.1_macos_universal.app.zip`；功能与 Windows / Android 0.4.1 同源，macOS 继续使用原生单行 tooltip（无 Windows 托盘悬停卡片）。
+
 ## v0.4.0 — 2026-12-24
 
 新增：**本地归档 / 导出**。桌面端会话右键 / 聊天页菜单与移动端会话操作表新增「导出聊天记录」：导出单个会话（一对一 / 群发 / 群聊）在本机保留的全部消息与文件传输记录元数据，支持 JSON 与自包含 HTML；桌面端经系统保存对话框选择路径（按扩展名 / 文件类型区分 JSON / HTML），移动端走现有原生保存通道（Android 10+ 写入 `Download/OrbDrop/`，9 及以下系统保存框）。不内嵌图片 / 文件本体，导出内容逐项标明本机图片 / 文件可用或已缺失；不改动原始聊天记录与磁盘文件，也不包含完整备份 / 恢复。前端文件名与路径归一化抽为 `src/lib/chatExport.ts`，新增 `scripts/test-chat-export.mjs` 回归。

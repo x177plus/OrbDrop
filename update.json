@@ -1,16 +1,25 @@
 {
   "version": "0.4.1",
   "versionCode": 4001,
-  "notes": "新增：**Windows 托盘悬停通知卡片**。把鼠标悬停在托盘图标上，原生单行 tooltip 会换成一张无边框小卡片：按优先级展示最多 3 条未读会话（一对一 / 群聊，含最新消息预览、发言者、时间与未读数）、待确认群邀请、新版本或待处理通知，超出时显示「还有 N 条」。点击条目直接跳到对应会话，点击卡片其余区域或底部打开主面板；卡片不抢焦点，预创建隐藏窗口保证首次悬停即时显示，加载或定位失败自动回落到原生 tooltip。macOS / Linux 继续使用原生 tooltip。\n\n新增：**托盘菜单与单行摘要增强**。托盘右键菜单新增「复制地址」（原生写入系统剪贴板）、「收件目录」与「检查更新」，动作结果用约 3 秒的托盘临时提示反馈，不强迫展开面板；托盘 tooltip 在没有卡片时显示一行通知摘要（未读总数与最新一条、群邀请、新版本或待处理数），优先级与卡片共用同一份派生数据，切换语言或在线/离线状态会同步刷新。\n\n新增：**纯托盘模式**。设置 →「外观与交互 · 桌面」新增「显示悬浮窗」开关（默认开）。关闭后启动与收起面板直接把主窗口隐藏到托盘，不渲染悬浮球 / 圆角卡片；托盘左键、托盘悬停卡片、全局快捷键与再次启动仍可打开面板，窗口看门狗不会把主动隐藏的窗口叫回来；重新打开「显示悬浮窗」后沿用原来的悬浮形态，收起按钮在纯托盘模式下改称「隐藏到托盘」。\n\n新增：**悬浮球快捷菜单**。右键悬浮球或圆角卡片本身，可在原地打开/收起面板、切换在线/离线、切换圆球/卡片形态或进入设置，不用先展开主面板。\n\n优化：**「跳到第一条未读」只在需要时出现**。打开会话落底后第一条未读分隔线已完整落在视口内时不再显示该入口，同时去掉移动端入口的整行底色。设备页与设备操作表把共享项数量文案统一为「可浏览 N 项」，并补充说明它指对方共享给本机的项目、可在「浏览」查看。\n\n设置：**项目链接与官网**。设置页把 GitHub 仓库与官网并排成一行，只保留 GitHub 与地球图标按钮，不再显示网址；新增官网入口 https://app.177.plus/OrbDrop/，中英文 README 增加官网链接与徽章。\n\n工程：**发布自动同步官网**。`release.mjs` 远端发布并校验成功后，从 `update.json` 自动同步官网的版本号、发布日期与下载数据（文件名 / 大小 / SHA-256 / GitHub 与 Gitee 链接），只提交官网仓库的 `src/data/release.json` 并推送触发 Vercel 部署；新增 `npm run sync:website` 与 `docs/update.md` 说明。",
-  "pubDate": "2026-12-25T04:34:46Z",
+  "notes": "新增：**Windows 托盘悬停通知卡片**。把鼠标悬停在托盘图标上，原生单行 tooltip 会换成一张无边框小卡片：按优先级展示最多 3 条未读会话（一对一 / 群聊，含最新消息预览、发言者、时间与未读数）、待确认群邀请、新版本或待处理通知，超出时显示「还有 N 条」。点击条目直接跳到对应会话，点击卡片其余区域或底部打开主面板；卡片不抢焦点，预创建隐藏窗口保证首次悬停即时显示，加载或定位失败自动回落到原生 tooltip。macOS / Linux 继续使用原生 tooltip。\n\n新增：**托盘菜单与单行摘要增强**。托盘右键菜单新增「复制地址」（原生写入系统剪贴板）、「收件目录」与「检查更新」，动作结果用约 3 秒的托盘临时提示反馈，不强迫展开面板；托盘 tooltip 在没有卡片时显示一行通知摘要（未读总数与最新一条、群邀请、新版本或待处理数），优先级与卡片共用同一份派生数据，切换语言或在线/离线状态会同步刷新。\n\n新增：**纯托盘模式**。设置 →「外观与交互 · 桌面」新增「显示悬浮窗」开关（默认开）。关闭后启动与收起面板直接把主窗口隐藏到托盘，不渲染悬浮球 / 圆角卡片；托盘左键、托盘悬停卡片、全局快捷键与再次启动仍可打开面板，窗口看门狗不会把主动隐藏的窗口叫回来；重新打开「显示悬浮窗」后沿用原来的悬浮形态，收起按钮在纯托盘模式下改称「隐藏到托盘」。\n\n新增：**悬浮球快捷菜单**。右键悬浮球或圆角卡片本身，可在原地打开/收起面板、切换在线/离线、切换圆球/卡片形态或进入设置，不用先展开主面板。\n\n优化：**「跳到第一条未读」只在需要时出现**。打开会话落底后第一条未读分隔线已完整落在视口内时不再显示该入口，同时去掉移动端入口的整行底色。设备页与设备操作表把共享项数量文案统一为「可浏览 N 项」，并补充说明它指对方共享给本机的项目、可在「浏览」查看。\n\n设置：**项目链接与官网**。设置页把 GitHub 仓库与官网并排成一行，只保留 GitHub 与地球图标按钮，不再显示网址；新增官网入口 https://app.177.plus/OrbDrop/，中英文 README 增加官网链接与徽章。\n\n工程：**发布自动同步官网**。`release.mjs` 远端发布并校验成功后，从 `update.json` 自动同步官网的版本号、发布日期与下载数据（文件名 / 大小 / SHA-256 / GitHub 与 Gitee 链接），只提交官网仓库的 `src/data/release.json` 并推送触发 Vercel 部署；新增 `npm run sync:website` 与 `docs/update.md` 说明。\n\n补发：**macOS 通用包**。0.4.1 首发缺少 macOS 产物，本次补上通用包：首次安装用 `OrbDrop_0.4.1_macos_universal.dmg`，应用内自动更新使用 `OrbDrop_0.4.1_macos_universal.app.zip`；功能与 Windows / Android 0.4.1 同源，macOS 继续使用原生单行 tooltip（无 Windows 托盘悬停卡片）。",
+  "pubDate": "2026-12-25T06:40:30Z",
   "desktop": {
     "windows-x86_64": {
       "size": 20469760,
       "sha256": "1d2e4cc6e87f19f2323d2d6c4c3ac9b3e7ecee8d4fef23bf23aae1c9db2f850b",
-      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NGtmVHB5d1BmRGFWcUF3QVU1OVc2NEt1ZVNwWHVZZS9lTTZRTWVqMGhpbURKQzRhQUFONWlXTUlhR1N1T2ZVVVRIZU5paHl3bS9oZWVjaXkrSFE5dlF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTczMjg2CWZpbGU6b3JiZHJvcC5leGUKaGw4WnJ3ZWhqU1N0dnY1M1U2RTF0My9tZjR2aDVvNXNCYURrVVp6dVJlRStxT3NRNHRKTzhrWGxFQ3JLOWxSUWRnR0NTUVpyM0dmRWZiMG9lbW1tRGc9PQo=",
+      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NHRVZG12WHNsSXBUdTBYcGloZ0lTdWNlQXZkNnJIZS82RE5uVDVOcHZMUVdKN2dNM2p1MmFnVGQwQjAxQWlQd1F5WW9yS1Jna2h2bjJ3UjRUTjlxU1FjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTgwODI5CWZpbGU6b3JiZHJvcC5leGUKRGEyZE96SnJZMVA5TWZjanBad0Ywc2FkcXdjUGZJM0J1b0FBdTY3L1dLSUU5a3lycldidUliVURqZVdCblY0Mk1meER5cjlJZnJ2d21lblQwc21vQWc9PQo=",
       "mirrors": [
         "https://github.com/x177plus/OrbDrop/releases/download/v0.4.1/OrbDrop_0.4.1_windows_x64.exe",
         "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.1/OrbDrop_0.4.1_windows_x64.exe"
+      ]
+    },
+    "macos-universal": {
+      "size": 16686945,
+      "sha256": "fbc04dadbe9859db32b913eb487c8fa8a53c25f84f6b61c60bf69b9e83882ed5",
+      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NHFYL1AvN1ZiNG1vNmFNWUFYamZ4aVRmdW5LbDZuZmkyZEk0UHZmQ2dlcGczVmF0dXBNTDRzUHNDTmcxKzAxU0ZEa0lpM2ZOVFlLOTNLcEthdDZFRUE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTgwODMwCWZpbGU6T3JiRHJvcF8wLjQuMV9tYWNvc191bml2ZXJzYWwuYXBwLnppcApZN0FaTDYvUENYaVo5UFpuMmhuZGd0NXZmdW5qQUh6THVaQkZlbnJMekJXM1pSdENIWkczQy9VMmF2VlpmNHZCSVFMd09uYkgwY1NTdVN6RUJ3SndBUT09Cg==",
+      "mirrors": [
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.1/OrbDrop_0.4.1_macos_universal.app.zip",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.1/OrbDrop_0.4.1_macos_universal.app.zip"
       ]
     }
   },
