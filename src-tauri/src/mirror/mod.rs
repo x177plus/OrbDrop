@@ -481,7 +481,34 @@ pub fn is_busy(path: &Path) -> bool {
 }
 
 fn normalize(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(key) = windows_long_key(path) {
+            return key;
+        }
+    }
     path.to_ascii_lowercase()
+}
+
+/// Windows 的同一路径可能以 8.3 短名（`RUNNER~1`）和长名（`runneradmin`）两种形式出现：
+/// CFAPI 回调给长名，而 `%TEMP%` / 测试数据目录常是短名。只做小写会让 `is_busy` /
+/// `is_open` / `note_closed` 的记账键对不上，正在读的占位符会被误判为空闲甚至删掉。
+#[cfg(windows)]
+fn windows_long_key(path: &str) -> Option<String> {
+    use std::path::Path;
+    let p = Path::new(path);
+    let long = std::fs::canonicalize(p).ok().or_else(|| {
+        let parent = p.parent()?;
+        let file = p.file_name()?;
+        Some(std::fs::canonicalize(parent).ok()?.join(file))
+    })?;
+    let mut text = long.to_string_lossy().into_owned();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        text = format!(r"\\{rest}");
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        text = rest.to_string();
+    }
+    Some(text.to_ascii_lowercase())
 }
 
 /// 回收失败的路径：同一路径**只在第一次失败时**记一条 WARN。
