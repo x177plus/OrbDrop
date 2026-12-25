@@ -34,7 +34,10 @@ export default defineConfig(({ mode }) => ({
     // （实测：三星 SM-G8750 + 系统 WebView 81，见 `docs/p1-implementation.md` §35）。
     // 81 是移动端的实际下限：降完语法之后，剩下门槛由 `static/engine-floor.js` 兜（replaceAll 打补丁、
     // 缺 flex gap/inset 才按需加载 `legacy-gap.css`/`legacy-misc.css`）—— 现代引擎一个字节都不多花。
-    target: mode === "mobile" ? "chrome81" : undefined,
+    // 桌面端下限按 docs/macos.md / check-compat 的 Safari 15.4（macOS 11/12 的 WKWebView）钉住：
+    // Vite 8 默认 `baseline-widely-available` 是 Safari 16.4，macOS 11 上未升级的旧 WKWebView
+    // 可能解析不到新语法；与移动端 Chrome 81 一样显式下调，不依赖默认目标。
+    target: mode === "mobile" ? "chrome81" : "safari15.4",
     // CSS 不压缩（两端都不）：压缩器（lightningcss 或 esbuild）会去重同属性的重复声明，而回退正是
     // 靠它们承载的；生成区的标记注释也会被删，`check-compat` 就没法核对产物。样式表随包走、由本地读，
     // 几十 KB 的体积无关紧要；换来的是回退声明 1:1 原样出货。

@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { ROOT, assetNames, note, ok, run } from "./release-common.mjs";
+import { ROOT, assetNames, note, ok, run, sha256File, tagOf } from "./release-common.mjs";
 
 export const WEBSITE_RELEASE_FILE = "src/data/release.json";
 export const DEFAULT_WEBSITE_REPO = "../../_websites/orbdrop";
@@ -41,7 +41,7 @@ function artifact(label, entry, name) {
 }
 
 /** 由 update.json 生成官网使用的精简发布数据。 */
-export function buildWebsiteRelease(manifest) {
+export function buildWebsiteRelease(manifest, macosDmg = null) {
   if (!isObject(manifest)) throw new Error("update.json 顶层不是对象");
   const version = typeof manifest.version === "string" ? manifest.version.trim() : "";
   if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
@@ -64,13 +64,14 @@ export function buildWebsiteRelease(manifest) {
       windowsX64: artifact("Windows x64", desktop["windows-x86_64"], names.exe),
       androidArm64: artifact("Android arm64", android["arm64-v8a"], names.arm64),
       androidUniversal: artifact("Android universal", android.universal, names.universal),
+      macosDmg: isObject(macosDmg) ? macosDmg : null,
       macosUniversal: macosEntry ? artifact("macOS universal", macosEntry, names.macos) : null,
     },
   };
 }
 
-export function renderWebsiteRelease(manifest) {
-  return `${JSON.stringify(buildWebsiteRelease(manifest), null, 2)}\n`;
+export function renderWebsiteRelease(manifest, macosDmg = null) {
+  return `${JSON.stringify(buildWebsiteRelease(manifest, macosDmg), null, 2)}\n`;
 }
 
 export function resolveWebsiteDir(cfg, override) {
@@ -99,10 +100,8 @@ function gitOk(dir, args, label) {
  * 同步官网发布数据：写 `src/data/release.json` → 只提交该文件 → 推送（Vercel 自动部署）。
  * 仓库不存在时返回 `{ status: "skipped" }`，由调用方决定是跳过还是报错。
  */
-export function syncWebsiteRelease(manifest, cfg, options = {}) {
+export async function syncWebsiteRelease(manifest, cfg, options = {}) {
   const { dryRun = false, noPush = false, websiteDir } = options;
-  const next = renderWebsiteRelease(manifest);
-  const data = JSON.parse(next);
   const dir = resolveWebsiteDir(cfg, websiteDir);
   const siteFile = path.join(dir, "src", "data", "site.ts");
   if (!fs.existsSync(siteFile)) {
@@ -111,6 +110,40 @@ export function syncWebsiteRelease(manifest, cfg, options = {}) {
 
   const target = path.join(dir, ...WEBSITE_RELEASE_FILE.split("/"));
   const previous = fs.existsSync(target) ? fs.readFileSync(target, "utf8") : null;
+  const version = String(manifest?.version ?? "").trim();
+  const names = assetNames(version);
+  const dmgPath = path.join(ROOT, "assets", tagOf(cfg, version), names.macosDmg);
+  let macosDmg = null;
+  if (fs.existsSync(dmgPath)) {
+    const macosEntry = manifest?.desktop?.["macos-universal"];
+    const mirrors = Array.isArray(macosEntry?.mirrors)
+      ? macosEntry.mirrors.filter((u) => typeof u === "string")
+      : [];
+    const swapMirror = (u) => u.replace(/\.app\.zip(?=$|\?)/, ".dmg");
+    const github = mirrors.find((u) => /^https?:\/\/(?:www\.)?github\.com\//i.test(u));
+    const gitee = mirrors.find((u) => /^https?:\/\/(?:www\.)?gitee\.com\//i.test(u));
+    if (github && gitee) {
+      macosDmg = {
+        name: names.macosDmg,
+        size: fs.statSync(dmgPath).size,
+        sha256: (await sha256File(dmgPath)).toLowerCase(),
+        github: swapMirror(github),
+        gitee: swapMirror(gitee),
+      };
+    }
+  }
+  if (!macosDmg && previous) {
+    try {
+      const prevData = JSON.parse(previous);
+      if (prevData?.version === version && isObject(prevData?.artifacts?.macosDmg)) {
+        macosDmg = prevData.artifacts.macosDmg;
+      }
+    } catch {
+      // 旧文件损坏时忽略，按本次可用数据重建。
+    }
+  }
+  const next = renderWebsiteRelease(manifest, macosDmg);
+  const data = JSON.parse(next);
   if (previous === next) {
     return {
       status: "unchanged",

@@ -128,23 +128,23 @@ pub fn translate(lang: Lang, key: &'static str) -> &'static str {
         (_, "tray.offline") => "Offline",
         (Lang::ZhCn, "tray.quit") => "退出",
         (_, "tray.quit") => "Quit",
-        (Lang::ZhCn, "tray.tooltip.online") => "OrbDrop · 在线",
+        (Lang::ZhCn, "tray.tooltip.online") => "OrbDrop 遨桌 · 在线",
         (_, "tray.tooltip.online") => "OrbDrop · Online",
-        (Lang::ZhCn, "tray.tooltip.offline") => "OrbDrop · 离线（对局域网隐身）",
+        (Lang::ZhCn, "tray.tooltip.offline") => "OrbDrop 遨桌 · 离线（对局域网隐身）",
         (_, "tray.tooltip.offline") => "OrbDrop · Offline (invisible on LAN)",
-        (Lang::ZhCn, "tray.tip.copied") => "OrbDrop · 已复制 {value}",
+        (Lang::ZhCn, "tray.tip.copied") => "OrbDrop 遨桌 · 已复制 {value}",
         (_, "tray.tip.copied") => "OrbDrop · Copied {value}",
-        (Lang::ZhCn, "tray.tip.copy_failed") => "OrbDrop · 复制失败",
+        (Lang::ZhCn, "tray.tip.copy_failed") => "OrbDrop 遨桌 · 复制失败",
         (_, "tray.tip.copy_failed") => "OrbDrop · Copy failed",
-        (Lang::ZhCn, "tray.tip.open_inbox_failed") => "OrbDrop · 打开收件目录失败",
+        (Lang::ZhCn, "tray.tip.open_inbox_failed") => "OrbDrop 遨桌 · 打开收件目录失败",
         (_, "tray.tip.open_inbox_failed") => "OrbDrop · Couldn't open inbox",
-        (Lang::ZhCn, "tray.tip.update_uptodate") => "OrbDrop · 已是最新版",
+        (Lang::ZhCn, "tray.tip.update_uptodate") => "OrbDrop 遨桌 · 已是最新版",
         (_, "tray.tip.update_uptodate") => "OrbDrop · You're up to date",
-        (Lang::ZhCn, "tray.tip.update_available") => "OrbDrop · 发现新版本 v{value}",
+        (Lang::ZhCn, "tray.tip.update_available") => "OrbDrop 遨桌 · 发现新版本 v{value}",
         (_, "tray.tip.update_available") => "OrbDrop · Version {value} available",
-        (Lang::ZhCn, "tray.tip.update_failed") => "OrbDrop · 检查更新失败",
+        (Lang::ZhCn, "tray.tip.update_failed") => "OrbDrop 遨桌 · 检查更新失败",
         (_, "tray.tip.update_failed") => "OrbDrop · Update check failed",
-        (Lang::ZhCn, "tray.tip.update_checking") => "OrbDrop · 正在检查更新…",
+        (Lang::ZhCn, "tray.tip.update_checking") => "OrbDrop 遨桌 · 正在检查更新…",
         (_, "tray.tip.update_checking") => "OrbDrop · Checking for updates…",
         (Lang::ZhCn, "notify.image") => "[图片]",
         (_, "notify.image") => "[Image]",
@@ -214,7 +214,7 @@ mod tests {
         assert_eq!(translate(Lang::En, "tray.check_update"), "Check updates");
         assert_eq!(
             translate(Lang::ZhCn, "tray.tooltip.online"),
-            "OrbDrop · 在线"
+            "OrbDrop 遨桌 · 在线"
         );
         assert_eq!(
             translate(Lang::En, "tray.tooltip.online"),
@@ -222,7 +222,7 @@ mod tests {
         );
         assert_eq!(
             translate(Lang::ZhCn, "tray.tooltip.offline"),
-            "OrbDrop · 离线（对局域网隐身）"
+            "OrbDrop 遨桌 · 离线（对局域网隐身）"
         );
         assert_eq!(
             translate(Lang::En, "tray.tooltip.offline"),
@@ -230,17 +230,17 @@ mod tests {
         );
         assert_eq!(
             translate(Lang::ZhCn, "tray.tip.copied"),
-            "OrbDrop · 已复制 {value}"
+            "OrbDrop 遨桌 · 已复制 {value}"
         );
         assert_eq!(
             translate(Lang::En, "tray.tip.copied"),
             "OrbDrop · Copied {value}"
         );
-        assert_eq!(translate(Lang::ZhCn, "tray.tip.copy_failed"), "OrbDrop · 复制失败");
+        assert_eq!(translate(Lang::ZhCn, "tray.tip.copy_failed"), "OrbDrop 遨桌 · 复制失败");
         assert_eq!(translate(Lang::En, "tray.tip.copy_failed"), "OrbDrop · Copy failed");
         assert_eq!(
             translate(Lang::ZhCn, "tray.tip.open_inbox_failed"),
-            "OrbDrop · 打开收件目录失败"
+            "OrbDrop 遨桌 · 打开收件目录失败"
         );
         assert_eq!(
             translate(Lang::En, "tray.tip.open_inbox_failed"),
@@ -248,7 +248,7 @@ mod tests {
         );
         assert_eq!(
             translate(Lang::ZhCn, "tray.tip.update_uptodate"),
-            "OrbDrop · 已是最新版"
+            "OrbDrop 遨桌 · 已是最新版"
         );
         assert_eq!(
             translate(Lang::En, "tray.tip.update_uptodate"),
@@ -256,7 +256,7 @@ mod tests {
         );
         assert_eq!(
             translate(Lang::ZhCn, "tray.tip.update_available"),
-            "OrbDrop · 发现新版本 v{value}"
+            "OrbDrop 遨桌 · 发现新版本 v{value}"
         );
         assert_eq!(
             translate(Lang::En, "tray.tip.update_available"),
@@ -264,7 +264,7 @@ mod tests {
         );
         assert_eq!(
             translate(Lang::ZhCn, "tray.tip.update_failed"),
-            "OrbDrop · 检查更新失败"
+            "OrbDrop 遨桌 · 检查更新失败"
         );
         assert_eq!(
             translate(Lang::En, "tray.tip.update_failed"),
@@ -272,7 +272,7 @@ mod tests {
         );
         assert_eq!(
             translate(Lang::ZhCn, "tray.tip.update_checking"),
-            "OrbDrop · 正在检查更新…"
+            "OrbDrop 遨桌 · 正在检查更新…"
         );
         assert_eq!(
             translate(Lang::En, "tray.tip.update_checking"),
@@ -280,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             translate_with(Lang::ZhCn, "tray.tip.copied", "192.168.1.5:3890"),
-            "OrbDrop · 已复制 192.168.1.5:3890"
+            "OrbDrop 遨桌 · 已复制 192.168.1.5:3890"
         );
         assert_eq!(
             translate_with(Lang::En, "tray.tip.update_available", "0.5.0"),

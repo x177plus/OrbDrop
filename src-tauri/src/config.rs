@@ -816,6 +816,13 @@ pub struct Config {
     /// 同一个坑里（重装会清数据目录，于是这个标记也跟着没了，正好）。
     #[serde(default)]
     pub keepalive_guided: bool,
+    /// 移动端是否启用后台常驻前台服务（设置里的「后台保持在线」，**默认开**）。
+    ///
+    /// 开着：用 `OrbDropService` 前台服务保持长连接、即时收消息，通知栏会有一条
+    /// 「保持互联」通知；关着：不启动该服务，不显示常驻通知，但应用退到后台后
+    /// 无法保证还能收到消息（只有打开应用时在线）。落盘、跨重启有效。
+    #[serde(default = "default_keepalive_enabled")]
+    pub keepalive_enabled: bool,
     /// Windows 防火墙首次提示已经对哪个可执行文件点过「稍后」（N-06）。
     ///
     /// 规则按程序路径添加：同一路径不再自动弹窗，但换到另一个路径（便携版挪目录）要重新提示；
@@ -886,6 +893,12 @@ pub struct Config {
     /// 解除拉黑；解除拉黑只能从设置页的「已拉黑设备」里显式操作。
     #[serde(default)]
     pub blocked_peers: Vec<BlockedPeer>,
+    /// 已同意与本机同步剪贴板的设备 id（只对长连接设备生效）。
+    ///
+    /// 内容是**用户意图**，跨重启保留；任何一端关闭都会把对方这条记录一起清掉。
+    /// 不存剪贴板内容、不写历史、不记录日志正文。
+    #[serde(default)]
+    pub clipboard_sync_peers: Vec<String>,
     /// 「以前见过」那一档（见 [`KnownPeer`]）：`设备 id → 名字 + 最后一次地址 + 最后见到`。
     ///
     /// 只装"没有关系的"设备（与地址簿互斥）；启动时给它们补一行，好让名字当场就有、
@@ -979,6 +992,11 @@ fn default_auto_start() -> bool {
 
 /// 是否显示悬浮窗的缺省：**开**（旧配置没有这一项时也保持显示）。
 pub fn default_show_orb() -> bool {
+    true
+}
+
+/// 移动端后台常驻前台服务的缺省：**开**（旧配置没有这一项时保持后台在线）。
+pub fn default_keepalive_enabled() -> bool {
     true
 }
 
@@ -1134,6 +1152,27 @@ impl Config {
     pub fn unblock_peer(&mut self, peer_id: &str) -> Option<BlockedPeer> {
         let pos = self.blocked_peers.iter().position(|b| b.id == peer_id)?;
         Some(self.blocked_peers.remove(pos))
+    }
+
+    /// 这台设备是否已同意剪贴板同步。
+    pub fn clipboard_sync_enabled(&self, peer_id: &str) -> bool {
+        !peer_id.is_empty() && self.clipboard_sync_peers.iter().any(|id| id == peer_id)
+    }
+
+    /// 记下/清除一台设备的剪贴板同步同意（返回是否发生变化）。
+    pub fn set_clipboard_sync(&mut self, peer_id: &str, enabled: bool) -> bool {
+        if peer_id.is_empty() {
+            return false;
+        }
+        let before = self.clipboard_sync_enabled(peer_id);
+        if enabled {
+            if !before {
+                self.clipboard_sync_peers.push(peer_id.to_string());
+            }
+        } else {
+            self.clipboard_sync_peers.retain(|id| id != peer_id);
+        }
+        before != enabled
     }
 
     /// 记下"以前见过这台设备"：名字 + 最后一次地址。返回 `true` = 真的写进去了
@@ -1408,6 +1447,7 @@ impl Default for Config {
             auto_broadcast_new: false,
             sticker_suggest_enabled: false,
             keepalive_guided: false,
+            keepalive_enabled: default_keepalive_enabled(),
             firewall_prompted_exe: None,
             group_relay: default_relay_enabled(),
             allow_relay: default_relay_enabled(),
@@ -1418,6 +1458,7 @@ impl Default for Config {
             relay_conns_total: 0,
             device_remarks: HashMap::new(),
             blocked_peers: Vec::new(),
+            clipboard_sync_peers: Vec::new(),
             known_peers: HashMap::new(),
             observed_fingerprints: HashMap::new(),
             transfer_workers: default_transfer_workers(),
@@ -2565,6 +2606,7 @@ broadcastEnabled = false
             auto_broadcast_new: true,
             sticker_suggest_enabled: false,
             keepalive_guided: true,
+            keepalive_enabled: true,
             firewall_prompted_exe: Some("C:/Apps/OrbDrop/OrbDrop.exe".into()),
             group_relay: true,
             allow_relay: false,
@@ -2624,6 +2666,7 @@ broadcastEnabled = false
                 fingerprint: "d".repeat(64),
                 blocked_at: "2026-12-21T10:00:00Z".into(),
             }],
+            clipboard_sync_peers: vec!["peer-1".into()],
             known_peers: HashMap::from([(
                 "peer-2".to_string(),
                 KnownPeer {
@@ -3115,6 +3158,21 @@ broadcastEnabled = false
 
         let offline: Config = toml::from_str("deviceId = \"device-1\"\nonline = false\n").unwrap();
         assert!(!offline.online);
+    }
+
+    /// 「后台保持在线」跨重启有效：旧配置没有这一项时默认**开**（保持后台在线）。
+    #[test]
+    fn keepalive_enabled_defaults_true_and_round_trips() {
+        let old: Config = toml::from_str("deviceId = \"device-1\"\n").unwrap();
+        assert!(old.keepalive_enabled, "老配置没有这一项：默认保持后台在线");
+
+        let off: Config =
+            toml::from_str("deviceId = \"device-1\"\nkeepaliveEnabled = false\n").unwrap();
+        assert!(!off.keepalive_enabled);
+
+        let back = toml::to_string(&off).unwrap();
+        let again: Config = toml::from_str(&back).unwrap();
+        assert!(!again.keepalive_enabled, "落盘再读回来还在");
     }
 
     /// 「后台保活引导已看过」跨重启有效；**旧配置**（没有这一项）读出来是"没看过"（F-87）。

@@ -83,6 +83,8 @@ pub struct AppState {
     pub pair: PairStore,
     /// 长连接请求（F-16 的同意制）：进来的等本机用户点头，出去的等对端。
     pub link: crate::link::LinkStore,
+    /// 剪贴板同步：申请单、已同意设备的运行时状态与去重基线。
+    pub clipboard_sync: crate::clipboard_sync::ClipboardSyncState,
     /// 会话（聊天）记录：文本消息的落盘 + 界面快照（`chat-vault/chat.dat`）。
     pub chat: crate::chat::ChatStore,
     /// 群聊（共享群）：名册 + 群消息（`chat-vault/groups.dat`）。
@@ -728,6 +730,7 @@ impl AppState {
             drag: crate::drag::DragStore::new(),
             pair: PairStore::new(),
             link: crate::link::LinkStore::new(),
+            clipboard_sync: crate::clipboard_sync::ClipboardSyncState::new(),
             chat,
             groups,
             chat_rev: AtomicU64::new(0),
@@ -3331,6 +3334,7 @@ impl AppState {
         // "刚听到过"是**关系**层面的一条证据：关系解除了就不该再拿它撑着 60s 的"在线"
         // （那一行照旧在列表里，但状态由探活决定）。
         self.clear_heard(peer_id);
+        crate::clipboard_sync::forget_peer(self, peer_id);
         {
             let mut peers = self.peers.lock();
             if let Some(p) = peers.iter_mut().find(|p| p.id == peer_id) {
@@ -3414,6 +3418,15 @@ impl AppState {
             } else {
                 false
             };
+            let cs_changed = if config.clipboard_sync_peers.iter().any(|id| id == from) {
+                config.clipboard_sync_peers.retain(|id| id != from);
+                if !config.clipboard_sync_peers.iter().any(|id| id == &to.id) {
+                    config.clipboard_sync_peers.push(to.id.clone());
+                }
+                true
+            } else {
+                false
+            };
             let mut row_changed = false;
             if let Some(pos) = config.peers.iter().position(|p| p.id == from) {
                 let mut row = config.peers.remove(pos);
@@ -3427,7 +3440,7 @@ impl AppState {
                 config.peers.push(row);
                 row_changed = true;
             }
-            if row_changed || fp_changed || remark_changed {
+            if row_changed || fp_changed || remark_changed || cs_changed {
                 let _ = crate::config::save_config_at(&self.config_path, &config);
             }
         }

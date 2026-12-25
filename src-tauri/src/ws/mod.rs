@@ -49,6 +49,12 @@ use crate::ws::events::WsEvent;
 /// 聊天消息/回执没有等价的 HTTP 兜底，丢一条就是用户看得见的消息消失。
 pub(crate) const EVENT_QUEUE_CAPACITY: usize = 8192;
 
+/// WebSocket 心跳间隔与连续失联次数：入站与出站会话共用，任何一侧都能在
+/// 约 90 秒内发现半开连接（对端切网、进程被挂起、手机休眠时 TCP 不会立刻报错）。
+pub(crate) const WS_PING_INTERVAL: Duration = Duration::from_secs(30);
+/// 连续多少个心跳周期没收到对端任何消息（Pong / Text / Ping）就判链路已断。
+pub(crate) const WS_MAX_MISSED_PONGS: u32 = 3;
+
 /// One live WS session with a peer.
 ///
 /// `gen` identifies the session for [`WsManager::unregister`]: only the session
@@ -696,13 +702,16 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
                     let (tx, mut rx) = mpsc::channel::<WsEvent>(EVENT_QUEUE_CAPACITY);
                     let gen = state.ws.register(&peer_id, tx);
                     state.emit_devices_changed();
+                    crate::clipboard_sync::on_link_up(&state, &peer_id);
                     // 同 `run_inbound_session`：链路上来了补一次已读回执。
                     crate::chat::flush_read_receipt(&state, &peer_id);
                     // 也是"对端现在收得到"这个证据：排队等它的消息该发出去了。
                     crate::chat::flush_queued(&state, &peer_id);
                     crate::transfer::flush_queued_pushes(&state, &peer_id);
 
-                    let mut ping_interval = interval(Duration::from_secs(30));
+                    let mut ping_interval = interval(WS_PING_INTERVAL);
+                    // tokio::time::interval 的第一拍是立即触发的；先消费掉，避免刚建链就记一次「未回」。
+                    ping_interval.tick().await;
                     let mut missed = 0u32;
 
                     'session: loop {
@@ -713,8 +722,8 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
                                     break 'session;
                                 }
                                 missed += 1;
-                                if missed >= 3 {
-                                    warn!(%peer_id, "3 missed pongs");
+                                if missed >= WS_MAX_MISSED_PONGS {
+                                    warn!(%peer_id, count = missed, "WS heartbeat missed, closing");
                                     break 'session;
                                 }
                             }
@@ -735,12 +744,14 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
                             msg = read.next() => {
                                 match msg {
                                     Some(Ok(Message::Text(text))) => {
+                                        missed = 0;
                                         if let Ok(event) = serde_json::from_str::<WsEvent>(&text) {
                                             let _ = session::handle_inbound(&state, &peer_id, event).await;
                                         }
                                     }
                                     Some(Ok(Message::Pong(_))) => { missed = 0; }
                                     Some(Ok(Message::Ping(data))) => {
+                                        missed = 0;
                                         let _ = write.send(Message::Pong(data)).await;
                                     }
                                     Some(Ok(Message::Close(_))) | None => {
@@ -757,8 +768,17 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
                         }
                     }
 
+                    // 尽力发一帧 Close：让对端立刻知道是正常断开，而不是等心跳判死。
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(200),
+                        write.send(Message::Close(None)),
+                    )
+                    .await;
                     state.ws.unregister(&peer_id, gen);
                     state.emit_devices_changed();
+                    if !state.ws.has_connection(&peer_id) {
+                        crate::clipboard_sync::on_link_down(&state, &peer_id);
+                    }
                     // Reachability is not ours to judge: a dropped link says
                     // nothing about whether the peer still answers HTTP (push
                     // works without WS). mDNS and the probe demote it if it is

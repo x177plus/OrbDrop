@@ -1,6 +1,12 @@
 {
   "读取后台保活状态": "Read background keep-alive status",
+  "读取后台保持在线状态": "Read background online status",
   "读取通知状态": "Read notification status",
+  "后台保持在线": "Stay online in background",
+  "后台保持在线已开启": "Background online turned on",
+  "后台保持在线已关闭，应用退到后台后无法接收消息": "Background online turned off — messages can't be received once the app goes to the background",
+  "切换后台保持在线": "Toggle background online",
+  "打开：用前台服务保持后台在线，通知栏会有一条「保持互联」通知（Android 13 及以上可以滑掉它，服务继续运行）；关闭：不显示常驻通知，但应用退到后台后无法保证还能收到消息（只有打开应用时在线）。": "On: a foreground service keeps the app online in the background, with a “Keep connected” notification (on Android 13+ you can swipe it away and the service keeps running). Off: no persistent notification, but messages can't be guaranteed to arrive once the app is in the background (online only while the app is open).",
   "还没建（先给通知权限）": "Not created yet (grant notification permission first)",
   "紧急 · 会弹横幅": "Urgent · shows a banner",
   "高 · 会弹横幅": "High · shows a banner",

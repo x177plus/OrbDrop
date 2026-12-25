@@ -7,6 +7,7 @@
   import "./events";
   import { onMount, tick } from "svelte";
   import Icon from "$lib/components/Icon.svelte";
+  import ClipboardSyncButton from "$lib/components/ClipboardSyncButton.svelte";
   import HintLayer from "$lib/components/HintLayer.svelte";
   import NameTipLayer from "./components/NameTipLayer.svelte";
   import { handleNameTipClick } from "./nameTip.svelte";
@@ -22,7 +23,7 @@
   import { createLongPress } from "./longPress";
   import * as store from "./store.svelte";
   import * as api from "$lib/api";
-  import { adoptLanguagePreference, t } from "$lib/i18n.svelte";
+  import { adoptLanguagePreference, appBrandName, t } from "$lib/i18n.svelte";
   import * as chat from "$lib/stores/chat.svelte";
   import * as devices from "$lib/stores/devices.svelte";
   import * as sharesStore from "$lib/stores/shares.svelte";
@@ -222,7 +223,7 @@
     }
     return {
       title: t("设置"),
-      sub: t("OrbDrop v{version} · 局域网文件共享", { version: upd.getUpdateState()?.current ?? "…" }),
+      sub: t("{brand} v{version} · 局域网文件共享", { brand: appBrandName(), version: upd.getUpdateState()?.current ?? "…" }),
     };
   });
 
@@ -429,6 +430,13 @@
             </span>
           {:else}
             <span class="ab-chatsubtext">{chatHeader.sub}</span>
+          {/if}
+          {#if chatThread.mode === "direct" && !chatHeader.localSend}
+            <ClipboardSyncButton
+              peerId={chatThread.participants[0] ?? ""}
+              mobile
+              onToast={(msg) => store.toast(msg)}
+            />
           {/if}
         </p>
       </div>

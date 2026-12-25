@@ -1,6 +1,6 @@
 {
   "name": "orbdrop",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "OrbDrop — LAN file sharing tool",
   "type": "module",
   "scripts": {

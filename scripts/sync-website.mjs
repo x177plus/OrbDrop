@@ -69,7 +69,7 @@ const noPush = flag("--no-push");
 
 step(`同步官网发布数据（来源 ${rel(manifestPath)}）`);
 try {
-  const result = syncWebsiteRelease(manifest, cfg, {
+  const result = await syncWebsiteRelease(manifest, cfg, {
     dryRun,
     noPush,
     websiteDir: opt("--website"),

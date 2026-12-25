@@ -336,6 +336,10 @@ fn build_router_with_body_idle_timeout(
             "/link/request/withdraw",
             axum::routing::post(routes_link::link_withdraw_handler),
         )
+        .route(
+            "/link/paused",
+            axum::routing::post(routes_link::link_paused_handler),
+        )
         // 免配对下载链接（右键「复制下载链接」）：**公开面**，认人规则在 handler 里
         // （共享项开着广播才服务）。浏览器没有 Bearer token，不能挂在 `auth_routes` 上。
         // 路径尾部可以带一个**文件名**（URL 最后一段，给按路径取名的浏览器兜底）；

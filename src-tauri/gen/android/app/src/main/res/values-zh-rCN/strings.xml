@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">"OrbDrop"</string>
-    <string name="main_activity_title">"OrbDrop"</string>
+    <string name="app_name">"OrbDrop 遨桌"</string>
+    <string name="main_activity_title">"OrbDrop 遨桌"</string>
     <!-- 常驻前台服务那条通知（F-81）：它的作用只是"别让系统把进程回收掉"。 -->
     <string name="notif_channel_keepalive">保持互联</string>
     <string name="notif_channel_keepalive_desc">让 OrbDrop 在后台保持在线，别人推过来的文件才不会错过。</string>

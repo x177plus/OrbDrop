@@ -266,6 +266,8 @@ node scripts/release.mjs --version X.Y.Z --notes "..." \
 
 `--macos-zip` 是自更新单元，会写进 `update.json` 并被客户端校验/解压；`--macos-dmg` 只随
 Release 上传（GitHub/Gitee 各一份）并落进 `assets/vX.Y.Z/`，**不进清单**，供用户首次安装。
+正式发布（非 `--local`）**两个参数都必填**，缺一个 `release.mjs` 会直接失败；发布后的回读校验
+还会检查清单是否包含 Windows / macOS / Android 四个档位，避免再出现某一版漏发 macOS 的情况。
 
 macOS 包只能在 Mac 上构建：用 `macos-artifact.mjs` 或
 `.github/workflows/macos.yml`（手动触发，上传 `OrbDrop_<版本>_macos_universal.app.zip` 与 dmg）。

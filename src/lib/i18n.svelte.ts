@@ -159,6 +159,14 @@ export function getLocale(): Locale {
 }
 
 /**
+ * 应用显示名：简体中文界面显示 `OrbDrop 遨桌`，英文界面只显示 `OrbDrop`。
+ * 中文名跟着界面语言走，与系统安装名（Android/macOS 的本地化资源）保持同一口径。
+ */
+export function appBrandName(): string {
+  return t('OrbDrop 遨桌');
+}
+
+/**
  * 应用一个语言：立即重绘界面、写入 localStorage、同步 `<html lang>`。
  *
  * 后端配置由调用方另写（桌面端/移动端设置页调用 `set_language`）：这一层不依赖

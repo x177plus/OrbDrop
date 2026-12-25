@@ -1,0 +1,3 @@
+/* 简体中文系统的应用显示名（Finder / 启动台 / 聚焦搜索）。英文与其他语言保持 Info.plist 里的 OrbDrop。 */
+CFBundleDisplayName = "OrbDrop 遨桌";
+CFBundleName = "OrbDrop 遨桌";

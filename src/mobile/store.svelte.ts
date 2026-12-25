@@ -1246,6 +1246,8 @@ export type Sheet =
   | { kind: "pair"; peerId?: string }
   | { kind: "pairInvite" }
   | { kind: "linkRequest" }
+  | { kind: "clipboardSyncRequest" }
+  | { kind: "clipboardSync" }
   | { kind: "addDevice" }
   | { kind: "deviceActions"; peerId: string }
   | { kind: "remarkDevice"; peerId: string }
@@ -1481,6 +1483,46 @@ export type IncomingLinkRequest = {
 };
 
 let linkRequest = $state<IncomingLinkRequest | null>(null);
+
+export type IncomingClipboardSyncRequest = {
+  requestId: string;
+  peerId: string;
+  peerName: string;
+};
+
+let clipSyncRequest = $state<IncomingClipboardSyncRequest | null>(null);
+
+export function incomingClipboardSyncRequest(): IncomingClipboardSyncRequest | null {
+  return clipSyncRequest;
+}
+
+export function noteClipboardSyncRequest(req: IncomingClipboardSyncRequest): void {
+  clipSyncRequest = req;
+  openSheet({ kind: "clipboardSyncRequest" });
+}
+
+export function dropClipboardSyncRequest(requestId: string): void {
+  if (clipSyncRequest?.requestId !== requestId) return;
+  clipSyncRequest = null;
+  if (sheet?.kind === "clipboardSyncRequest") closeSheet();
+}
+
+export async function answerClipboardSyncRequest(accept: boolean): Promise<void> {
+  const req = clipSyncRequest;
+  if (!req) return;
+  clipSyncRequest = null;
+  try {
+    if (accept) {
+      const peerName = await api.clipboardSyncAccept(req.requestId);
+      toast(t("已同意「{name}」的剪贴板同步", { name: peerName || req.peerName }));
+    } else {
+      await api.clipboardSyncReject(req.requestId);
+      toast(t("已拒绝「{name}」的剪贴板同步申请", { name: req.peerName }), "x");
+    }
+  } catch (e) {
+    failed(t(accept ? "接受剪贴板同步" : "拒绝剪贴板同步"), e);
+  }
+}
 let linkWait = $state<{ requestId: string; peerName: string } | null>(null);
 
 export function incomingLinkRequest(): IncomingLinkRequest | null {

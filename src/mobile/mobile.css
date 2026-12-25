@@ -446,6 +446,7 @@ a { color: inherit; text-decoration: none; }
 .convo {
   width: 100%; display: flex; align-items: center; gap: calc(11 * var(--u));
   padding: calc(9 * var(--u)) calc(16 * var(--u)); border-radius: 0; text-align: left;
+  cursor: pointer;
   transition: background .15s ease;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
@@ -474,6 +475,39 @@ a { color: inherit; text-decoration: none; }
 .av.tone-offline { background: var(--fg-soft); color: var(--muted); }
 .cv-main { flex: 1; min-width: 0; display: grid; gap: calc(2 * var(--u)); }
 .cv-top { display: flex; align-items: center; min-width: 0; }
+.cv-top { gap: calc(6 * var(--u)); }
+/* 剪贴板同步状态按钮（移动端 24u 视觉、40u 触达；与桌面同一套状态语义）。 */
+.clip-sync-btn {
+  position: relative;
+  flex: none;
+  width: calc(19 * var(--u));
+  height: calc(19 * var(--u));
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.clip-sync-btn::before { content: ""; position: absolute; inset: calc(-11 * var(--u)); }
+.clip-sync-btn .ic { width: calc(12 * var(--u)); height: calc(12 * var(--u)); }
+.clip-sync-btn:active { background: var(--fg-soft); color: var(--fg); }
+.clip-sync-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 状态只用按钮底色/图标颜色表达，不再叠一颗绿点（和长连接绿点重复）。 */
+.clip-sync-btn.is-on { color: var(--accent-deep); background: var(--accent-soft); }
+.clip-sync-btn.is-requesting { color: var(--warn-deep); background: var(--warn-soft); }
+.clip-sync-btn.is-incoming { color: var(--accent); background: var(--accent-soft); }
+.clip-sync-btn.is-confirm { color: var(--danger-deep); background: var(--danger-soft); }
+.clip-manage-list { display: flex; flex-direction: column; gap: calc(8 * var(--u)); }
+.clip-manage-row { display: flex; align-items: center; gap: calc(10 * var(--u)); padding: calc(8 * var(--u)) 0; border-top: 1px solid var(--line-soft); }
+.clip-manage-row:first-child { border-top: 0; }
+.clip-manage-main { flex: 1; min-width: 0; display: grid; gap: calc(2 * var(--u)); }
+.clip-manage-name { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clip-manage-state { font-size: var(--fs-caption); color: var(--muted); }
+.clip-manage-acts { flex: none; display: flex; gap: calc(6 * var(--u)); }
+.clip-manage-empty { margin: calc(12 * var(--u)) 0; font-size: var(--fs-sm); color: var(--muted); }
 .cv-side { flex: none; align-self: flex-start; display: flex; flex-direction: column; align-items: flex-end; gap: calc(4 * var(--u)); }
 .cv-name {
   flex: 1; min-width: 0;

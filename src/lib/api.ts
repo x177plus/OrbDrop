@@ -316,6 +316,38 @@ export function cancelLinkRequest(requestId: string): Promise<void> {
   return invoke('cancel_link_request', { requestId });
 }
 
+// Clipboard sync (long-connection devices only). State is keyed by peer id;
+// absent = 'off'. Contents themselves never touch the webview store.
+export type ClipboardSyncPeerState = {
+  peerId: string;
+  state: 'on' | 'requesting' | 'incoming';
+  requestId?: string;
+};
+
+export function clipboardSyncSnapshot(): Promise<ClipboardSyncPeerState[]> {
+  return invoke('clipboard_sync_snapshot');
+}
+
+export function clipboardSyncRequest(peerId: string): Promise<void> {
+  return invoke('clipboard_sync_request', { peerId });
+}
+
+export function clipboardSyncAccept(requestId: string): Promise<string> {
+  return invoke('clipboard_sync_accept', { requestId });
+}
+
+export function clipboardSyncReject(requestId: string): Promise<void> {
+  return invoke('clipboard_sync_reject', { requestId });
+}
+
+export function clipboardSyncCancel(peerId: string): Promise<void> {
+  return invoke('clipboard_sync_cancel', { peerId });
+}
+
+export function clipboardSyncDisable(peerId: string): Promise<void> {
+  return invoke('clipboard_sync_disable', { peerId });
+}
+
 // Pairing (F-12)
 export function pairStart(peerId: string): Promise<string> {
   return invoke('pair_start', { peerId });
@@ -1094,6 +1126,16 @@ export function openAutoStartSettings(): Promise<OpenedPage> {
  */
 export function openBackgroundPowerSettings(): Promise<OpenedPage> {
   return invoke('open_background_power_settings');
+}
+
+/** 是否启用后台常驻前台服务（「后台保持在线」开关；落盘在 Config，跨重启有效）。 */
+export function keepAliveEnabled(): Promise<boolean> {
+  return invoke('keepalive_enabled');
+}
+
+/** 开关「后台保持在线」：落盘并让 Android 立即启动/停止前台服务。返回落盘后的值。 */
+export function setKeepAliveEnabled(enabled: boolean): Promise<boolean> {
+  return invoke('set_keepalive_enabled', { enabled });
 }
 
 /** 首次引导给他看过了没有（写在配置文件里，跨重启有效；重装会清掉、于是重新问一次）。 */

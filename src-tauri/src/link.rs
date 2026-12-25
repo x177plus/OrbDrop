@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::sync::oneshot;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::credential;
 use crate::state::{AppState, LinkIntent};
@@ -312,6 +312,40 @@ pub fn request(state: &Arc<AppState>, peer_id: &str) -> Result<String, String> {
     });
 
     Ok(request_id)
+}
+
+/// 本机点了「断开」：尽力用 HTTP 立刻告诉对端（对端可能正在等 90s 的 WS 心跳才知道）。
+///
+/// 这个通知失败不影响本地断开；对端还有 WS 心跳兜底，只是慢一些。
+pub fn notify_peer_paused(state: &Arc<AppState>, peer_id: &str) {
+    let Some(peer) = state.get_peer(peer_id) else {
+        return;
+    };
+    if peer.ip.is_empty() || peer.port == 0 {
+        return;
+    }
+    let url = format!(
+        "{}/link/paused",
+        crate::net::peer_base(peer.dial().0, peer.dial().1)
+    );
+    let peer_id = peer_id.to_string();
+    crate::task::spawn("link paused notify", async move {
+        let Ok(Some(token)) = credential::get_peer_token(&peer_id) else {
+            return;
+        };
+        let mut req = crate::net::dial_client(peer.dial().0, &peer.dial_pin())
+            .post(&url)
+            .timeout(Duration::from_secs(2))
+            .json(&serde_json::json!({}));
+        req = req.bearer_auth(token);
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                info!(%peer_id, "notified peer about local pause");
+            }
+            Ok(resp) => debug!(%peer_id, status = %resp.status(), "peer paused notify rejected"),
+            Err(e) => debug!(%peer_id, "peer paused notify failed: {e}"),
+        }
+    });
 }
 
 /// 发起方：用户点了「取消」——本机不再等这一次结果，并（尽力）把对端那条通知撤掉。

@@ -1,6 +1,6 @@
 [package]
 name = "orbdrop"
-version = "0.4.1"
+version = "0.4.2"
 description = "OrbDrop — LAN file sharing tool"
 authors = ["you"]
 license = "GPL-3.0-or-later"
@@ -111,6 +111,9 @@ zeroize = "1"
 # 走同一套 API；读不到时由 `i18n` 回退英语。
 sys-locale = "0.3"
 
+# 剪贴板同步：只做文本 / 图片的解码、缩放与重编码（PNG/JPEG）。
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
 [dev-dependencies]
 # 集成测试里那个"老版本对端"桩要自己起一个 **TLS** 服务端（对端那一跳已经全是 TLS，
 # 明文桩连不上）。直接用应用自己那份身份（`net::server_config`），免得测试里再编一套证书。
@@ -129,6 +132,8 @@ tauri-plugin-single-instance = "2"
 # 0.61 → 0.62），而本仓 `orb_window.rs` 直接用了 windows 0.61 的 HWND —— 升级插件会连带
 # 改窗口代码。等 tauri 整体升级时再一起解冻这个版本。
 tauri-plugin-global-shortcut = "=2.3.0"
+# 桌面系统剪贴板读写（文本 + RGBA 图片）：Android 走 `ClipboardPlugin`，不用这个 crate。
+arboard = "3.7"
 
 # fd 上限与占用（`src/resource.rs`）：macOS/Linux 走 libc；Windows 没有这种低句柄上限。
 [target.'cfg(unix)'.dependencies]

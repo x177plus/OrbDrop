@@ -26,10 +26,11 @@
   import * as upd from '$lib/stores/update.svelte';
   import * as fw from '$lib/stores/firewall.svelte';
   import { modalLayerState, onEnterSubmit, searchShortcutKey } from '$lib/keyboard';
+  import { clipboardSyncAccept as acceptClipboardSync, clipboardSyncReject as rejectClipboardSync } from '$lib/api';
   import { getActualPort, startHttpServer, setOnline, acceptPush, rejectPush, cancelPush, cancelPushBatch, cancelReceive, setPushReceivePaused, pushPaths, uploadToShare, pushBatches as pushBatchesApi, pathPicks, localAddresses, orbScreenMetrics, orbSetRect, orbSetHitRegion, orbDragStart, orbMouseDown, orbSaveCenter, orbFocus, hideToTray, traySetAlert, traySetSummary, traySetCard, trayCardHide, addPeer, pairStart, pairConfirm, pairInvite, cancelPairInvite, acceptPairInvite, rejectPairInvite, connectPeer, disconnectPeer, removePeer, forgetPeer, downloadFromPeer, openPeerFile, openPeerFolder, writebackPeerFile, shareUpdateHistory, downloadFile, shareDownloadUrl, openPath, fetchTree, peerTree, deleteShareEntry, deletePeerEntry, deleteInboxEntry, acceptLinkRequest, rejectLinkRequest, cancelLinkRequest, chatExport } from '$lib/api';
   import type { PushInvite, PushBatch, PushTarget, PeerDevice, BcTarget, OrbDragInfo, LocalPick, RectPage, RectSlot, TreeEntry, OrbShape, ShareItem, PeerTransport, UploadDest, ShareUpdateEntry } from '$lib/types';
   import { formatFileSize, shareMeta, shareUnavailable, shareUnavailableHint, shareAvailabilityToast, shareWriteAllowed, updateStatusText, updateTitleText } from '$lib/types';
-  import { adoptLanguagePreference, getLocale, t } from '$lib/i18n.svelte';
+  import { adoptLanguagePreference, appBrandName, getLocale, t } from '$lib/i18n.svelte';
   import { chatExportFileName, exportTargetOf, normalizeChatExportPath } from '$lib/chatExport';
   import { buildTraySummary, buildTrayCard, type TraySummaryInput } from '$lib/traySummary';
   import { isImageName } from '$lib/composer';
@@ -52,11 +53,13 @@
   import DesktopBrowsePage from '$lib/components/DesktopBrowsePage.svelte';
   import DesktopDevicesPage from '$lib/components/DesktopDevicesPage.svelte';
   import Icon from '$lib/components/Icon.svelte';
+  import ClipboardSyncButton from '$lib/components/ClipboardSyncButton.svelte';
   import FileIcon from '$lib/components/FileIcon.svelte';
   import RecipientDialog from '$lib/components/RecipientDialog.svelte';
   import UpdateHistory from '$lib/components/UpdateHistory.svelte';
   import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
   import BlockedDevicesDialog from '$lib/components/BlockedDevicesDialog.svelte';
+  import ClipboardSyncDialog from '$lib/components/ClipboardSyncDialog.svelte';
   import ModalDialog from '$lib/components/ModalDialog.svelte';
   import ConnectionHelp from '$lib/components/ConnectionHelp.svelte';
   import Hint from '$lib/components/Hint.svelte';
@@ -232,6 +235,7 @@
   };
   let confirmState = $state<InAppConfirm | null>(null);
   let blockedDevicesOpen = $state(false);
+  let clipboardSyncOpen = $state(false);
 
   function askInApp(options: Omit<InAppConfirm, 'resolve'>): Promise<boolean> {
     // 同一时刻只留一个：后来的把前一个按"取消"结算，别让调用方的 await 永久悬着。
@@ -369,7 +373,7 @@
      * link      对端发来的**长连接请求**（F-16 的同意制）：点「接受」才建链
      * linkWait  本机发出去、还在等对端点头的长连接请求（带「取消」）
      */
-    kind: 'invite' | 'receiving' | 'done' | 'failed' | 'pair' | 'pairWait' | 'link' | 'linkWait';
+    kind: 'invite' | 'receiving' | 'done' | 'failed' | 'pair' | 'pairWait' | 'link' | 'linkWait' | 'clip';
     from: string;        // 对方设备名
     name: string;        // 文件/目录名（多选时是容器名）
     size: number;
@@ -729,7 +733,7 @@
             : t('{n} 台设备可浏览', { n: connectedCount })
         : panelTab === 'devices'
           ? t('本机 · {addr}', { addr: localAddrLabel })
-          : t('OrbDrop v{version} · 局域网文件共享', { version: appVersion }),
+          : t('{brand} v{version} · 局域网文件共享', { brand: appBrandName(), version: appVersion }),
   );
   type PanelAction = { icon: 'plus' | 'refresh'; label: string; run: () => void };
   let panelAction = $derived.by((): PanelAction | null => {
@@ -3412,6 +3416,7 @@
     // 长连接请求（F-16 的同意制）：两边的卡片都说清"这个动作在等谁"。
     if (n.kind === 'link') return t('「{name}」请求建立长连接', { name: n.from });
     if (n.kind === 'linkWait') return t('等待「{name}」同意连接', { name: n.from });
+    if (n.kind === 'clip') return t('「{name}」请求开启剪贴板同步', { name: n.from });
     // 上传到共享项：标题说清是"写进我的共享项"，不要和普通推送混在一起。
     // 自动收下后没有「想不想」这一步：进行中说"正在上传"，终态说"已上传/失败"。
     if (n.upload) {
@@ -3477,6 +3482,9 @@
     }
     if (n.kind === 'linkWait') {
       return t('已把连接请求发给「{name}」：它在自己的通知里点「接受」即建立长连接。60 秒内没人处理自动作废。', { name: n.from });
+    }
+    if (n.kind === 'clip') {
+      return t('接受后双方会自动同步当前这一份剪贴板文本或图片（不保存历史、不写日志）。60 秒内没人处理自动作废。');
     }
     if (n.kind === 'done') {
       const skipped = n.skipped ? t('（同名文件已跳过 {n} 项）', { n: n.skipped }) : '';
@@ -3655,6 +3663,23 @@
   async function rejectLinkNotice(n: PushNotice) {
     dropNotice(n.inviteId);
     try { await rejectLinkRequest(n.inviteId); } catch (e) { toast(String(e)); }
+  }
+
+  /** 接受一条剪贴板同步申请：后端持久化同意并回执对端。 */
+  async function acceptClipNotice(n: PushNotice) {
+    dropNotice(n.inviteId);
+    try {
+      const name = await acceptClipboardSync(n.inviteId);
+      toast(t('已同意「{name}」的剪贴板同步', { name: name || n.from }));
+    } catch (e) {
+      toast(t('接受剪贴板同步失败：{error}', { error: String(e) }));
+    }
+  }
+
+  /** 拒绝一条剪贴板同步申请（对端收到明确的"对方拒绝"）。 */
+  async function rejectClipNotice(n: PushNotice) {
+    dropNotice(n.inviteId);
+    try { await rejectClipboardSync(n.inviteId); } catch (e) { toast(String(e)); }
   }
 
   /**
@@ -5160,6 +5185,42 @@
       }
     });
 
+    // 剪贴板同步申请：对端弹一条通知卡片（带接受/拒绝）；与配对/连接请求同一套不主动弹面板。
+    const unClipRequest = listen<{ requestId: string; peerId: string; peerName: string }>('clipboard://request', (ev) => {
+      const p = ev.payload;
+      notices = [
+        ...notices.filter((n) => n.inviteId !== p.requestId),
+        {
+          inviteId: p.requestId,
+          kind: 'clip',
+          peerId: p.peerId,
+          from: peerShortName(p.peerId, p.peerName),
+          name: '',
+          size: 0,
+          isDir: false,
+          count: 1,
+          received: 0,
+        },
+      ];
+    });
+
+    const unClipClosed = listen<{ requestId: string; reason?: string | null }>('clipboard://request_closed', (ev) => {
+      const { requestId, reason } = ev.payload;
+      if (!notices.some((n) => n.kind === 'clip' && n.inviteId === requestId)) return;
+      dropNotice(requestId);
+      toast(t('剪贴板同步申请已作废：{reason}', { reason: reason ?? t('超时未处理') }));
+    });
+
+    const unClipResult = listen<{ requestId: string; peerId: string; outcome: string; reason?: string | null }>('clipboard://request_result', (ev) => {
+      const { peerId, outcome, reason } = ev.payload;
+      const name = peerShortName(peerId);
+      if (outcome === 'granted') {
+        toast(t('「{name}」已同意：剪贴板同步已开启', { name }));
+      } else {
+        toast(t('「{name}」没有同意剪贴板同步：{reason}', { name, reason: reason ?? t('对方拒绝') }));
+      }
+    });
+
     // Context menu from child components
     const handleCtx = (e: Event) => {
       const detail = (e as CustomEvent).detail as any;
@@ -5269,6 +5330,9 @@
       unLinkSent.then(fn => fn());
       unLinkClosed.then(fn => fn());
       unLinkResult.then(fn => fn());
+      unClipRequest.then(fn => fn());
+      unClipClosed.then(fn => fn());
+      unClipResult.then(fn => fn());
       document.removeEventListener('od:ctx', handleCtx);
       document.removeEventListener('od:open-peer', handleOpenPeer);
       document.removeEventListener('od:open-local', handleOpenLocal);
@@ -5395,6 +5459,12 @@
               </span>
             {:else}
               <span class="ua-chatsubtext">{chatHeader.sub}</span>
+            {/if}
+            {#if chatThread.mode === 'direct' && !chatHeader.localSend}
+              <ClipboardSyncButton
+                peerId={chatThread.participants[0] ?? ''}
+                onToast={(msg) => toast(msg)}
+              />
             {/if}
           </p>
         </div>
@@ -5527,7 +5597,7 @@
           noticeCount={pendingNoticeCount}
         />
       {:else}
-        <SettingsPanel open={true} embedded onClose={closeSettings} onToast={toast} onOpenBlockedDevices={() => (blockedDevicesOpen = true)} />
+        <SettingsPanel open={true} embedded onClose={closeSettings} onToast={toast} onOpenBlockedDevices={() => (blockedDevicesOpen = true)} onOpenClipboardSync={() => (clipboardSyncOpen = true)} />
       {/if}
     </div>
       {#if mainDropHot}
@@ -5639,7 +5709,7 @@
                   <span class="ls-badge" title="LocalSend">LS</span>
                 {/if}
                 <span class="nb-size num">
-                  {#if n.kind === 'pair' || n.kind === 'link' || n.kind === 'linkWait'}{:else if n.kind === 'receiving'}{pushPercent(n.received, n.size)}%{:else}{formatFileSize(n.size)}{/if}
+                  {#if n.kind === 'pair' || n.kind === 'link' || n.kind === 'linkWait' || n.kind === 'clip'}{:else if n.kind === 'receiving'}{pushPercent(n.received, n.size)}%{:else}{formatFileSize(n.size)}{/if}
                 </span>
               </div>
 
@@ -5704,6 +5774,16 @@
                 <p class="nb-body">{noticeBody(n)}</p>
                 <div class="nb-acts">
                   <button class="btn btn-secondary btn-sm" onclick={() => void cancelLinkWaitNotice(n)}>{t('取消')}</button>
+                </div>
+              {:else if n.kind === 'clip'}
+                <div class="consent-info">
+                  <span class="f-icon"><Icon name="clipboard" /></span>
+                  <span class="c-name">{n.from}</span>
+                </div>
+                <p class="nb-body">{noticeBody(n)}</p>
+                <div class="nb-acts">
+                  <button class="btn btn-secondary btn-sm" onclick={() => void rejectClipNotice(n)}>{t('拒绝')}</button>
+                  <button class="btn btn-primary btn-sm" onclick={() => void acceptClipNotice(n)}>{t('接受')}</button>
                 </div>
               {:else if n.kind === 'invite'}
                 <div class="consent-info">
@@ -6047,6 +6127,9 @@
 
     {#if blockedDevicesOpen}
       <BlockedDevicesDialog onClose={() => (blockedDevicesOpen = false)} onToast={toast} />
+    {/if}
+    {#if clipboardSyncOpen}
+      <ClipboardSyncDialog onClose={() => (clipboardSyncOpen = false)} onToast={toast} />
     {/if}
 
     <!-- 应用内确认框：删除共享项文件/文件夹等动作走这里（系统 `ask` 已移除）。 -->

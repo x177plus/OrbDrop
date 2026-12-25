@@ -23,7 +23,7 @@
 //! 位图不跟着灰（muda 走原生 `MIIM_BITMAP`，不做 owner-draw），"灰字 + 鲜绿点"是两套打架
 //! 的信号；而且禁用行点了没反应，是个死点击。子菜单标题永远正常色、点它=展开，没有这两个问题。
 //!
-//! 状态本身在**不打开菜单**时也看得见：托盘图标离线时整颗转灰、tooltip 写 `OrbDrop · 离线`。
+//! 状态本身在**不打开菜单**时也看得见：托盘图标离线时整颗转灰、tooltip 写 `OrbDrop 遨桌 · 离线`。
 //! 所以菜单里那两行可以纯当选项，不存在"这行在告诉我什么"的歧义。
 //!
 //! 左键与它上面那颗红点（F-03 的另一半）：
@@ -1652,7 +1652,7 @@ mod tests {
         let copied = TrayTip::Copied("192.168.1.5:3890".to_string());
         assert_eq!(
             tooltip_for(i18n::Lang::ZhCn, true, Some(&copied), None),
-            "OrbDrop · 已复制 192.168.1.5:3890"
+            "OrbDrop 遨桌 · 已复制 192.168.1.5:3890"
         );
         assert_eq!(
             tooltip_for(i18n::Lang::En, true, Some(&copied), None),
@@ -1662,32 +1662,32 @@ mod tests {
         let cases: &[(TrayTip, &str, &str)] = &[
             (
                 TrayTip::CopyFailed,
-                "OrbDrop · 复制失败",
+                "OrbDrop 遨桌 · 复制失败",
                 "OrbDrop · Copy failed",
             ),
             (
                 TrayTip::OpenInboxFailed,
-                "OrbDrop · 打开收件目录失败",
+                "OrbDrop 遨桌 · 打开收件目录失败",
                 "OrbDrop · Couldn't open inbox",
             ),
             (
                 TrayTip::UpdateUptodate,
-                "OrbDrop · 已是最新版",
+                "OrbDrop 遨桌 · 已是最新版",
                 "OrbDrop · You're up to date",
             ),
             (
                 TrayTip::UpdateAvailable("v0.5.0".to_string()),
-                "OrbDrop · 发现新版本 v0.5.0",
+                "OrbDrop 遨桌 · 发现新版本 v0.5.0",
                 "OrbDrop · Version 0.5.0 available",
             ),
             (
                 TrayTip::UpdateFailed,
-                "OrbDrop · 检查更新失败",
+                "OrbDrop 遨桌 · 检查更新失败",
                 "OrbDrop · Update check failed",
             ),
             (
                 TrayTip::UpdateChecking,
-                "OrbDrop · 正在检查更新…",
+                "OrbDrop 遨桌 · 正在检查更新…",
                 "OrbDrop · Checking for updates…",
             ),
         ];
@@ -1698,7 +1698,7 @@ mod tests {
 
         assert_eq!(
             tooltip_for(i18n::Lang::ZhCn, true, None, None),
-            "OrbDrop · 在线"
+            "OrbDrop 遨桌 · 在线"
         );
         assert_eq!(
             tooltip_for(i18n::Lang::En, true, None, None),
@@ -1706,7 +1706,7 @@ mod tests {
         );
         assert_eq!(
             tooltip_for(i18n::Lang::ZhCn, false, None, None),
-            "OrbDrop · 离线（对局域网隐身）"
+            "OrbDrop 遨桌 · 离线（对局域网隐身）"
         );
         assert_eq!(
             tooltip_for(i18n::Lang::En, false, None, None),
@@ -1720,7 +1720,7 @@ mod tests {
         let tip = TrayTip::Copied("192.168.1.5:3890".to_string());
         assert_eq!(
             tooltip_for(i18n::Lang::ZhCn, true, Some(&tip), Some("3 条未读")),
-            "OrbDrop · 已复制 192.168.1.5:3890",
+            "OrbDrop 遨桌 · 已复制 192.168.1.5:3890",
             "临时提示压过摘要"
         );
         assert_eq!(
@@ -1748,7 +1748,7 @@ mod tests {
         let generation = state.show(TrayTip::CopyFailed);
         assert_eq!(
             tooltip_for(i18n::Lang::ZhCn, true, state.current(), Some("3 条未读")),
-            "OrbDrop · 复制失败"
+            "OrbDrop 遨桌 · 复制失败"
         );
         assert_eq!(
             tooltip_for(i18n::Lang::En, true, state.current(), Some("3 unread")),
@@ -1823,7 +1823,7 @@ mod tests {
         assert_eq!(state.current(), Some(&TrayTip::CopyFailed));
         assert_eq!(
             tooltip_for(i18n::Lang::ZhCn, true, state.current(), None),
-            "OrbDrop · 复制失败",
+            "OrbDrop 遨桌 · 复制失败",
             "临时提示按当前语言现算"
         );
         assert_eq!(

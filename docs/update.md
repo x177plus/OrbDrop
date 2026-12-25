@@ -228,8 +228,11 @@ node scripts/release.mjs --version 0.2.0 --notes "…" \
 更新说明只来自 `--notes`（或 `scripts/release.local.json` 的 `notes`），它会进 `update.json`、
 两个 Release 页面和 `CHANGELOG.md`。`CHANGELOG.md` 里的 `## 未发布` **不会自动改名**：把那段正文
 作为 `--notes` 传入并从文件里删掉，否则发布后会同时留下 `## 未发布` 和 `## vX` 两段。
-macOS 包用 `--macos-zip` / `--macos-dmg` 显式传入（不传 zip 会让 macOS 从清单里消失）；别用
-`--skip-build` 复用旧产物（APK 有内部版本校验，桌面 exe 没有）。
+macOS 包用 `--macos-zip` / `--macos-dmg` 显式传入；**正式发布两者都必填**，缺任何一个
+`release.mjs` 会直接拒绝发布（`--local` 演练可省略）。别用 `--skip-build` 复用旧产物
+（APK 有内部版本校验，桌面 exe 没有）。每次发版都必须同时更新 `update.json` 里的
+`desktop.windows-x86_64`、`desktop.macos-universal`、`android.universal` 与
+`android.arm64-v8a`，发布后的回读校验也会核对这四个档位。
 
 远端发布并回读校验通过后，`release.mjs` 会顺手把同一份清单里的版本号、发布日期与下载数据（文件名 /
 大小 / SHA-256 / GitHub 与 Gitee 链接）写进官网仓库的 `src/data/release.json`，只提交这一个文件并

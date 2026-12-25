@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -78,7 +79,39 @@ class MessageNotifierPlugin(private val activity: Activity) : Plugin(activity) {
     // `ensureChannel` 的说明），这里再叫一次只是保证"通知这条路永远不依赖界面跑没跑过"。
     ensureChannel(activity)
     manager.notify(notificationId(args.kind, args.id), buildNotification(args))
+    // 普通 HIGH 通知在锁屏/熄屏时只会挂到通知栏，不会替用户点亮屏幕（通知渠道的 HIGH
+    // 只负责响铃与亮屏时的横幅）。这里短暂拿一个带 ACQUIRE_CAUSES_WAKEUP 的亮屏锁，
+    // 让锁屏收到消息时屏幕亮起来；3 秒后自动释放，不改变系统休眠策略。
+    wakeScreenIfOff()
     invoke.resolve()
+  }
+
+  /**
+   * 熄屏时点亮屏幕（不解锁）。
+   *
+   * 只用已有的 `WAKE_LOCK` 权限，不需要 `USE_FULL_SCREEN_INTENT` 那套“全屏通知”权限
+   * （Android 14+ 默认只给电话/闹钟，消息类应用还要用户去系统设置里单独开）。
+   * 屏幕已经亮着时什么都不做；锁在 3 秒后由系统自动释放，后续熄屏时间仍按用户设置。
+   */
+  @Suppress("DEPRECATION")
+  private fun wakeScreenIfOff() {
+    // 勿扰模式下尊重用户的「免打扰」选择：通知照常落到通知栏，但不替用户点亮屏幕。
+    val notifications = activity.getSystemService(NotificationManager::class.java)
+    if (notifications != null &&
+      notifications.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+    ) {
+      return
+    }
+    val power = activity.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+    if (power.isInteractive) return
+    runCatching {
+      val wake = power.newWakeLock(
+        PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+        "orbdrop:message-wake",
+      )
+      wake.setReferenceCounted(false)
+      wake.acquire(WAKE_SCREEN_TIMEOUT_MS)
+    }.onFailure { Log.w(TAG, "点亮屏幕失败：${it.message}") }
   }
 
   /**
@@ -201,6 +234,9 @@ class MessageNotifierPlugin(private val activity: Activity) : Plugin(activity) {
   companion object {
     /** 消息通知的渠道（与 `OrbDropService` 那条 `orbdrop.keepalive` 分开，见类注释）。 */
     const val CHANNEL_MESSAGES = "orbdrop.messages"
+
+    /** 熄屏通知点亮屏幕的持锁时长（毫秒）：只够用户看到通知，超时自动释放。 */
+    private const val WAKE_SCREEN_TIMEOUT_MS = 3_000L
 
     /**
      * 建「消息通知」这条渠道（幂等：已存在就直接返回）。

@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
@@ -38,8 +39,28 @@ import app.tauri.plugin.Plugin
  *
  * 每一句会端到界面上的话（`invoke.reject` 的字符串）都按"给人看"写：它会在移动端变成一条 toast。
  */
+@InvokeArg
+class KeepaliveToggleArgs {
+  var enabled: Boolean = true
+}
+
 @TauriPlugin
 class SystemSettingsPlugin(private val activity: Activity) : Plugin(activity) {
+
+  /**
+   * 开关「后台保持在线」：写本地镜像并立即起停 `OrbDropService`。
+   *
+   * 常驻通知不是独立开关，而是前台服务在 Android 上的强制代价；关掉这里就停前台服务、
+   * 通知随之消失，但应用退到后台后不再保证能收到消息（只有打开应用时在线）。
+   */
+  @Command
+  fun setKeepaliveEnabled(invoke: Invoke) {
+    val args = invoke.parseArgs(KeepaliveToggleArgs::class.java)
+    OrbDropService.setEnabled(activity, args.enabled)
+    val out = JSObject()
+    out.put("enabled", args.enabled)
+    invoke.resolve(out)
+  }
 
   /**
    * 本机在不在电池优化白名单里。**唯一能读的系统状态**（见类注释）。

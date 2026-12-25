@@ -112,3 +112,35 @@ pub async fn link_withdraw_handler(
     link::withdraw_incoming(&state, &req.request_id);
     StatusCode::NO_CONTENT
 }
+
+/// POST /link/paused —— 对端点「断开」后立刻通知本机（尽力而为，失败由 WS 心跳兜底）。
+///
+/// 本机必须像「对端点过断开」一样收手：掐掉这条链路、保留“是对方点的断开”这个理由，
+/// 并且不让自动拨号继续去撞对端的 403。身份只信 Bearer token。
+pub async fn link_paused_handler(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> StatusCode {
+    let Some(peer_id) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .and_then(|t| crate::ws::session::peer_id_from_token(&state, t))
+    else {
+        return StatusCode::UNAUTHORIZED;
+    };
+    if state.is_blocked(&peer_id) {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
+    info!(%peer_id, "peer paused the long connection");
+    state.ws.pause(&peer_id);
+    state.ws.set_link_state(
+        &peer_id,
+        crate::ws::LinkState::Stopped {
+            reason: crate::ws::StopReason::PeerDisconnected,
+        },
+    );
+    crate::clipboard_sync::on_link_down(&state, &peer_id);
+    state.emit_devices_changed();
+    StatusCode::NO_CONTENT
+}

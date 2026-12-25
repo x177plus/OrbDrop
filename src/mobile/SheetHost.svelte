@@ -3,6 +3,8 @@
   import PairSheet from "./sheets/PairSheet.svelte";
   import PairInviteSheet from "./sheets/PairInviteSheet.svelte";
   import LinkRequestSheet from "./sheets/LinkRequestSheet.svelte";
+  import ClipboardSyncRequestSheet from "./sheets/ClipboardSyncRequestSheet.svelte";
+  import ClipboardSyncSheet from "./sheets/ClipboardSyncSheet.svelte";
   import AddDeviceSheet from "./sheets/AddDeviceSheet.svelte";
   import DeviceActionsSheet from "./sheets/DeviceActionsSheet.svelte";
   import RemarkDeviceSheet from "./sheets/RemarkDeviceSheet.svelte";
@@ -38,6 +40,10 @@
   <PairInviteSheet {onClose} />
 {:else if sheet.kind === "linkRequest"}
   <LinkRequestSheet {onClose} />
+{:else if sheet.kind === "clipboardSyncRequest"}
+  <ClipboardSyncRequestSheet {onClose} />
+{:else if sheet.kind === "clipboardSync"}
+  <ClipboardSyncSheet {onClose} />
 {:else if sheet.kind === "addDevice"}
   <AddDeviceSheet {onClose} />
 {:else if sheet.kind === "deviceActions"}

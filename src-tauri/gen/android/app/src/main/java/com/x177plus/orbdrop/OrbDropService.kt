@@ -109,6 +109,8 @@ class OrbDropService : Service() {
     handler.removeCallbacks(watchdog)
     unwatchWifi()
     releaseLocks()
+    // 用户关掉「后台保持在线」时 stopService 会走到这里；显式移除前台通知，避免残留。
+    stopForeground(STOP_FOREGROUND_REMOVE)
     super.onDestroy()
   }
 
@@ -286,7 +288,9 @@ class OrbDropService : Service() {
       .setContentTitle(getString(R.string.notif_keepalive_title))
       .setContentText(getString(R.string.notif_keepalive_text))
       .setContentIntent(pending)
-      .setOngoing(true)
+      // Android 13+：不再强制常驻，用户可以滑掉这条通知，前台服务继续在后台运行。
+      // Android 12 及以下没有这个能力，仍保持 ongoing（否则通知可以被移除但服务状态不确定）。
+      .setOngoing(Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU)
       .setShowWhen(false)
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .build()
@@ -305,18 +309,48 @@ class OrbDropService : Service() {
     private const val CHANNEL_ID = "orbdrop.keepalive"
     private const val NOTIFICATION_ID = 1701
 
+    /** 用户设置「后台保持在线」的本地镜像（默认开），供 Activity 冷启动时即时判断是否起服务。 */
+    private const val PREFS = "orbdrop_keepalive"
+    private const val KEY_ENABLED = "enabled"
+
     /** 冻结看门狗（[watchdog]）：一拍多久、间隔超出多少算"中间没跑"。 */
     private const val WATCHDOG_INTERVAL_MS = 60_000L
     private const val WATCHDOG_TRIP_MS = 180_000L
 
+    /** 是否开启「后台保持在线」（默认开；老安装没有这个偏好时按开读）。 */
+    fun isEnabled(context: Context): Boolean {
+      return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getBoolean(KEY_ENABLED, true)
+    }
+
     /** 起服务（幂等：重复调不会叠出第二条通知）。由 `MainActivity.onCreate` 调用。 */
     fun start(context: Context) {
+      if (!isEnabled(context)) return
       val intent = Intent(context, OrbDropService::class.java)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         context.startForegroundService(intent)
       } else {
         context.startService(intent)
       }
+    }
+
+    /** 停服务（关闭「后台保持在线」时调用；会移除常驻通知并释放两把 Wi-Fi 锁）。 */
+    fun stop(context: Context) {
+      context.stopService(Intent(context, OrbDropService::class.java))
+    }
+
+    /**
+     * 设置「后台保持在线」：写本地镜像并立即起停服务。
+     *
+     * Rust 的 `Config::keepalive_enabled` 是持久化的真值；这个偏好只是冷启动判断用的镜像，
+     * 让下次冷启动在 Tauri 初始化前就能决定要不要起前台服务（避免通知闪一下再被停掉）。
+     */
+    fun setEnabled(context: Context, enabled: Boolean) {
+      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean(KEY_ENABLED, enabled)
+        .apply()
+      if (enabled) start(context) else stop(context)
     }
   }
 }

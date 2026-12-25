@@ -25,6 +25,15 @@ pub fn is_tray_hidden() -> bool {
     TRAY_HIDDEN.load(Ordering::SeqCst)
 }
 
+/// 标注/取消“窗口是主动隐藏的”（macOS `⌘W` 的 CloseRequested 路径用）。
+///
+/// `WindowEvent::CloseRequested` 回调拿到的是 `tauri::Window` 而不是 `WebviewWindow`，
+/// 不能直接走 `hide_for_tray`；先置标记再 `hide()`，失败时回滚，避免看门狗 2 秒后把
+/// 用户刚用 `⌘W` 隐藏的窗口重新叫回来。
+pub fn mark_tray_hidden(hidden: bool) {
+    TRAY_HIDDEN.store(hidden, Ordering::SeqCst);
+}
+
 /// 把主窗口隐藏到托盘（纯托盘模式的启动与收起路径）。
 ///
 /// 先置隐藏标记再 `hide()`，避免看门狗在两步之间把窗口叫回来；`hide()` 失败时回滚标记。

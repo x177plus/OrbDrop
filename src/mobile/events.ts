@@ -253,6 +253,45 @@ export const ready: Promise<void> = (async () => {
     }
   });
 
+  // 剪贴板同步申请（与长连接请求同一套：别人发来的当场开底板，结果回 toast）。
+  await listen<{ requestId: string; peerId: string; peerName: string }>("clipboard://request", (ev) => {
+    const p = ev.payload;
+    store.noteClipboardSyncRequest({
+      requestId: p.requestId,
+      peerId: p.peerId,
+      peerName: peerShortName(p.peerId, p.peerName),
+    });
+    store.toast(t("「{name}」申请开启剪贴板同步", { name: peerShortName(p.peerId, p.peerName) }), "clipboard");
+  });
+
+  await listen<{ requestId: string; reason?: string | null }>("clipboard://request_closed", (ev) => {
+    const { requestId, reason } = ev.payload;
+    const wasOpen = store.incomingClipboardSyncRequest()?.requestId === requestId;
+    store.dropClipboardSyncRequest(requestId);
+    if (wasOpen) {
+      store.toast(
+        t("剪贴板同步申请已作废：{reason}", { reason: reason ?? t("超时未处理") }),
+        "x",
+      );
+    }
+  });
+
+  await listen<{ requestId: string; peerId: string; outcome: string; reason?: string | null }>(
+    "clipboard://request_result",
+    (ev) => {
+      const { peerId, outcome, reason } = ev.payload;
+      const name = peerShortName(peerId);
+      if (outcome === "granted") {
+        store.toast(t("「{name}」已同意：剪贴板同步已开启", { name }));
+      } else {
+        store.toast(
+          t("「{name}」没有同意剪贴板同步：{reason}", { name, reason: reason ?? t("对方拒绝") }),
+          "x",
+        );
+      }
+    },
+  );
+
   // 一条消息直连不通、也没有可用的中转（F-106）：**别静默** —— 消息照既有语义排队等它上线，
   // 这里只把"为什么没反应"说出来（桌面端是会话头上一行可关的小字，移动端没有那一层，
   // 走全局提示条。文案两端共用 `undeliverableText`，别各写一份）。

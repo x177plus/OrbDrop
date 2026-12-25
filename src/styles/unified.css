@@ -385,6 +385,7 @@
   gap: var(--list-row-gap);
   padding: var(--list-row-pad-y) var(--list-row-pad-x);
   text-align: left;
+  cursor: pointer;
   transition: background 0.14s ease;
 }
  .ua-convo:hover { background: var(--fg-soft); }
@@ -400,6 +401,40 @@
 .ua-convo-side { flex: none; align-self: flex-start; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .ua-convo .ua-rowsub { color: var(--muted); }
 .ua-convo .ua-rowsub.is-draft { color: var(--accent-deep); }
+
+/* 剪贴板同步状态按钮（设备行名称右侧 / 会话标题状态胶囊右侧 / 会话行标题右侧）。 */
+.clip-sync-btn {
+  position: relative;
+  flex: none;
+  width: 19px;
+  height: 19px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.clip-sync-btn::before { content: ""; position: absolute; inset: -10px; }
+.clip-sync-btn .ic { width: 12px; height: 12px; }
+.clip-sync-btn:hover { background: var(--fg-soft); color: var(--fg); }
+.clip-sync-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 状态只用按钮底色/图标颜色表达，不再叠一颗绿点（和长连接绿点重复）。 */
+.clip-sync-btn.is-on { color: var(--accent-deep); background: var(--accent-soft); }
+.clip-sync-btn.is-requesting { color: var(--warn-deep); background: var(--warn-soft); }
+.clip-sync-btn.is-incoming { color: var(--accent); background: var(--accent-soft); }
+.clip-sync-btn.is-confirm { color: var(--danger-deep); background: var(--danger-soft); }
+.ua-chatsub { gap: 6px; }
+.clip-manage-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.clip-manage-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line-soft); }
+.clip-manage-row:first-child { border-top: 0; }
+.clip-manage-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.clip-manage-name { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clip-manage-state { font-size: var(--fs-caption); color: var(--muted); }
+.clip-manage-acts { flex: none; display: flex; gap: 6px; }
+.clip-manage-empty { margin: 12px 0; font-size: var(--fs-sm); color: var(--muted); }
 .ua-unread {
   flex: none;
   min-width: 18px;

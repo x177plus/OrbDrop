@@ -11,6 +11,8 @@ pub mod chat;
 pub mod chat_export;
 /// 系统剪贴板（安卓上的写剪贴板；桌面端没有这条命令，见模块注释）。
 pub mod clipboard;
+/// 长连接设备之间的剪贴板同步（申请制、当前文本/图片、不存历史）。
+pub mod clipboard_sync;
 pub mod config;
 pub mod credential;
 pub mod discover;
@@ -1550,6 +1552,7 @@ fn block_peer_impl(state: &Arc<AppState>, peer_id: &str) -> Result<(), String> {
             blocked_at: String::new(),
         });
         config.peers.retain(|p| p.id != id);
+        config.clipboard_sync_peers.retain(|p| p != &id);
         config.known_peers.remove(&id);
         config.observed_fingerprints.remove(&id);
         config.relay_links.remove(&id);
@@ -1569,6 +1572,7 @@ fn block_peer_impl(state: &Arc<AppState>, peer_id: &str) -> Result<(), String> {
     state.purge_blocked_peer_runtime(&id);
     crate::pair::cancel_peer_invites(state, &id, "对方已被拉黑");
     crate::link::cancel_incoming_for_peer(state, &id, "对方已被拉黑");
+    crate::clipboard_sync::forget_peer(state, &id);
     let pending_invites: Vec<String> = state
         .push
         .inbound
@@ -1932,7 +1936,12 @@ fn disconnect_peer(peer_id: String, state: State<'_, Arc<AppState>>) -> Result<(
     }
     state.ws.pause(&peer_id);
     state.set_link_intent(&peer_id, LinkIntent::Paused);
+    // `ws.pause` 会直接 abort 拨号任务（来不及走会话收尾），这里显式清理剪贴板同步的
+    // 待处理申请与去重基线，避免旧的“对方正在申请”把下一次申请挡住。
+    crate::clipboard_sync::on_link_down(&state, &peer_id);
     state.emit_devices_changed();
+    // 立刻告诉对端（失败由 WS 心跳兜底）：对端不用等 90 秒才发现这条链路没了。
+    crate::link::notify_peer_paused(state.inner(), &peer_id);
     Ok(())
 }
 
@@ -5756,14 +5765,27 @@ pub fn run() {
     // 见 `notify::set_ui_alive`。这里只记账，判断在发通知那一步。
     #[cfg(mobile)]
     let builder = builder.on_window_event(|_window, event| match event {
-        tauri::WindowEvent::Destroyed => notify::set_ui_alive(false),
-        // 界面又回来了（换配置重建、从最近任务点回来）：通知这条路跟着恢复。
+        tauri::WindowEvent::Destroyed => {
+            notify::set_ui_alive(false);
+            crate::clipboard_sync::set_mobile_foreground(false);
+        }
+        tauri::WindowEvent::Suspended => {
+            // 安卓切到后台：暂停剪贴板轮询（后台读也会被系统拒绝，只会刷日志/耗电）。
+            crate::clipboard_sync::set_mobile_foreground(false);
+        }
+        // 界面又回来了（换配置重建、从最近任务点回来）：通知/剪贴板这条路跟着恢复。
         tauri::WindowEvent::Resumed => {
             notify::set_ui_alive(true);
+            crate::clipboard_sync::set_mobile_foreground(true);
             // 回到前台：更新调度器按"距上次成功 ≥1 小时"决定要不要复查。
             if !config::measure_mode() {
                 update::wake();
             }
+        }
+        tauri::WindowEvent::Focused(true) => {
+            // 窗口拿到焦点说明界面确实在：补一次存活标记，防止 Activity 重建路径漏掉 Resumed。
+            notify::set_ui_alive(true);
+            crate::clipboard_sync::set_mobile_foreground(true);
         }
         _ => {}
     });
@@ -5775,7 +5797,13 @@ pub fn run() {
     let builder = builder.on_window_event(|window, event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
-            let _ = window.hide();
+            // 与纯托盘模式共用“主动隐藏”标记，否则看门狗每 2 秒会把刚用 ⌘W 隐藏的
+            // 窗口重新 raise 回来（macos.md §2 的“⌘W 只隐藏”就失效了）。
+            crate::orb_window::mark_tray_hidden(true);
+            if let Err(e) = window.hide() {
+                crate::orb_window::mark_tray_hidden(false);
+                warn!("macOS 关窗隐藏失败: {e}");
+            }
         }
     });
 
@@ -5851,6 +5879,12 @@ pub fn run() {
             accept_link_request,
             reject_link_request,
             cancel_link_request,
+            clipboard_sync::clipboard_sync_snapshot,
+            clipboard_sync::clipboard_sync_request,
+            clipboard_sync::clipboard_sync_accept,
+            clipboard_sync::clipboard_sync_reject,
+            clipboard_sync::clipboard_sync_cancel,
+            clipboard_sync::clipboard_sync_disable,
             wipe_credentials,
             #[cfg(desktop)]
             fs_browse::fs_drives,
@@ -5951,6 +5985,10 @@ pub fn run() {
             system_settings::keepalive_guided,
             #[cfg(mobile)]
             system_settings::mark_keepalive_guided,
+            #[cfg(mobile)]
+            system_settings::keepalive_enabled,
+            #[cfg(mobile)]
+            system_settings::set_keepalive_enabled,
             // 底板遮罩打开时窗口底色（状态栏露出的那一层）一起变暗 —— 见 `sheet_scrim`。
             #[cfg(mobile)]
             sheet_scrim::set_sheet_scrim,
@@ -6050,6 +6088,11 @@ pub fn run() {
                 info!("测量模式：隔离后台任务（自动更新/发现/镜像/快捷键/粘贴清理均跳过）");
             } else {
                 update::init(app.handle());
+            }
+
+            // 剪贴板同步轮询（只读/写系统剪贴板，不落盘内容）；测量模式不启动。
+            if !config::measure_mode() {
+                crate::clipboard_sync::start_watcher(state_arc.inner().clone());
             }
 
             // 透明无边框窗口在 Win11 上会带一条系统绘制的 1px 边框（沿 OS 圆角露在面板外，

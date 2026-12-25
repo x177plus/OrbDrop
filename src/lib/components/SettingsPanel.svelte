@@ -13,7 +13,8 @@
   import ShortcutRecorder from '$lib/components/ShortcutRecorder.svelte';
   import { openProjectGitHub, openProjectWebsite } from '$lib/project';
   import { getSettings, loadSettings, updateSettings } from '$lib/stores/settings.svelte';
-  import { getBlockedDevices, loadDevices } from '$lib/stores/devices.svelte';
+  import { getBlockedDevices, getDevices, loadDevices } from '$lib/stores/devices.svelte';
+  import { clipboardSyncState } from '$lib/stores/clipboardSync.svelte';
     import {
     getLocalSendStatus,
     localSendStatusView,
@@ -73,12 +74,14 @@
     onClose,
     onToast,
     onOpenBlockedDevices,
+    onOpenClipboardSync,
   }: {
     open?: boolean;
     embedded?: boolean;
     onClose: () => void;
     onToast: (msg: string) => void;
     onOpenBlockedDevices: () => void;
+    onOpenClipboardSync?: () => void;
   } = $props();
 
   // Local form state
@@ -219,6 +222,8 @@
   let wipeArmed = $state(false);
   let wiping = $state(false);
   const blocked = $derived(getBlockedDevices());
+  const clipPeers = $derived(getDevices().filter((d) => d.transport !== 'localsend' && d.paired && d.connected));
+  const clipOn = $derived(clipPeers.filter((d) => clipboardSyncState(d.id) !== 'off').length);
   /** 「检查更新」这颗按钮按住期间（后端在跑，事件会先把状态推过来）。 */
   let checking = $state(false);
 
@@ -1195,6 +1200,19 @@
     <!-- svelte-ignore a11y_label_has_associated_control -->
     </div>
     </div>
+    {#if clipPeers.length > 0}
+    <div class="ua-set-sec ua-set-sec-gap">
+    <div class="ua-set-card">
+      <button class="field ua-set-link" type="button" onclick={() => onOpenClipboardSync?.()}>
+        <span class="ua-set-link-label">{t('剪贴板同步')}</span>
+        <span class="ua-set-link-side">
+          <span class="ua-set-link-meta">{t('{n} 台进行中', { n: clipOn })}</span>
+          <span class="ua-set-link-chev" aria-hidden="true"><Icon name="chev" /></span>
+        </span>
+      </button>
+    </div>
+    </div>
+    {/if}
     {#if blocked.length > 0}
     <div class="ua-set-sec ua-set-sec-gap">
     <div class="ua-set-card">

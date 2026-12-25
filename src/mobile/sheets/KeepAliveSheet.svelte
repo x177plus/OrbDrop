@@ -23,6 +23,8 @@
 
   let keepAlive = $state<KeepAliveState | null>(null);
   let notify = $state<NotifyState | null>(null);
+  let keepAliveEnabled = $state(true);
+  let keepAliveBusy = $state(false);
 
   /** 读回两层状态。能读的只有这两样（见上），读不到就保持上一次的值。 */
   async function refresh(): Promise<void> {
@@ -35,6 +37,33 @@
       notify = await api.notificationState();
     } catch (e) {
       store.failed(t("读取通知状态"), e);
+    }
+    try {
+      keepAliveEnabled = await api.keepAliveEnabled();
+    } catch (e) {
+      store.failed(t("读取后台保持在线状态"), e);
+    }
+  }
+
+  async function toggleKeepAlive(next: boolean): Promise<void> {
+    if (keepAliveBusy) return;
+    const previous = keepAliveEnabled;
+    keepAliveEnabled = next;
+    keepAliveBusy = true;
+    try {
+      const actual = await api.setKeepAliveEnabled(next);
+      keepAliveEnabled = actual;
+      store.toast(
+        actual
+          ? t("后台保持在线已开启")
+          : t("后台保持在线已关闭，应用退到后台后无法接收消息"),
+        "check",
+      );
+    } catch (e) {
+      keepAliveEnabled = previous;
+      store.failed(t("切换后台保持在线"), e);
+    } finally {
+      keepAliveBusy = false;
     }
   }
 
@@ -119,6 +148,26 @@
   <div class="sec">
     <div class="sec-label"><span>{t("后台保活")}</span></div>
     <div class="card gcard">
+      <div class="srow">
+        <div class="srow-top">
+          <label class="slabel" for="mKeepAliveEnabled">{t("后台保持在线")}</label>
+          <label class="switch">
+            <input
+              id="mKeepAliveEnabled"
+              type="checkbox"
+              checked={keepAliveEnabled}
+              disabled={keepAliveBusy}
+              aria-label={t("后台保持在线")}
+              onchange={(e: Event) => void toggleKeepAlive((e.currentTarget as HTMLInputElement).checked)}
+            />
+            <span class="track"></span>
+          </label>
+        </div>
+        <p class="shelp">
+          {t("打开：用前台服务保持后台在线，通知栏会有一条「保持互联」通知（Android 13 及以上可以滑掉它，服务继续运行）；关闭：不显示常驻通知，但应用退到后台后无法保证还能收到消息（只有打开应用时在线）。")}
+        </p>
+      </div>
+
       <div class="srow">
         <div class="srow-top">
           <span class="slabel">{t("电池优化白名单")}</span>

@@ -5,6 +5,7 @@
   import { t, setLanguagePreference, adoptLanguagePreference, normalizePreference, type Locale } from "$lib/i18n.svelte";
   import type { AppSettings, KeepAliveState, RelayTraffic } from "$lib/types";
   import * as devices from "$lib/stores/devices.svelte";
+  import { clipboardSyncState } from "$lib/stores/clipboardSync.svelte";
   import {
     getLocalSendStatus,
     localSendStatusView,
@@ -136,6 +137,8 @@
   let wipeArmed = $state(false);
   let wiping = $state(false);
   const blocked = $derived(devices.getBlockedDevices());
+  const clipPeers = $derived(devices.getDevices().filter((d) => d.transport !== "localsend" && d.paired && d.connected));
+  const clipOn = $derived(clipPeers.filter((d) => clipboardSyncState(d.id) !== "off").length);
 
   /** 展开二次确认后把末屏滚到底，避免新增的「取消 / 确认清空」被底部标签栏挡住。 */
   async function armWipe(): Promise<void> {
@@ -930,6 +933,25 @@
       </div>
     </div>
 
+    {#if clipPeers.length > 0}
+      <div class="sec ua-set-sec-gap">
+        <div class="card gcard">
+          <button
+            class="srow srow-link"
+            type="button"
+            onclick={() => store.openSheet({ kind: "clipboardSync" })}
+          >
+            <span class="srow-top">
+              <span class="slabel">{t("剪贴板同步")}</span>
+              <span class="srow-link-side">
+                <span class="srow-link-meta">{t("{n} 台进行中", { n: clipOn })}</span>
+                <span class="srow-chev" aria-hidden="true"><Icon name="chev" /></span>
+              </span>
+            </span>
+          </button>
+        </div>
+      </div>
+    {/if}
     {#if blocked.length > 0}
       <div class="sec ua-set-sec-gap">
         <div class="card gcard">

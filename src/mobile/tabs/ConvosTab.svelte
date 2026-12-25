@@ -8,6 +8,7 @@
   import ChatSearchPanel from "$lib/components/ChatSearchPanel.svelte";
   import EmptyState from "$lib/components/EmptyState.svelte";
   import GroupInviteCard from "$lib/components/GroupInviteCard.svelte";
+  import ClipboardSyncButton from "$lib/components/ClipboardSyncButton.svelte";
   import { t } from "$lib/i18n.svelte";
   import { LIST_PAGE_SIZE } from "$lib/listPage";
   import { createSectionSearch } from "$lib/sectionSearch.svelte";
@@ -166,12 +167,13 @@
           {@const localSend = isLocalSendConvo(row)}
           {@const offline = isOfflineConvo(row)}
           {@const avatarTone = convoAvatarTone(row)}
-          <button
+          <div
             class="convo"
             class:bc={row.mode === "broadcast"}
             class:is-offline={offline}
             class:is-pressing={pressingKey === row.key}
-            type="button"
+            role="button"
+            tabindex="0"
             onpointerdown={(e) => startConvoPress(e, row.key)}
             onpointermove={(e) => convoPress.move(e)}
             onpointerup={endConvoPress}
@@ -179,6 +181,13 @@
             onpointerleave={endConvoPress}
             oncontextmenu={(e) => e.preventDefault()}
             onclick={(e) => openConvo(e, row.key, row.label)}
+            onkeydown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault();
+              e.stopPropagation();
+              store.navigateChat(row.key);
+            }}
           >
             {#if row.mode === "broadcast"}
               <span class="av bc"><Icon name="bc" /></span>
@@ -194,6 +203,13 @@
                   title={offline ? `${row.label} · ${t("离线")}` : row.label}
                 >{row.label}</span>
                 {#if offline}<span class="sr-only">{t("离线")}</span>{/if}
+                {#if row.mode === "direct"}
+                  <ClipboardSyncButton
+                    peerId={row.key.slice(4)}
+                    mobile
+                    onToast={(msg) => store.toast(msg)}
+                  />
+                {/if}
               </span>
               <span class="cv-bottom">
                 <span class="cv-prev" class:is-draft={row.draft}>{row.sub}</span>
@@ -217,7 +233,7 @@
                 {/if}
               </span>
             {/if}
-          </button>
+          </div>
         {/each}
         {#if remainingRows > 0}
           <div class="list-more">

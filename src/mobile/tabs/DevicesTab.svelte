@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import Icon from "$lib/components/Icon.svelte";
+  import ClipboardSyncButton from "$lib/components/ClipboardSyncButton.svelte";
   import EmptyState from "$lib/components/EmptyState.svelte";
   import ConnectionHelp from "$lib/components/ConnectionHelp.svelte";
   import SectionSearchButton from "$lib/components/SectionSearchButton.svelte";
@@ -391,6 +392,7 @@
                   class="dname"
                   title={d.online ? devices.deviceDisplayName(d) : `${devices.deviceDisplayName(d)} · ${t("离线")}`}
                 >{devices.deviceDisplayName(d)}</span>
+                <ClipboardSyncButton peerId={d.id} mobile onToast={(msg) => store.toast(msg)} />
               </span>
               <span class="dmeta">
                 <!-- 第二行：地址 + LocalSend 协议徽标 + 交互状态胶囊（靠右）。

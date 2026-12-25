@@ -23,6 +23,9 @@ html.lgap .btn > * + * { margin-left: calc(7 * var(--u)); }
 html.lgap .btn-row > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .chip > * + * { margin-left: calc(6 * var(--u)); }
 html.lgap .convo > * + * { margin-left: calc(11 * var(--u)); }
+html.lgap .clip-manage-list > * + * { margin-top: calc(8 * var(--u)); }
+html.lgap .clip-manage-row > * + * { margin-left: calc(10 * var(--u)); }
+html.lgap .clip-manage-acts > * + * { margin-left: calc(6 * var(--u)); }
 html.lgap .cv-side > * + * { margin-top: calc(4 * var(--u)); }
 html.lgap .cv-chip > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .cv-bottom > * + * { margin-left: calc(6 * var(--u)); }
@@ -83,6 +86,7 @@ html.lgap .d-share-summary > * + * { margin-left: calc(3 * var(--u)); }
 html.lgap .drow > * + * { margin-left: calc(11 * var(--u)); }
 html.lgap .state-chip > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .dacts > * + * { margin-left: calc(4 * var(--u)); }
+html.lgap .srow-actions > * + * { margin-left: calc(8 * var(--u)); }
 html.lgap .srow-link-side > * + * { margin-left: calc(6 * var(--u)); }
 html.lgap .blocked-row > * + * { margin-left: calc(10 * var(--u)); }
 html.lgap .sver-meta > * + * { margin-left: calc(8 * var(--u)); }
@@ -148,42 +152,42 @@ html.lgap .ms-list-scoped { margin: 0 calc(-2 * var(--u)); }
  *   · 第 219 行 `.autosave-bar` 下的 `.autosave-bar .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
  *   · 第 228 行 `.sec-label`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
  *   · 第 444 行 `.convo` 下的 `.convo-body .pick-list` 自带 `margin: 0 calc(-4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 633 行 `.chat-quote` 下的 `.chat-quote-draft` 自带 `margin: calc(8 * var(--u)) calc(12 * var(--u)) 0`（设计值，下面会原样再声明一遍保住它）
- *   · 第 742 行 `.rc-list`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 1052 行 `.lrow` 下的 `.lrow-ghost` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 1057 行 `.lname-row` 下的 `.lname-row .ro-tag` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
- *   · 第 1170 行 `.hist-meta`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 1183 行 `.perm-acts`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 1327 行 `.node` 下的 `.node .fmeta .t-time,
+ *   · 第 667 行 `.chat-quote` 下的 `.chat-quote-draft` 自带 `margin: calc(8 * var(--u)) calc(12 * var(--u)) 0`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 776 行 `.rc-list`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 1086 行 `.lrow` 下的 `.lrow-ghost` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1091 行 `.lname-row` 下的 `.lname-row .ro-tag` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1204 行 `.hist-meta`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 1217 行 `.perm-acts`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 1361 行 `.node` 下的 `.node .fmeta .t-time,
 .node .fmeta .t-date` 自带 `margin-left: calc(5 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1327 行 `.node` 下的 `.node .fmeta` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1327 行 `.node` 下的 `.node .fmeta .t-time,
+ *   · 第 1361 行 `.node` 下的 `.node .fmeta` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1361 行 `.node` 下的 `.node .fmeta .t-time,
 .node .fmeta .t-date` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
- *   · 第 1327 行 `.node` 下的 `.node.root .fmeta` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
- *   · 第 1327 行 `.node` 下的 `.node.tree-err .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1354 行 `.node .fmain` 下的 `.node .fmeta .t-time,
+ *   · 第 1361 行 `.node` 下的 `.node.root .fmeta` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1361 行 `.node` 下的 `.node.tree-err .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1388 行 `.node .fmain` 下的 `.node .fmeta .t-time,
 .node .fmeta .t-date` 自带 `margin-left: calc(5 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1354 行 `.node .fmain` 下的 `.node .fmeta` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1354 行 `.node .fmain` 下的 `.node .fmeta .t-time,
+ *   · 第 1388 行 `.node .fmain` 下的 `.node .fmeta` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1388 行 `.node .fmain` 下的 `.node .fmeta .t-time,
 .node .fmeta .t-date` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
- *   · 第 1354 行 `.node .fmain` 下的 `.node.root .fmeta` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
- *   · 第 1354 行 `.node .fmain` 下的 `.node.tree-err .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1356 行 `.node .fmeta` 下的 `.node .fmeta .t-time,
+ *   · 第 1388 行 `.node .fmain` 下的 `.node.root .fmeta` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1388 行 `.node .fmain` 下的 `.node.tree-err .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1390 行 `.node .fmeta` 下的 `.node .fmeta .t-time,
 .node .fmeta .t-date` 自带 `margin-left: calc(5 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1356 行 `.node .fmeta` 下的 `.node .fmeta .t-time,
+ *   · 第 1390 行 `.node .fmeta` 下的 `.node .fmeta .t-time,
 .node .fmeta .t-date` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
- *   · 第 1356 行 `.node .fmeta` 下的 `.node.root .fmeta` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
- *   · 第 1356 行 `.node .fmeta` 下的 `.node.tree-err .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1373 行 `.dcard` 下的 `.dcard .local-switch` 自带 `margin-left: calc(2 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1514 行 `.srow-top`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 1559 行 `.danger-actions`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
- *   · 第 1622 行 `.radio` 下的 `.radio input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 1693 行 `.sheet-body.convo-body` 下的 `.convo-body .pick-list` 自带 `margin: 0 calc(-4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1725 行 `.ms-label`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 1736 行 `.ms-list` 下的 `.ms-list-scoped` 自带 `margin: 0 calc(-2 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1767 行 `.ms-summary`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 1789 行 `.conn-help` 下的 `.conn-help-steps` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 1792 行 `.conn-help-head`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 1812 行 `.mode-opt` 下的 `.mode-opt input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 1870 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1390 行 `.node .fmeta` 下的 `.node.root .fmeta` 自带 `margin-left: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1390 行 `.node .fmeta` 下的 `.node.tree-err .btn` 自带 `margin-left: auto`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1407 行 `.dcard` 下的 `.dcard .local-switch` 自带 `margin-left: calc(2 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1548 行 `.srow-top`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1594 行 `.danger-actions`：换行容器，走"容器负外边距 + 子项外边距"（行/列间距都有）
+ *   · 第 1657 行 `.radio` 下的 `.radio input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1728 行 `.sheet-body.convo-body` 下的 `.convo-body .pick-list` 自带 `margin: 0 calc(-4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1760 行 `.ms-label`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1771 行 `.ms-list` 下的 `.ms-list-scoped` 自带 `margin: 0 calc(-2 * var(--u))`（设计值，下面会原样再声明一遍保住它）
+ *   · 第 1802 行 `.ms-summary`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1824 行 `.conn-help` 下的 `.conn-help-steps` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1827 行 `.conn-help-head`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1847 行 `.mode-opt` 下的 `.mode-opt input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1905 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
  */

@@ -8,6 +8,7 @@
   import ChatSearchPanel from '$lib/components/ChatSearchPanel.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import GroupInviteCard from '$lib/components/GroupInviteCard.svelte';
+  import ClipboardSyncButton from '$lib/components/ClipboardSyncButton.svelte';
   import { t } from '$lib/i18n.svelte';
   import { roving } from '$lib/roving';
   import { LIST_PAGE_SIZE, focusAfterMore } from '$lib/listPage';
@@ -143,13 +144,20 @@
           {@const localSend = isLocalSendConvo(row)}
           {@const offline = isOfflineConvo(row)}
           {@const avatarTone = convoAvatarTone(row)}
-          <button
+          <div
             class="ua-convo"
             class:is-offline={offline}
-            type="button"
+            role="button"
             tabindex="-1"
             data-roving-row
             onclick={() => chat.openConversation(row.key)}
+            onkeydown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key !== 'Enter' && e.key !== ' ') return;
+              e.preventDefault();
+              e.stopPropagation();
+              chat.openConversation(row.key);
+            }}
             oncontextmenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -170,6 +178,14 @@
               <span class="ua-convo-top">
                 <span class="ua-rowtitle" title={offline ? `${row.label} · ${t('离线')}` : row.label}>{row.label}</span>
                 {#if offline}<span class="sr-only">{t('离线')}</span>{/if}
+                {#if row.mode === 'direct'}
+                  <ClipboardSyncButton
+                    peerId={row.key.slice(4)}
+                    onToast={(msg) => {
+                      document.dispatchEvent(new CustomEvent('od:toast', { detail: msg }));
+                    }}
+                  />
+                {/if}
               </span>
               <span class="ua-convo-sub">
                 <span class="ua-rowsub" class:is-draft={row.draft}>{row.sub}</span>
@@ -190,7 +206,7 @@
                 <span class="ua-unread num">{row.unread > 99 ? '99+' : row.unread}</span>
               {/if}
             </span>
-          </button>
+          </div>
         {/each}
         {#if remainingRows > 0}
           <div class="list-more">

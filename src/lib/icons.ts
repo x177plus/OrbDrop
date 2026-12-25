@@ -695,6 +695,14 @@ export const ICONS = {
       }
     ]
   },
+  "clipboard": {
+    "viewBox": "0 0 24 24",
+    "prims": [
+      { "tag": "rect", "attrs": { "x": "5", "y": "5", "width": "14", "height": "15.5", "rx": "2.8" } },
+      { "tag": "rect", "attrs": { "x": "8.5", "y": "3", "width": "7", "height": "4", "rx": "1.6" } },
+      { "tag": "path", "attrs": { "d": "M9 11.5h6M9 15h4" } }
+    ]
+  },
   "globe": {
     "viewBox": "0 0 24 24",
     "prims": [

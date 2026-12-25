@@ -1,8 +1,10 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
+use tokio::time::interval;
 use tracing::{debug, error, info, warn};
 
 use crate::credential;
@@ -50,6 +52,7 @@ pub async fn run_inbound_session(
     let (tx_events, mut rx_events) = mpsc::channel::<WsEvent>(crate::ws::EVENT_QUEUE_CAPACITY);
     let gen = state.ws.register(&peer_id, tx_events);
     state.emit_devices_changed();
+    crate::clipboard_sync::on_link_up(&state, &peer_id);
     // 链路上来了：把上一次没送出去的「已读」补一次（回执丢了，对端那条消息就永远只是「已送达」）。
     crate::chat::flush_read_receipt(&state, &peer_id);
     // 也是"对端现在收得到"这个证据：排队等它的消息该发出去了（够不着时发的那些）。
@@ -60,8 +63,24 @@ pub async fn run_inbound_session(
     // 收完了 —— 链路刚建立就是问它的最好时机（见 `transfer::reconcile`）。
     crate::transfer::reconcile(&state, &peer_id);
 
+    let mut ping_interval = interval(crate::ws::WS_PING_INTERVAL);
+    // tokio::time::interval 的第一拍立即触发；先消费掉。
+    ping_interval.tick().await;
+    let mut missed = 0u32;
+
     loop {
         tokio::select! {
+            _ = ping_interval.tick() => {
+                if let Err(e) = sink.send(Message::Ping(Vec::new().into())).await {
+                    warn!(%peer_id, "inbound ping send: {e}");
+                    break;
+                }
+                missed += 1;
+                if missed >= crate::ws::WS_MAX_MISSED_PONGS {
+                    warn!(%peer_id, count = missed, "inbound WS heartbeat missed, closing");
+                    break;
+                }
+            }
             event = rx_events.recv() => {
                 let event = match event {
                     Some(e) => e,
@@ -78,12 +97,17 @@ pub async fn run_inbound_session(
             msg = stream.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
+                        missed = 0;
                         if let Ok(event) = serde_json::from_str::<WsEvent>(&text) {
                             // 回执不在这里处理：拒收那条回话由 `group::reject_text` 当场发出去。
                             let _ = handle_inbound(&state, &peer_id, event).await;
                         }
                     }
+                    Some(Ok(Message::Pong(_))) => {
+                        missed = 0;
+                    }
                     Some(Ok(Message::Ping(data))) => {
+                        missed = 0;
                         if sink.send(Message::Pong(data)).await.is_err() {
                             break;
                         }
@@ -102,7 +126,16 @@ pub async fn run_inbound_session(
         }
     }
 
+    // 正常收尾也发一帧 Close（超时保护）：对端能立刻把这一侧记为断开，而不是等它自己的心跳。
+    let _ = tokio::time::timeout(
+        Duration::from_millis(200),
+        sink.send(Message::Close(None)),
+    )
+    .await;
     state.ws.unregister(&peer_id, gen);
+    if !state.ws.has_connection(&peer_id) {
+        crate::clipboard_sync::on_link_down(&state, &peer_id);
+    }
     // 本机「断开」的暂停标记要留着（那说明"为什么现在没连着"），其余情况把这个状态交回给
     // 拨号循环（它 1s 内会写成重连中/待命）。
     if !state.ws.is_paused(&peer_id) {
@@ -731,6 +764,29 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
         } => {
             debug!(%group_id, %id, %peer_id, %reason, "inbound group text rejected");
             crate::group::on_group_text_rejected(state, peer_id, &group_id, &id, &reason);
+        }
+        WsEvent::ClipboardSyncRequest { request_id } => {
+            crate::clipboard_sync::handle_request(state, peer_id, &request_id).await;
+        }
+        WsEvent::ClipboardSyncResponse {
+            request_id,
+            accepted,
+            reason,
+        } => {
+            crate::clipboard_sync::handle_response(state, peer_id, &request_id, accepted, reason)
+                .await;
+        }
+        WsEvent::ClipboardSyncState { enabled } => {
+            crate::clipboard_sync::handle_state(state, peer_id, enabled).await;
+        }
+        WsEvent::ClipboardSyncData {
+            id,
+            kind,
+            text,
+            mime,
+            data,
+        } => {
+            crate::clipboard_sync::handle_data(state, peer_id, &id, &kind, text, mime, data).await;
         }
         // 推送对账（回执丢了怎么办）：对端在问它发出去的那几条邀请现在什么状态 ——
         // 按本机记录如实答（还拿着的 `waiting`、处理过的报结局、没见过的 `unknown`）。

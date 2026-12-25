@@ -69,11 +69,11 @@ const USAGE = `用法：node scripts/release.mjs [选项]
   --local              本机演练：不联网、不 push、不调 API，mirrors 指向本机镜像台
   --verify-only        只回读校验某个已发布的版本（全部清单地址 + 每个资产 URL），不构建、不 push、不调 API
   --skip-build         不构建，直接发布现有产物（本机演练、或刚手动构建过）
-  --macos-zip <文件>   随本版一起发布的 macOS 通用 .app zip（在 Mac 上用 npm run mac:artifact 生成）。
-                       不给时清单里就没有 macOS 产物，macOS 客户端会明确报「这一版没出包」。
-  --macos-dmg <文件>   随本版一起发布的 macOS 安装 DMG（同一个 mac:artifact 产物）。
-                       只上传到 Release 与本地 assets/，**不写进 update.json** —— 自更新只认
-                       --macos-zip；DMG 是给用户首次安装用的。
+  --macos-zip <文件>   macOS 通用 .app zip（在 Mac 上用 npm run mac:artifact 生成）。
+                       **正式发布必填**：不给就不允许发布，清单里必须有 macos-universal。
+  --macos-dmg <文件>   macOS 安装 DMG（同一个 mac:artifact 产物）。
+                       **正式发布必填**；只上传到 Release 与本地 assets/，**不写进 update.json**
+                       —— 自更新只认 --macos-zip，DMG 是给用户首次安装用的。
   --republish          同版本重发：复用已发布的 tag/Release，只把清单与各附件换成这次构建的
                        （给"版本号没变、但产物必须换掉"的补发用，比如发布后才发现的客户端缺陷）。
                        仓库里 tag 不动，所以 tag 指向的提交与 Release 附件会不一致 —— 见 docs/update.md
@@ -129,11 +129,23 @@ const VERIFY_ONLY = flag("--verify-only");
  *    Release 再建一个同 tag 的（它没有"删单个附件"这一步，而且这样也顺带释放配额）。
  */
 const REPUBLISH = flag("--republish");
-/** 可选：预先在 Mac 上构建好的 macOS 通用包 zip（见 `scripts/macos-artifact.mjs`）。 */
+/** 在 Mac 上构建好的 macOS 通用包 zip（见 `scripts/macos-artifact.mjs`）；正式发布必填。 */
 const MACOS_ZIP = opt("--macos-zip");
-/** 可选：同一个 mac:artifact 产出的 DMG；只随 Release 上传，不进 update.json。 */
+/** 同一个 mac:artifact 产出的 DMG；正式发布必填，只随 Release 上传，不进 update.json。 */
 const MACOS_DMG = opt("--macos-dmg");
 if (REPUBLISH && LOCAL) die("--republish 只在远端模式有意义", "本机演练直接覆盖本仓根目录的清单即可，不用它。");
+// 每次正式发版都必须带齐所有桌面端与移动端产物：macOS 不再允许缺席。
+if (!LOCAL && !VERIFY_ONLY) {
+  const missing = [];
+  if (!MACOS_ZIP) missing.push("--macos-zip");
+  if (!MACOS_DMG) missing.push("--macos-dmg");
+  if (missing.length) {
+    die(
+      `正式发布必须包含 macOS 端产物：缺少 ${missing.join("、")}`,
+      "在 Mac 或 GitHub Actions 的 macos.yml 里跑 npm run mac:artifact，拿到 .app.zip 与 .dmg 后随发布传入；Windows / macOS / Android 每个端都要发。",
+    );
+  }
+}
 // --verify-only 只读远端（清单 + 资产 URL），不需要 token，也不碰构建与 git。
 const tokens = LOCAL || VERIFY_ONLY ? null : requireRemoteConfig(cfg);
 const keyPath = requireSigningKey(cfg);
@@ -337,6 +349,9 @@ const desktop = {
 };
 // macOS 只发通用包（Apple Silicon + Intel 都能跑）；客户端先找本机架构键，再退 `macos-universal`。
 if (byKind.macos) desktop["macos-universal"] = entry(byKind.macos, { sig: byKind.macos.sig });
+if (!LOCAL && !byKind.macos) {
+  die("正式发布清单缺少 macOS 产物（macos-universal）", "每次发版必须包含 Windows / macOS / Android 全部端产物。");
+}
 const manifest = {
   version: ver.raw,
   versionCode: ver.code,
@@ -379,7 +394,7 @@ if (LOCAL) {
   await publishRemote(cfg, tokens, ver, tag, notes, branchOfRepo(cfg), uploadFiles);
   step("同步官网发布数据（OrbDrop-website）");
   try {
-    const synced = syncWebsiteRelease(manifest, cfg);
+    const synced = await syncWebsiteRelease(manifest, cfg);
     if (synced.status === "skipped") {
       warn(`跳过官网同步：${synced.reason}`);
       warn("  官网仓库就位后重新执行：npm run sync:website");
@@ -869,6 +884,20 @@ async function verifyRemote(cfg, ver) {
         `清单版本对不上：${url} 里是 ${json.version}，本次发布 ${ver.raw}`,
         `多半是 CDN 缓存，或 GitHub 的 \`latest\` 别名指到了别的 Release。\n${PUSHED_HINT}`,
       );
+    }
+    // 清单必须包含每一次发版的全部平台档位；缺一个端都不能算发布完成。
+    for (const [table, key, label] of [
+      ["desktop", "windows-x86_64", "Windows 桌面端"],
+      ["desktop", "macos-universal", "macOS 通用包"],
+      ["android", "universal", "Android 通用包"],
+      ["android", "arm64-v8a", "Android arm64 包"],
+    ]) {
+      if (!json[table]?.[key]) {
+        die(
+          `发布清单缺少 ${label}（${table}.${key}）：${url}`,
+          "每次发版必须包含 Windows / macOS / Android 全部端产物。",
+        );
+      }
     }
     for (const table of ["desktop", "android"]) {
       for (const art of Object.values(json[table] ?? {})) {

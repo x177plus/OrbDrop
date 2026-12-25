@@ -333,6 +333,32 @@ pub enum WsEvent {
         #[serde(default)]
         reason: String,
     },
+    /// 剪贴板同步：发起方 → 对端，申请开启（对端弹通知，接受/拒绝后可持久生效）。
+    ClipboardSyncRequest {
+        request_id: String,
+    },
+    /// 剪贴板同步：接收方 → 发起方，对这次申请的决定。
+    ClipboardSyncResponse {
+        request_id: String,
+        accepted: bool,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// 剪贴板同步：一方关闭/清除同意（或链路建立时对账）。收到 false 会清掉本机对它的同意。
+    ClipboardSyncState {
+        enabled: bool,
+    },
+    /// 剪贴板同步：当前这一份文本或图片（不落盘、不写历史）。`kind` = "text" | "image"。
+    ClipboardSyncData {
+        id: String,
+        kind: String,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        mime: Option<String>,
+        #[serde(default)]
+        data: Option<String>,
+    },
 }
 
 impl WsEvent {
@@ -359,6 +385,10 @@ impl WsEvent {
             WsEvent::GroupSyncPost { .. } => "group_sync_post",
             WsEvent::GroupAck { .. } => "group_ack",
             WsEvent::GroupTextRejected { .. } => "group_text_rejected",
+            WsEvent::ClipboardSyncRequest { .. } => "clipboard_sync_request",
+            WsEvent::ClipboardSyncResponse { .. } => "clipboard_sync_response",
+            WsEvent::ClipboardSyncState { .. } => "clipboard_sync_state",
+            WsEvent::ClipboardSyncData { .. } => "clipboard_sync_data",
         }
     }
 }
@@ -467,6 +497,14 @@ pub mod ui {
     pub const ORB_RECOVER: &str = "orb://recover";
     /// 本机「在线 / 离线」变了（面板右上角状态框）：界面更新那个框。载荷 `{ online: bool }`。
     pub const LOCAL_ONLINE: &str = "local://online";
+    /// 收到一条剪贴板同步申请（60 秒内接受/拒绝）。
+    pub const CLIPBOARD_REQUEST: &str = "clipboard://request";
+    /// 一条剪贴板同步申请作废（超时 / 对端撤回 / 链路断开）。
+    pub const CLIPBOARD_REQUEST_CLOSED: &str = "clipboard://request_closed";
+    /// 本机发起的剪贴板同步申请有结果：`outcome` = `granted` / `denied`。
+    pub const CLIPBOARD_REQUEST_RESULT: &str = "clipboard://request_result";
+    /// 某台设备的剪贴板同步状态变了（快照由前端重新拉取或直接带上）。
+    pub const CLIPBOARD_CHANGED: &str = "clipboard://changed";
     /// 本机网卡地址变了（插网线、开/关热点、切 Wi-Fi、VPN 起来）：界面重新拉一次
     /// `local_addresses`（左下角「端口 · IP」那一条）。载荷为空 —— 值由界面自己拉
     /// （一份真相，不来回传）。

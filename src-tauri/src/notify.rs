@@ -66,6 +66,12 @@ pub fn set_ui_alive(alive: bool) {
     UI_ALIVE.store(alive, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 界面（Activity）是否还活着；供其它移动端原生桥接调用前做同一道保护。
+#[cfg(mobile)]
+pub fn ui_alive() -> bool {
+    UI_ALIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// 通知插件（只在安卓构建里挂，见 `lib.rs`）。
 #[cfg(mobile)]
 pub fn plugin() -> TauriPlugin<tauri::Wry> {

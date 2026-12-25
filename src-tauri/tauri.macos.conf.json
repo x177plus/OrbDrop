@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "macOS": {
+      "files": {
+        "Resources/zh-Hans.lproj/InfoPlist.strings": "./infoplist/zh-Hans.lproj/InfoPlist.strings"
+      }
+    }
+  }
+}

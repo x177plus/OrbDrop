@@ -146,6 +146,45 @@ pub fn keepalive_guided(state: State<'_, Arc<AppState>>) -> bool {
     state.config.lock().keepalive_guided
 }
 
+/// 当前是否启用后台常驻前台服务（设置里的「后台保持在线」）。
+#[cfg(mobile)]
+#[tauri::command]
+pub fn keepalive_enabled(state: State<'_, Arc<AppState>>) -> bool {
+    state.config.lock().keepalive_enabled
+}
+
+/// 开关「后台保持在线」：落盘后让 Android 启动或停止 `OrbDropService`。
+///
+/// 关闭时不显示常驻通知，但也不再有前台服务保证进程活着；只有打开应用时才能收到消息。
+/// 返回落盘后的值，界面以它为准。
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn set_keepalive_enabled(
+    enabled: bool,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    {
+        let mut config = state.config.lock();
+        if config.keepalive_enabled != enabled {
+            config.keepalive_enabled = enabled;
+            config::save_config_at(&state.config_path, &config).map_err(|e| e.to_string())?;
+            info!(
+                enabled,
+                "后台保持在线已{}",
+                if enabled { "开启" } else { "关闭" }
+            );
+        }
+    }
+    handle()?
+        .run_mobile_plugin_async::<serde_json::Value>(
+            "setKeepaliveEnabled",
+            serde_json::json!({ "enabled": enabled }),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(enabled)
+}
+
 /// 记一笔"引导已经给他看过"。幂等：已经记过就不再写盘。
 #[cfg(mobile)]
 #[tauri::command]

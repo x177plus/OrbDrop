@@ -12,6 +12,7 @@
   import { createSectionSearch, filterBySearch } from '$lib/sectionSearch.svelte';
   import SectionSearchButton from '$lib/components/SectionSearchButton.svelte';
   import SectionSearchRow from '$lib/components/SectionSearchRow.svelte';
+  import ClipboardSyncButton from '$lib/components/ClipboardSyncButton.svelte';
   import { roving } from '$lib/roving';
   import { LIST_PAGE_SIZE, focusAfterMore } from '$lib/listPage';
   import { ensurePeerShares, getPeerSharesState } from '$lib/stores/peers.svelte';
@@ -351,12 +352,19 @@
       >
         <!-- 头像与设备信息是一个真正的按钮：键盘 Tab 能到这里，Enter / Space 打开会话；
              右侧动作按钮仍是独立的，不把整行套成按钮（避免按钮嵌套）。 -->
-        <button
+        <div
           class="d-open"
-          type="button"
+          role="button"
           tabindex="-1"
           data-roving-row
           onclick={(e) => {
+            e.stopPropagation();
+            onMessage?.(d);
+          }}
+          onkeydown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
             e.stopPropagation();
             onMessage?.(d);
           }}
@@ -376,8 +384,9 @@
           </span>
           <span class="d-main">
             <span class="d-name">
-              <!-- 第一行只放名字：在线/离线只靠图标与名字颜色区分；名字拿满整行宽度。 -->
+              <!-- 第一行：名字 + 剪贴板同步图标（仅长连接在线设备显示）。 -->
               <span class="d-name-txt" title={d.online ? deviceDisplayName(d) : `${deviceDisplayName(d)} · ${t('离线')}`}>{deviceDisplayName(d)}</span>
+              <ClipboardSyncButton peerId={d.id} onToast={(msg) => onToast(msg)} />
             </span>
             <span class="d-meta">
               <!-- 第二行：地址 + LocalSend 协议徽标 + 交互状态胶囊（靠右）。 -->
@@ -403,7 +412,7 @@
               {/if}
             </span>
           </span>
-        </button>
+        </div>
         <div class="d-acts">
           {#if ls}
             <!-- LocalSend 设备：不配对、没有长连接 —— 整行点击打开 direct 会话；

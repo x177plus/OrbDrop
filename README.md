@@ -21,7 +21,7 @@
 
 ## What it is
 
-OrbDrop is a LAN file tool whose whole UI is an always-on-top floating orb. Two devices that know each other get **two independent file paths**:
+OrbDrop is a LAN file tool whose whole UI is an always-on-top floating orb. On Simplified Chinese systems the app is displayed as **OrbDrop 遨桌**. Two devices that know each other get **two independent file paths**:
 
 - **Drag-to-share (zero copy)** — drop a folder or file onto the orb and it is registered in place, visible by default to every paired peer with a live link. In Share settings you can narrow it to selected devices and set write-back and hidden-file access per device (hidden files are off by default). Peers browse your real disk, download, compare in Beyond Compare and edit/create/delete — writes land back on the source files. Nothing is copied, the data never leaves the machine that owns it, and a recipient who goes offline loses access.
 - **Conversation file messages (real transfer)** — pick files and folders in a conversation and send them; there is no separate “push” entry. Paired devices with a live link receive without asking; paired devices that are not currently linked follow the “Auto-receive from paired devices” switch (off by default, so you tap Receive); anyone else gets a consent bubble. This is the path that actually writes files to the other side's disk.
