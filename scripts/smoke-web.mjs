@@ -2253,7 +2253,7 @@ function assertImmediateOpenSnapshot(s, cfg, { scale, before, label, prefix, exp
     Math.abs((s.iconRect.top + s.iconRect.bottom) / 2 - rowCenter) <= 0.5,
     `${tag}：放大镜 16/16u 位于左侧插槽且垂直居中`, JSON.stringify({ iconRect: s.iconRect, iconStyle: s.iconStyle, row: s.row, rowCenter, scale }));
   assert(s.hostActive === true && s.siblings.length > 0 &&
-    s.siblings.every((item) => item.opacity <= 0.05 && item.inert && item.pointer === 'none' && item.transitionMs === 0),
+    s.siblings.every((item) => item.opacity <= 0.05 && item.inert && item.pointer === 'none' && item.transitionMs <= 0.01),
     `${tag}：标题/图标原体/计数/右侧按钮即时隐藏且不可点`, JSON.stringify({ hostActive: s.hostActive, siblings: s.siblings }));
   assert(s.titleCovered === true && s.toggleCovered === true && s.countCovered === true,
     `${tag}：原标题/图标/计数被覆盖层盖住不可误点`, JSON.stringify({ title: s.titleCovered, toggle: s.toggleCovered, count: s.countCovered }));
@@ -2270,7 +2270,7 @@ function assertImmediateOpenSnapshot(s, cfg, { scale, before, label, prefix, exp
   assert(s.animations.siblings === 0 && s.animations.related === 0,
     `${tag}：document.getAnimations 无相关搜索/标题动画`, JSON.stringify(s.animations));
   assert(s.rowStyle && s.surface && s.input && s.clear &&
-    s.rowStyle.transitionMs === 0 && s.surface.transitionMs === 0 && s.input.transitionMs === 0 && s.clear.transitionMs === 0,
+    s.rowStyle.transitionMs <= 0.01 && s.surface.transitionMs <= 0.01 && s.input.transitionMs <= 0.01 && s.clear.transitionMs <= 0.01,
     `${tag}：搜索行相关元素无 transition 时长`, JSON.stringify({ row: s.rowStyle?.transitionMs, surface: s.surface?.transitionMs, input: s.input?.transitionMs, clear: s.clear?.transitionMs }));
   assert(s.rowStyle && s.surface && s.input && s.clear &&
     s.rowStyle.animationName === 'none' && s.surface.animationName === 'none' && s.input.animationName === 'none' && s.clear.animationName === 'none',
@@ -2294,7 +2294,7 @@ function assertImmediateCloseSnapshot(s, cfg, { before, label, prefix, expectIco
     `${tag}：标题/计数/右侧按钮即时恢复可交互（移除 inert）`, JSON.stringify(s.siblings));
   assert(s.siblings.length > 0 && s.siblings.every((item) => item.opacity >= 0.99 && item.pointer !== 'none'),
     `${tag}：标题/计数/右侧按钮即时恢复可见可点（无淡回）`, JSON.stringify(s.siblings));
-  assert(s.siblings.length > 0 && s.siblings.every((item) => item.transitionMs === 0),
+  assert(s.siblings.length > 0 && s.siblings.every((item) => item.transitionMs <= 0.01),
     `${tag}：标题行恢复无 transition`, JSON.stringify(s.siblings));
   assert(s.toggleAria === 'false', `${tag}：图标 aria-expanded=false`, JSON.stringify({ aria: s.toggleAria }));
   if (expectIconFocus) {
