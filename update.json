@@ -1,34 +1,34 @@
 {
-  "version": "0.4.0",
-  "versionCode": 4000,
-  "notes": "新增：**本地归档 / 导出**。桌面端会话右键 / 聊天页菜单与移动端会话操作表新增「导出聊天记录」：导出单个会话（一对一 / 群发 / 群聊）在本机保留的全部消息与文件传输记录元数据，支持 JSON 与自包含 HTML；桌面端经系统保存对话框选择路径（按扩展名 / 文件类型区分 JSON / HTML），移动端走现有原生保存通道（Android 10+ 写入 `Download/OrbDrop/`，9 及以下系统保存框）。不内嵌图片 / 文件本体，导出内容逐项标明本机图片 / 文件可用或已缺失；不改动原始聊天记录与磁盘文件，也不包含完整备份 / 恢复。前端文件名与路径归一化抽为 `src/lib/chatExport.ts`，新增 `scripts/test-chat-export.mjs` 回归。\r\n\r\n新增：**共享项按设备授权（「共享设置」）**。桌面共享项行上的「共享给 …」范围徽标 / 右键「共享设置…」与移动端共享项操作表的「共享设置」打开同一套设置：范围可选「所有设备」或「仅指定设备」（离线设备也能预选，连上后生效），并逐台设置「可写」「含隐藏」。隐藏文件默认不进入远程面（`/tree`、`/file`、`/stat`、`/s/`、`/dav`、`/history`、上传与 ZIP），只对显式打开「含隐藏」的设备可见，变更通知也按设备过滤；共享项内部的临时/隔离文件即使开启了含隐藏也不会暴露。关闭某台设备的「可写」后它仍可浏览/下载，但上传到共享项目录、删除共享项内文件/目录与 WebDAV 写方法均被服务端拒绝，对端界面同时隐藏写回入口。未广播时也能修改这些设置，下次开启广播才生效；免配对下载链接只在「所有设备」模式且广播中提供，关播、改成仅指定或移除共享项后立即 404，统一开启含隐藏时链接会带出隐藏项，复制链接前弹窗即时警示。列表行只在所有可见设备都只读时显示「只读」。\r\n\r\n新增：**设备拉黑**。桌面设备右键 / 移动端设备操作表可「拉黑设备」：解除本机配对、撤销凭据、断开长连接、移除设备行并清理待处理的配对/连接/文件邀请；拒绝名单独立持久化（清空凭据不会解除拉黑），并保留旧 token 哈希与证书指纹。之后忽略其 mDNS / LocalSend 公告，该设备带旧 token 或旧证书指纹的探活、发现、WebSocket 与全部入站请求统一按「本机离线」返回 503，出站消息与文件发送直接判失败；设置页底部只留一行「已拉黑设备 · N 台」入口（空名单隐藏），点开可查看并逐台解除。解除拉黑后旧 token 不再被识别，对端需重新配对；被拉黑设备的一对一会话在桌面/移动端会话列表隐藏、不计入未读与托盘落点，聊天记录保留并在解除后重新出现。\r\n\r\n变更：**统一行内搜索（会话 / 设备 / 文件三页签）**。桌面与移动端共用标题旁的搜索图标：点击后标题行原地展开 32px 搜索行（12px 字号、8px 圆角、无动画、下方内容不重排），Esc 先清空再收起、空搜索失焦收起；会话页搜索本机保留的会话名、消息、文件名、发言人、引用内容与原设备名，支持原文 / 全拼 / 首字母、命中原因提示、只显示文件传输记录与每批 60 条分页，结果分「会话 / 消息 / 文件」三组，点击跳转定位且当前会话内不重置未读起点；设备页（≥4 台）按名称、备注或 IP:端口 过滤；文件收件、本机共享与对端共享项三页签递归搜索任意层级子目录，扁平展示名称与相对路径（可取消、有上限、部分覆盖提示）；单会话「查找聊天记录」保留桌面弹窗 / 移动底板。同步统一标题上下间距（上 18 / 下 10，盒高 46px）与搜索框尺寸，桌面 `/` 打开当前页搜索，搜索匹配与分页由 `src/lib/search.ts` 及 `scripts/test-search.mjs` 覆盖。\r\n\r\n变更：**搜索快捷键与 Windows 原生快捷键**。新增 `Ctrl+F`（macOS `⌘F`）搜索当前页面：聊天中打开当前会话「查找聊天记录」，会话列表展开「最近会话」行内搜索，设备页 / 文件当前页签展开对应搜索行，低于阈值或无搜索入口的页面回退到会话全局搜索；`Ctrl+K`（macOS `⌘K`）保留为全局会话搜索。Windows 上关闭 WebView2 浏览器快捷键（含 `Ctrl+F` 原生查找栏、`Ctrl+P`、`Ctrl+R/F5`、缩放、开发者工具等），保留文本复制 / 粘贴 / 全选 / 撤销等编辑快捷键；全局显隐快捷键校验同步拒绝 `Ctrl+F`。\r\n\r\n新增：**Windows 防火墙引导、首次连接排障与 UDP 广播兜底发现**。Windows 首次运行按当前 exe 路径检测是否已有入站放行规则（Windows 自己弹窗生成的也算），缺失时在面板展开后弹一次授权提示：点「允许访问」经 UAC 执行 `New-NetFirewallRule -Program <exe> -Profile Domain,Private`（按程序路径、不绑端口），点「稍后」按 exe 路径记忆，设置页始终可查看状态并补加；已有规则时静默通过。首次连接或配对失败时，桌面设备页 / 配对弹窗与移动端设备页 / 配对与添加底板展示同一套排查步骤（同网段、AP 隔离与中转、防火墙、手动输入 `IP:端口`）。mDNS 不可用时新增同网段 UDP 广播兜底（端口 53318，每 5 秒查询、单播应答，复用 mDNS 在线路径；不替代 mDNS 或跨网段发现）。\r\n\r\n变更：**未读会话默认落底 +「跳到第一条未读」**。打开带未读的会话默认落到底部并标已读，未读分隔线与未读标记保留，聊天区顶部提供「跳到第一条未读」入口，点击后按需展开较早窗口并滚到未读分隔线（桌面与移动端）。会话消息最多挂 240 条窗口化渲染，窗口切换时保持滚动锚点，查找结果与引用跳转可跨当前窗口展开定位。\r\n\r\n变更：**会话列表操作、群邀请卡与图片占位**。桌面会话列表行右键、聊天页右上角「⋮」与移动端会话行长按 / 聊天页顶部操作表打开同一套会话操作（查找聊天历史记录、修改备注、配对/重新配对、查看该设备文件、编辑收件人、清空聊天记录、退出群聊 / 删除群发等，按会话模式显示）；会话列表支持本地搜索与分页（首批 100 项 +「显示更多」）。待确认群邀请在桌面与移动端共用同一张群邀请卡，在会话列表与聊天详情顶部同时展示群名、邀请人、群人数与等待消息条数，提供「加入 / 拒绝」，单行省略不折行。图片消息加载中显示固定尺寸、不透明底色的骨架块与柔和扫光，预解码完成后才挂 `<img>`，失败回退占位；桌面端图片消息右键新增「复制图片」。已发送的文件消息可在右键 / 长按菜单中「重发」（源路径仍在且不在传输/排队中）。\r\n\r\n变更：**共享页与设备页交互补齐**。桌面本机共享项右键新增「重命名…」「上移 / 下移」「共享设置…」，移动端共享项操作表补齐「复制共享路径 / 共享设置 / 重命名 / 停止或开启广播 / 更新记录… / 上移 / 下移」，并支持按住行尾手柄拖动排序；移动端远端子项操作表也可查看更新记录。两端设备页统一交互状态胶囊与「共享 N 项」摘要（仅已连接且清单已加载时显示，30 秒缓存）；移动端设备页支持点击复制本机地址、多网卡时查看全部本机地址，未绑定设备操作表新增「忘记设备」，连接/断开文案与桌面端统一（「立即连接」/「断开长连接」）；设置里的「推送」文案统一为「文件」。\r\n\r\n变更：**界面与键盘交互统一**。桌面四页签主面板、三个文件子页、设备/会话/收件/设置与移动端壳层、底板统一到同一套间距、圆角、字号、图标与列表行节奏，本机共享项折叠箭头改为 28px 槽位居中，设置分组标题吸顶并带分隔线。列表与目录树支持 roving tabindex（`↑/↓/Home/End`，树另支持 `→` 展开 / 进子项、`←` 收起 / 回父项），标签栏支持 `←/→/Home/End`，桌面弹窗与移动端底板增加 Tab 焦点圈定。卡片右键菜单开关行改为动作文案并把宽度封顶 106px，修复贴右边右键时窗口搬位导致的横跳/闪动；卡片滚动到边加入阻尼（约 0.26 秒、累积 80px 后才翻页），避免惯性滚动直接带到下一张卡。\r\n\r\n优化：**长列表、聊天落盘与常驻资源**。目录树每层先渲染 200 项、滚到附近自动加载更多，并加一层缓存与 hover/聚焦并发预取（120ms 意图延迟，最多 3 路；离开/切换可取消，展开复用同一请求，目录变更按前缀失效），桌面与移动端共用。普通列表（会话/设备/收件/拦截名单等）首批 100 项、点「显示更多」追加。聊天库的本地发送、已读、文件记录、群发名单与入站消息统一走追加日志（每 1 MiB 合并快照），不再每次本地操作重写整份 `chat.dat`。接收传输增加全进程并发上限（最多 2 个接收会话、同对端串行，超出排队），文件发送批次逐台显示失败原因并支持「重试失败设备」（复用原源路径）；离线 OrbDrop 设备的文件消息进入「等待发送」队列，源变化整批取消、对端上线自动发送（上传到共享项与 LocalSend 不排队）。日志在按天保留 14 份之外新增 `orbdrop.log*` 总量 100 MB 上限，启动时与运行中每写入 4 MB 检查一次并裁掉最旧文件。\r\n\r\n修复：**Windows 极端长路径与长连接暂停语义**。Windows 上目录树、`/stat`、`/file`、DAV（PROPFIND / PUT / GET / MOVE / DELETE）、上传落点与逐段建目录、发送清单、写回复制等链路支持超过 `MAX_PATH` 的路径；直接调用 Win32 API（CFAPI / `FindFirstFileW`）时自动补 `\\\\?\\` / `\\\\?\\UNC\\` 前缀，避免深目录下载、删除、上传与写回失败。修复本机点「断开」后的暂停可被对端旧式 `manual=1` 拨号绕过的问题：暂停期间拒绝一切对端拨入，对端点「连接」必须走连接请求、由本机在通知里接受后才撤销暂停并重新拨号。\r\n\r\n安卓：**系统分享目标与保活状态**。相册图片、文件管理器中的单个/多个文件可通过系统「分享」送到 OrbDrop，原生在后台把 URI 暂存到应用缓存并打开接收目标界面；保活页读取并展示电池优化白名单、后台活动受限与省电模式，并继续引导自启动 / 后台耗电管理 / 通知设置。\r\n\r\n工程：新增 Windows CI（静态检查、兼容性门禁、版本一致性校验、桌面/移动构建、浏览器烟测、前端回归、`cargo test -- --test-threads=1`）；`npm test` 统一顺序运行 `scripts/test-snapshot-order.mjs`、`scripts/test-search.mjs`、`scripts/test-chat-export.mjs` 与所有 `scripts/test-*.mjs`；新增 `npm run test:smoke` 真浏览器 mock 烟测（Vite + 本机 Edge/Chrome CDP，覆盖桌面 488px 与移动 393px / 360px 的会话、搜索、设备/文件递归搜索等主流程）；Rust 测试抽出 `TestDir` / `TestFile` 守卫并隔离数据目录，测试结束自动清理 `orbdrop_*` 临时目录，失败或 `ORBDROP_KEEP_TEST_DIRS=1` 时保留并打印路径；新增 `scripts/measure-resource.ps1` 多场景资源基线。\r\n\r\n文档：README 中英文档同步为当前 UI 实际截图与新特性说明；新增 `docs/acceptance-matrix.md`（A-01～A-13 验收矩阵）与 `docs/resource-baseline.md` 自动场景基线。",
-  "pubDate": "2026-12-24T10:42:23Z",
+  "version": "0.4.1",
+  "versionCode": 4001,
+  "notes": "新增：**Windows 托盘悬停通知卡片**。把鼠标悬停在托盘图标上，原生单行 tooltip 会换成一张无边框小卡片：按优先级展示最多 3 条未读会话（一对一 / 群聊，含最新消息预览、发言者、时间与未读数）、待确认群邀请、新版本或待处理通知，超出时显示「还有 N 条」。点击条目直接跳到对应会话，点击卡片其余区域或底部打开主面板；卡片不抢焦点，预创建隐藏窗口保证首次悬停即时显示，加载或定位失败自动回落到原生 tooltip。macOS / Linux 继续使用原生 tooltip。\n\n新增：**托盘菜单与单行摘要增强**。托盘右键菜单新增「复制地址」（原生写入系统剪贴板）、「收件目录」与「检查更新」，动作结果用约 3 秒的托盘临时提示反馈，不强迫展开面板；托盘 tooltip 在没有卡片时显示一行通知摘要（未读总数与最新一条、群邀请、新版本或待处理数），优先级与卡片共用同一份派生数据，切换语言或在线/离线状态会同步刷新。\n\n新增：**纯托盘模式**。设置 →「外观与交互 · 桌面」新增「显示悬浮窗」开关（默认开）。关闭后启动与收起面板直接把主窗口隐藏到托盘，不渲染悬浮球 / 圆角卡片；托盘左键、托盘悬停卡片、全局快捷键与再次启动仍可打开面板，窗口看门狗不会把主动隐藏的窗口叫回来；重新打开「显示悬浮窗」后沿用原来的悬浮形态，收起按钮在纯托盘模式下改称「隐藏到托盘」。\n\n新增：**悬浮球快捷菜单**。右键悬浮球或圆角卡片本身，可在原地打开/收起面板、切换在线/离线、切换圆球/卡片形态或进入设置，不用先展开主面板。\n\n优化：**「跳到第一条未读」只在需要时出现**。打开会话落底后第一条未读分隔线已完整落在视口内时不再显示该入口，同时去掉移动端入口的整行底色。设备页与设备操作表把共享项数量文案统一为「可浏览 N 项」，并补充说明它指对方共享给本机的项目、可在「浏览」查看。\n\n设置：**项目链接与官网**。设置页把 GitHub 仓库与官网并排成一行，只保留 GitHub 与地球图标按钮，不再显示网址；新增官网入口 https://app.177.plus/OrbDrop/，中英文 README 增加官网链接与徽章。\n\n工程：**发布自动同步官网**。`release.mjs` 远端发布并校验成功后，从 `update.json` 自动同步官网的版本号、发布日期与下载数据（文件名 / 大小 / SHA-256 / GitHub 与 Gitee 链接），只提交官网仓库的 `src/data/release.json` 并推送触发 Vercel 部署；新增 `npm run sync:website` 与 `docs/update.md` 说明。",
+  "pubDate": "2026-12-25T04:34:46Z",
   "desktop": {
     "windows-x86_64": {
-      "size": 20180992,
-      "sha256": "b3db73cc8cfdc61a2a10cf23a14dfd59190a4595c608848f69b92370af3f10e0",
-      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NGxFakRtZkdKcmszRis3Yk4yV3U2bWViOUg3MWQvdmlJN3QxRVdpNFExTjQ2cXdDUUo1dDRwc3AzNml2RENRWC8xKzFUZ1IySC83UDhCaUx1MVY5VVE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTA4OTQyCWZpbGU6b3JiZHJvcC5leGUKc1pRUmxtay80Z29DQ0ovN21HOXMwcUhNMnBGSTB4UVlLd3ZxdUZNN1lJNExhQUQxQVNmQ0pJOHV6SkdYMmpLWDZGeHJtMk9QbnY3NHVRV2dUVWtEQ3c9PQo=",
+      "size": 20469760,
+      "sha256": "1d2e4cc6e87f19f2323d2d6c4c3ac9b3e7ecee8d4fef23bf23aae1c9db2f850b",
+      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NGtmVHB5d1BmRGFWcUF3QVU1OVc2NEt1ZVNwWHVZZS9lTTZRTWVqMGhpbURKQzRhQUFONWlXTUlhR1N1T2ZVVVRIZU5paHl3bS9oZWVjaXkrSFE5dlF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTczMjg2CWZpbGU6b3JiZHJvcC5leGUKaGw4WnJ3ZWhqU1N0dnY1M1U2RTF0My9tZjR2aDVvNXNCYURrVVp6dVJlRStxT3NRNHRKTzhrWGxFQ3JLOWxSUWRnR0NTUVpyM0dmRWZiMG9lbW1tRGc9PQo=",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.0/OrbDrop_0.4.0_windows_x64.exe",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.0/OrbDrop_0.4.0_windows_x64.exe"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.1/OrbDrop_0.4.1_windows_x64.exe",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.1/OrbDrop_0.4.1_windows_x64.exe"
       ]
     }
   },
   "android": {
     "universal": {
-      "size": 34103075,
-      "sha256": "8dcef9dedcb455949537aed003841f34d167ab5ff1d95fee8188044eaac8d1ec",
+      "size": 34151311,
+      "sha256": "dfea11893dba5f4013fec91d8340370ec6a92122d43d1c7f75ced55e3aad65d7",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.0/OrbDrop_0.4.0_android_universal.apk",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.0/OrbDrop_0.4.0_android_universal.apk"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.1/OrbDrop_0.4.1_android_universal.apk",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.1/OrbDrop_0.4.1_android_universal.apk"
       ]
     },
     "arm64-v8a": {
-      "size": 10402811,
-      "sha256": "01a7291887f5182cf11e6f5c065ffff217dac300785dc619fcc523fd25f946c7",
+      "size": 10416007,
+      "sha256": "aa91e70be35a2b986a9b45b036ce78f810486a7a1f29ee4a623d8ef595563481",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.0/OrbDrop_0.4.0_android_arm64.apk",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.0/OrbDrop_0.4.0_android_arm64.apk"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.1/OrbDrop_0.4.1_android_arm64.apk",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.1/OrbDrop_0.4.1_android_arm64.apk"
       ]
     }
   }
