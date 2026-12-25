@@ -28,6 +28,27 @@ export function resolveJumpPin(atBottom: boolean, hasLater: boolean): JumpPinRes
   if (atBottom) return { pinned: true, loadLater: false, clearUnseen: true };
   return { pinned: false, loadLater: false, clearUnseen: false };
 }
+/**
+ * 第一条未读分隔线是否已经完整落在聊天记录视口内（桌面 `ConvoPanel` 与移动 `ChatScreen` 共用）。
+ *
+ * 短会话里分隔线本来就在屏幕内，不必再显示「跳到第一条未读」；被吸顶日期条（`.chat-day`）
+ * 盖住的那一截不算可见。分隔线不在当前渲染窗口里（节点不存在）时返回 false —— 此时入口还要
+ * 负责展开更早的窗口。
+ */
+export function unreadDividerInView(scroller: HTMLElement): boolean {
+  const node = scroller.querySelector<HTMLElement>('.chat-unread');
+  if (!node) return false;
+  const view = scroller.getBoundingClientRect();
+  const rect = node.getBoundingClientRect();
+  if (view.height <= 0 || rect.height <= 0) return false;
+  let top = view.top;
+  for (const day of scroller.querySelectorAll<HTMLElement>('.chat-day')) {
+    const d = day.getBoundingClientRect();
+    // 只有吸在视口顶部的那条日期条会盖住内容；还在自然位置上的日期条不参与遮挡。
+    if (d.top <= view.top + 1 && d.bottom > top) top = d.bottom;
+  }
+  return rect.top >= top - 2 && rect.bottom <= view.bottom + 2;
+}
 
 /**
  * 把一个元素滚到滚动容器中央：**只动容器自己的 `scrollTop`**。

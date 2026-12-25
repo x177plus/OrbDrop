@@ -1334,6 +1334,12 @@ button.ua-addrbtn:hover { color: var(--accent-deep); }
   align-self: start;
   gap: 8px;
 }
+.sheet.embedded .field.field-split > .field-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sheet.embedded .field-actions .btn .ic { width: 16px; height: 16px; }
 .sheet.embedded .field.field-update > .field-side {
   display: flex;
   align-items: center;

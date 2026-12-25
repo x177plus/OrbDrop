@@ -44,6 +44,7 @@
     onActivate,
     onUp,
     onContext,
+    onOrbContext,
     onToast,
   }: {
     /** 第一页永远是本机；空 = 数据还没到位（渲染一张本机空态卡）。 */
@@ -70,6 +71,12 @@
      * 卡内空白都不报（它们不是某一层的条目）。
      */
     onContext: (pageIdx: number, slotIdx: number, x: number, y: number) => void;
+    /**
+     * 右键悬浮框本身（header / 空白 / 分页点 / 贴边竖条，以及钻入子目录后的文件格）：
+     * 弹悬浮窗自身的快捷菜单（见 `App.openOrbCtx`）。最外层的共享项不报这里 —— 它们有自己的
+     * 条目菜单（`onContext`）。
+     */
+    onOrbContext?: (x: number, y: number) => void;
     /** 拖出准备/失败时的提示 */
     onToast: (msg: string) => void;
   } = $props();
@@ -453,9 +460,20 @@
    * 右键不该被卡上任何手势（移窗/单击展开都只认主键，见 `onPointerDown`）。
    */
   function onContextMenu(e: MouseEvent, i: number, j: number) {
+    // 钻进去之后列的是共享项**里面**的东西：没有条目菜单（App 的 `openRectCtx` 不接这一层），
+    // 让事件冒到根节点，由悬浮窗菜单（`onOrbContext`）接住 —— 右键这里不该没反应。
+    if (pages[i]?.dir) return;
     e.preventDefault();
     e.stopPropagation();
     onContext(i, j, e.clientX, e.clientY);
+  }
+
+  /** 右键卡片本身（非最外层共享项格）：弹悬浮窗快捷菜单；内容格自己的处理已经 stopPropagation。 */
+  function onOrbContextMenu(e: MouseEvent) {
+    if (!onOrbContext) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onOrbContext(e.clientX, e.clientY);
   }
 
   /* ─── 手势：移窗 / 单击 / 拖出 ───────────────────────────────────────
@@ -548,6 +566,7 @@
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
   onpointercancel={() => { pressed = false; moved = true; }}
+  oncontextmenu={onOrbContextMenu}
 >
   <div class="rq-stack">
     <!-- 两枚角标骑在卡片的两个上角（原型 `.rq-shellbadge`：28px 高的宽体圆角矩形、2px 卡底

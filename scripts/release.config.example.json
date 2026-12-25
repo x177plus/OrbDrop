@@ -10,6 +10,7 @@
     "gitee.mirrorAuthorName/Email": "快照提交与镜像 tag 的创建身份，确保 Gitee 上不出现本机全局身份",
     "signingKeyPath": "tauri 更新签名私钥（不在仓库里）；公钥已编译进 Rust，换了私钥客户端就得重发",
     "localMirrorBase": "--local 演练时清单里 mirrors 的前缀（scripts/dev-mirror.mjs 默认就监听它）",
+    "website": "官网仓库的本地路径 / 远端 / 分支：远端发布成功后把版本、日期与下载数据写进 src/data/release.json，只提交这个文件并推送，触发 Vercel 自动部署；路径不存在时跳过并提示",
     "notes": "远端发布时如果没给 --notes，用这个当更新说明；留空则远端模式强制要求 --notes",
     "artifacts": "Windows exe 与两个 APK 的构建输出路径（客户端认的固定文件名在清单 mirrors 里，别改 basename）。macOS 的 .app zip 不在这里：用 --macos-zip 显式传入，或在 Mac 上先跑 npm run mac:artifact"
   },
@@ -33,6 +34,11 @@
   "signingKeyPath": "C:/Users/<你的用户名>/.tauri/orbdrop.key",
   "signingKeyPassword": "",
   "localMirrorBase": "http://127.0.0.1:8788",
+  "website": {
+    "repoPath": "../../_websites/orbdrop",
+    "remote": "origin",
+    "branch": "main"
+  },
   "notes": "",
   "artifacts": {
     "desktopExe": "src-tauri/target/release/orbdrop.exe",

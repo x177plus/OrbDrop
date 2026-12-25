@@ -10,7 +10,34 @@
 //! 避免「先移动后缩放」产生中间帧（透明窗口会看到悬浮球瞬移）。
 
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::WebviewWindow;
+
+/// 纯托盘模式（设置里关闭了悬浮窗）下，主窗口是**故意隐藏到托盘**的。
+///
+/// 看门狗把「OS 认为不可见」当成事故并把窗口叫回来；纯托盘模式下这会把用户主动隐藏的
+/// 窗口每 2 秒重新弹出来。隐藏时置 true，`raise()`（托盘/热键/单实例/悬停卡片重新显示）
+/// 时清 false。
+static TRAY_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// 当前窗口是否由纯托盘模式主动隐藏。
+pub fn is_tray_hidden() -> bool {
+    TRAY_HIDDEN.load(Ordering::SeqCst)
+}
+
+/// 把主窗口隐藏到托盘（纯托盘模式的启动与收起路径）。
+///
+/// 先置隐藏标记再 `hide()`，避免看门狗在两步之间把窗口叫回来；`hide()` 失败时回滚标记。
+pub fn hide_for_tray(window: &WebviewWindow) -> Result<(), String> {
+    TRAY_HIDDEN.store(true, Ordering::SeqCst);
+    // Windows 上走原始 ShowWindow(SW_HIDE)，与 `raise` 里的 `force_show` 对称：不依赖 tao 那份
+    // 可能过期的可见性缓存（`force_show` 已经绕过它，缓存可能仍停在「不可见」或「可见」）。
+    if let Err(e) = imp::force_hide(window) {
+        TRAY_HIDDEN.store(false, Ordering::SeqCst);
+        return Err(format!("隐藏主窗口到托盘失败: {e}"));
+    }
+    Ok(())
+}
 
 /// 屏幕矩形（物理像素，虚拟屏坐标）
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -337,6 +364,9 @@ pub fn force_repaint(window: &WebviewWindow) {
 /// **空操作**（diff 为空直接返回），而这里要修的恰恰是"缓存说可见、OS 说不可见"。所以直接
 /// `ShowWindow`，并且不激活 —— 前台那一步明着由 `set_focus` 给。
 pub fn raise(window: &WebviewWindow) -> Result<(), String> {
+    // 纯托盘模式下被隐藏的窗口，经托盘/热键/单实例/悬停卡片重新显示：清掉隐藏标记，
+    // 让看门狗恢复正常守护。
+    TRAY_HIDDEN.store(false, Ordering::SeqCst);
     let _ = strip_os_frame(window); // 置顶/显示之后 DWM 可能把那条 1px 系统边框画回来
     imp::force_show(window);
     let _ = window.unminimize();
@@ -413,7 +443,7 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible,
         SetForegroundWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-        SW_SHOWNOACTIVATE,
+        SW_HIDE, SW_SHOWNOACTIVATE,
     };
 
     fn to_rect(r: RECT) -> Rect {
@@ -574,6 +604,16 @@ mod imp {
         Ok(())
     }
 
+    /// 直接 `ShowWindow(SW_HIDE)` 隐藏窗口（纯托盘模式）：与 `force_show` 对称，绕开 tao 的
+    /// 可见性缓存；句柄失效时返回错误，由调用方回滚隐藏标记。
+    pub fn force_hide(window: &WebviewWindow) -> Result<(), String> {
+        let hwnd = window.hwnd().map_err(|e| format!("取窗口句柄失败: {e}"))?;
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        Ok(())
+    }
+
     /// `IsWindowVisible` + `IsIconic`：OS 眼里的真实状态（不是 tao 的那份缓存）。
     ///
     /// 取不到句柄时按"一切正常"处理 —— 宁可不动窗口，也别凭一个坏句柄去搬它。
@@ -619,6 +659,11 @@ mod imp {
 
     pub fn strip_os_frame(_window: &WebviewWindow) -> Result<(), String> {
         Ok(())
+    }
+
+    /// 非 Windows：Tauri 的 `hide()` 与 `raise()` 里的 `show()` 共用同一份可见性记账。
+    pub fn force_hide(window: &WebviewWindow) -> Result<(), String> {
+        window.hide().map_err(|e| e.to_string())
     }
 
     /// 非 Windows 拿不到全局键状态：一律当作「没按住」，落位判定退回按 move 事件间隔触发。

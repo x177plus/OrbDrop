@@ -27,6 +27,13 @@
     compact = false,
     pending = false,
     pinned = false,
+    orbExpanded = false,
+    orbOnline = true,
+    orbShape = 'circle',
+    onOrbPanel,
+    onOrbOnline,
+    onOrbShape,
+    onOrbSettings,
     onConvoUpgrade,
     onClose,
     onToast,
@@ -84,8 +91,8 @@
     onMessage,
   }: {
     x: number; y: number;
-    /** `chat` = 会话里那条消息（复制）；`convo` = 会话本身的菜单。 */
-    kind: 'share' | 'device' | 'peer' | 'chat' | 'convo' | 'inbox';
+    /** `chat` = 会话里那条消息（复制）；`convo` = 会话本身的菜单；`orb` = 悬浮窗自身的快捷菜单。 */
+    kind: 'share' | 'device' | 'peer' | 'chat' | 'convo' | 'inbox' | 'orb';
     shareId?: string;
     path?: string;
     isDir?: boolean;
@@ -148,6 +155,20 @@
      * 那一档的窗口是照着菜单撑大的，拿窗口当夹取框只会把菜单又推回卡片上。
      */
     pinned?: boolean;
+    /** 悬浮窗菜单（`kind: 'orb'`）：面板当前是否展开（决定「打开面板 / 收起面板」文案）。 */
+    orbExpanded?: boolean;
+    /** 悬浮窗菜单：本机当前是否在线（决定「切换到离线 / 切换到在线」文案）。 */
+    orbOnline?: boolean;
+    /** 悬浮窗菜单：当前悬浮形态（决定「切换为圆球 / 切换为卡片」文案）。 */
+    orbShape?: 'circle' | 'rect';
+    /** 悬浮窗菜单：打开 / 收起面板。不传 = 不画这一项。 */
+    onOrbPanel?: () => void;
+    /** 悬浮窗菜单：在线 / 离线直切。不传 = 不画这一项。 */
+    onOrbOnline?: () => void;
+    /** 悬浮窗菜单：在圆球与圆角卡片之间切换。不传 = 不画这一项。 */
+    onOrbShape?: () => void;
+    /** 悬浮窗菜单：打开设置页。不传 = 不画这一项。 */
+    onOrbSettings?: () => void;
     /**
      * 会话菜单：把这份**群发**升级成群聊（拿那份名单建群，历史不迁）。不传 = 不画这一项 ——
      * 菜单里不该出现"点了没反应"的项，只有调用方真接得上这条路时才长出来。
@@ -369,7 +390,38 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
 <div class="ctx" class:show={!pending} class:is-compact={compact} bind:this={root} data-od-id="ctx-menu" use:ctxPlacement={{ x, y, bounds: pinned ? null : bounds }} role="menu" tabindex="-1" onclick={() => { restoreFocusOnClose = false; onClose(); }}>
-  {#if kind === 'chat'}
+  {#if kind === 'orb'}
+    {#if onOrbPanel}
+      <button class="ctx-item" onclick={() => handleItem(onOrbPanel)}>
+        {#if orbExpanded}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
+        {:else}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        {/if}
+        {orbExpanded ? t('收起面板') : t('打开面板')}
+      </button>
+    {/if}
+    {#if onOrbOnline}
+      <button class="ctx-item" onclick={() => handleItem(onOrbOnline)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"/><path d="M7 5.5a8 8 0 1 0 10 0"/></svg>
+        {orbOnline ? t('切换到离线') : t('切换到在线')}
+      </button>
+    {/if}
+    {#if onOrbShape}
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" onclick={() => handleItem(onOrbShape)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h14l-3-3"/><path d="M20 16H6l3 3"/></svg>
+        {orbShape === 'rect' ? t('切换为圆球') : t('切换为卡片')}
+      </button>
+    {/if}
+    {#if onOrbSettings}
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" onclick={() => handleItem(onOrbSettings)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+        {t('设置…')}
+      </button>
+    {/if}
+  {:else if kind === 'chat'}
     {#if chatSticker && onChatSticker}
       <button class="ctx-item" onclick={() => handleItem(onChatSticker)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.2 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8L12 3.5Z"/></svg>

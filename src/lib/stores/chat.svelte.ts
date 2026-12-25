@@ -2,6 +2,7 @@ import { listen } from '@tauri-apps/api/event';
 import { formatFileSize } from '$lib/types';
 import { hasContent, isImageName, revokeSegs, type ComposerSeg } from '$lib/composer';
 import type { ChatDelivery, ChatFileMsg, ChatGroup, ChatGroupMsg, ChatQuote, ChatSnapshot, ChatMessage, ChatPeerConvo, ConvoMode, LocalPick, PendingGroup, PushBatch, PushInvite, PushTargetState } from '$lib/types';
+import type { TrayUnreadConvo, TrayUnreadMessage } from '$lib/traySummary';
 import * as api from '$lib/api';
 import { t } from '$lib/i18n.svelte';
 import { playMessageSound } from '$lib/sound';
@@ -392,6 +393,74 @@ function nameFromHistory(peerId: string): string | null {
     if (name) return name;
   }
   return null;
+}
+
+/**
+ * 托盘 tooltip 摘要的数据源：有未读的一对一 / 群聊各一条，带上未读数与最新一条入站消息。
+ *
+ * 与 [`unreadTotal`] 同一份口径（`directPeerIds` + `unreadForPeer` + `snapshot.groups[].unread`），
+ * 差别只在多带一条"最新一条是谁说了什么"。只读 `at` / `fromMe` / `text` / `image` 这些稳定
+ * 字段：传输进度（`pct` / `received` / `inviteState`）变化不会让摘要重算。
+ */
+export function trayUnreadConvos(): TrayUnreadConvo[] {
+  const out: TrayUnreadConvo[] = [];
+  for (const peerId of directPeerIds()) {
+    const unread = unreadForPeer(peerId);
+    if (unread <= 0) continue;
+    const title = deviceNameOf(peerId);
+    let latest: TrayUnreadMessage | null = null;
+    for (const m of convoOf(peerId)?.messages ?? []) {
+      if (m.fromMe) continue;
+      if (!latest || m.at >= latest.at) {
+        latest = {
+          at: m.at,
+          kind: m.image ? 'image' : 'text',
+          text: m.text,
+          sender: title,
+        };
+      }
+    }
+    for (const f of files[peerId] ?? []) {
+      if (f.fromMe) continue;
+      if (!latest || f.at >= latest.at) {
+        latest = { at: f.at, kind: 'file', text: '', sender: title };
+      }
+    }
+    out.push({
+      mode: 'direct',
+      title,
+      unread,
+      latest,
+      key: deviceKey(peerId),
+      time: latest ? clock(latest.at) : undefined,
+    });
+  }
+  for (const g of snapshot.groups) {
+    if (g.unread <= 0) continue;
+    let latest: TrayUnreadMessage | null = null;
+    for (const m of g.messages) {
+      if (m.fromMe) continue;
+      if (!latest || m.at >= latest.at) {
+        const member = g.members.find((x) => x.id === m.from);
+        const fallback = m.fromName.trim() || member?.name.trim() || '';
+        latest = {
+          at: m.at,
+          kind: m.image ? 'image' : 'text',
+          text: m.text,
+          sender: peerShortName(m.from, fallback),
+        };
+      }
+    }
+    out.push({
+      mode: 'group',
+      title: g.name.trim(),
+      unread: g.unread,
+      latest,
+      key: groupKey(g.id),
+      time: latest ? clock(latest.at) : undefined,
+    });
+  }
+  return out;
 }
 
 /** 头像上的那个字（设备名的首字符；与设备页 `.d-avatar` 同一套算法）。 */

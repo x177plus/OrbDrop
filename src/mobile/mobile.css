@@ -596,7 +596,7 @@ a { color: inherit; text-decoration: none; }
 .chat-ledger .cl-line { flex: 1; height: 1px; background: var(--border); }
 .chat-ledger .cl-txt { flex: none; font-family: var(--font-body); font-variant-numeric: tabular-nums; font-size: var(--fs-micro); letter-spacing: var(--ls-caps); color: var(--bc-deep); }
 
-.chat-unread-bar { flex: none; display: flex; justify-content: center; padding: calc(6 * var(--u)) calc(12 * var(--u)); border-bottom: 1px solid var(--line-soft); background: var(--bg); }
+.chat-unread-bar { flex: none; display: flex; justify-content: center; padding: calc(6 * var(--u)) calc(12 * var(--u)); background: transparent; }
 .chat-unread-jump { display: inline-flex; align-items: center; gap: calc(6 * var(--u)); height: calc(28 * var(--u)); padding: 0 calc(11 * var(--u)); border: 1px solid var(--accent); border-radius: 999px; background: var(--accent-soft); color: var(--accent-deep); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 1; white-space: nowrap; }
 .chat-unread-jump:active { border-color: var(--accent-deep); }
 .chat-unread-jump .cuj-dot { flex: none; width: calc(6 * var(--u)); height: calc(6 * var(--u)); border-radius: 50%; background: var(--accent); }
@@ -1515,6 +1515,7 @@ button.device-trigger:focus-visible { outline: 2px solid var(--accent-soft); out
 /* 设置行：左边标题、右边控件（开关 / 小按钮）各在一头 —— 全项目的 srow-top 都是这个结构，
    不再逐行写 inline `justify-content`。只有一个孩子时与 flex-start 等价。 */
 .srow-top { display: flex; align-items: center; justify-content: space-between; gap: calc(12 * var(--u)); flex-wrap: nowrap; }
+.srow-actions { flex: none; display: inline-flex; align-items: center; gap: calc(8 * var(--u)); }
 /* 「已拉黑设备」只有一行入口：整行可点，右侧数量 + 右箭头。 */
 .srow-link { width: 100%; min-height: calc(44 * var(--u)); align-content: center; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: calc(10 * var(--u)) calc(16 * var(--u)); }
 .srow-link .srow-top { width: 100%; flex-wrap: nowrap; }

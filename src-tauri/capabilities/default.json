@@ -1,7 +1,7 @@
 {
   "identifier": "default",
-  "description": "Default capability for main window",
-  "windows": ["main"],
+  "description": "Default capability for main and tray-card windows",
+  "windows": ["main", "tray-card"],
   "permissions": [
     "core:default",
     "core:event:default",

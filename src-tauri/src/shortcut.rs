@@ -266,6 +266,8 @@ pub fn on_pressed(app: &AppHandle) {
         *last = Some(now);
     }
 
+    // 全局快捷键要展开/收起主面板：托盘悬停卡片先收掉。
+    crate::tray_card::hide_card(app);
     let Some(win) = app.get_webview_window("main") else {
         warn!("全局快捷键：未找到 main 窗口");
         return;

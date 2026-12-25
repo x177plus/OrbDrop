@@ -12,7 +12,7 @@
  *
  * 覆盖：
  * - 桌面 488px：展开主面板、会话列表、打开会话与消息、未读默认落底、跳到第一条未读、
- *   历史窗口边界与短会话零位移跳转、拼音（全拼/首字母）与命中字段提示、IME 组合保护、
+ *   历史窗口边界与短会话不显示跳转入口、拼音（全拼/首字母）与命中字段提示、IME 组合保护、
  *   会话内查找聊天记录（范围提示 + 只显示文件传输记录）、跨会话全局搜索（按钮与 Ctrl+K）、
  *   模态层（文件选择框 / 大图）与 Ctrl+K / Ctrl+F 冲突、会话右键菜单；
  * - 移动 393px / 360px：会话列表、打开会话与消息、未读落底与跳转、全局搜索底板、
@@ -599,7 +599,8 @@ function mockData(platform, options = {}) {
       toggleShortcut: 'alt+Backquote',
       bcExePath: '',
       online: true,
-      orbShape: 'circle',
+      orbShape: options.orbShape ?? 'circle',
+      showOrb: options.showOrb ?? true,
       autoBroadcastNew: false,
       stickerSuggestEnabled: false,
       groupRelay: true,
@@ -661,6 +662,7 @@ function mockData(platform, options = {}) {
     peerShares: options.peerShares ?? FILE_PEER_SHARES_FIXTURE,
     peerTrees: options.peerTrees ?? FILE_PEER_TREES_FIXTURE,
     localTrees: options.localTrees ?? FILE_LOCAL_TREES_FIXTURE,
+    trayCard: options.trayCard ?? null,
   };
 }
 
@@ -820,6 +822,22 @@ function mockBootstrap(data) {
     orb_set_hit_region: () => undefined,
     orb_save_center: () => undefined,
     orb_focus: () => undefined,
+    hide_to_tray: () => undefined,
+    tray_set_card: () => undefined,
+    tray_card_state: () => data.trayCard ?? null,
+    tray_card_hover: () => undefined,
+    tray_card_hide: () => undefined,
+    tray_card_open: () => undefined,
+    tray_card_ready: () => undefined,
+    set_online: (args) => {
+      data.settings.online = args?.online !== false;
+      return data.settings.online;
+    },
+    update_settings: (args) => {
+      // 真实后端会落盘并返回整份 AppSettings；冒烟只需要写回并能被 get_settings 读到。
+      Object.assign(data.settings, args?.req ?? {});
+      return data.settings;
+    },
   };
   window.__MOCK_CALLS__ = calls;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
@@ -5379,6 +5397,17 @@ async function scenarioDesktop(browser, url) {
     assert(scroll.height > 0 && scroll.max - scroll.top <= 3, '未读会话默认落到最底部', JSON.stringify(scroll));
     const jumpVisible = await cdp.eval(`!!document.querySelector('.chat-unread-jump')`);
     assert(jumpVisible, '未读会话显示跳到第一条未读入口');
+    const jumpBar = await cdp.eval(`(() => {
+      const bar = document.querySelector('.chat-unread-bar');
+      if (!bar) return null;
+      const cs = getComputedStyle(bar);
+      return { bg: cs.backgroundColor, borderBottom: cs.borderBottomWidth };
+    })()`);
+    assert(
+      jumpBar && jumpBar.bg === 'rgba(0, 0, 0, 0)' && jumpBar.borderBottom === '0px',
+      '跳到第一条未读整行透明（无白底/分隔线）',
+      JSON.stringify(jumpBar),
+    );
     await cdp.click('.chat-unread-jump');
     await cdp.waitFor(`!!document.querySelector('.chat-log .chat-unread')`, '跳到第一条未读展开跨窗口分隔线');
     await sleep(250);
@@ -5562,42 +5591,41 @@ async function scenarioDesktop(browser, url) {
     await cdp.click('.ua-iconbtn[aria-label="返回会话列表"]');
     await cdp.waitFor(`document.querySelectorAll('.ua-convo').length >= 2`, '返回会话列表（窗口边界处）');
 
-    // 短会话：内容不足一屏，点跳到第一条未读是零位移，仍要收回吸底状态（不显示「回到最新消息」）。
+    // 短会话：内容不足一屏，第一条未读分隔线本来就在屏幕里 —— 不显示「跳到第一条未读」入口，
+    // 保持吸底且不出现「回到最新消息」。
     await clickConvoByTitle(cdp, 'Window-C');
     await cdp.waitFor(`document.querySelectorAll('.chat-log .chat-msg').length === 3`, '短会话渲染 3 条消息');
     await sleep(200);
-    const shortBefore = await cdp.eval(`(() => {
-      const log = document.querySelector('.chat-log');
-      return { top: log.scrollTop, max: log.scrollHeight - log.clientHeight };
-    })()`);
-    assert(shortBefore.max === 0, '短会话内容不足一屏（零位移跳转前提）', JSON.stringify(shortBefore));
-    await cdp.click('.chat-unread-jump');
-    await sleep(250);
-    const shortAfter = await cdp.eval(`(() => {
+    const shortInfo = await cdp.eval(`(() => {
       const log = document.querySelector('.chat-log');
       const latest = document.querySelector('.chat-to-latest');
+      const mark = log.querySelector('.chat-unread');
+      let unreadVisible = false;
+      if (mark) {
+        const r = mark.getBoundingClientRect();
+        const s = log.getBoundingClientRect();
+        unreadVisible = r.top >= s.top - 2 && r.bottom <= s.bottom + 2;
+      }
       return {
         top: log.scrollTop,
         max: log.scrollHeight - log.clientHeight,
-        unreadVisible: (() => {
-          const el = log.querySelector('.chat-unread');
-          if (!el) return false;
-          const r = el.getBoundingClientRect();
-          const s = log.getBoundingClientRect();
-          return r.top >= s.top - 2 && r.bottom <= s.bottom + 2;
-        })(),
+        jump: !!document.querySelector('.chat-unread-jump'),
+        bar: !!document.querySelector('.chat-unread-bar'),
+        unreadVisible,
         latestShown: latest?.classList.contains('show') ?? false,
         latestHidden: latest?.getAttribute('aria-hidden') ?? '',
       };
     })()`);
     assert(
-      shortAfter.top === shortBefore.top &&
-        shortAfter.max === 0 &&
-        shortAfter.unreadVisible &&
-        !shortAfter.latestShown &&
-        shortAfter.latestHidden === 'true',
-      '短会话零位移跳转后保持吸底且不显示「回到最新消息」',
-      JSON.stringify(shortAfter),
+      shortInfo.top === 0 &&
+        shortInfo.max === 0 &&
+        !shortInfo.jump &&
+        !shortInfo.bar &&
+        shortInfo.unreadVisible &&
+        !shortInfo.latestShown &&
+        shortInfo.latestHidden === 'true',
+      '短会话第一条未读已在屏幕内：不显示跳到第一条未读入口且保持吸底',
+      JSON.stringify(shortInfo),
     );
 
     // IME 组合期间回车不得发送消息（输入区有内容时验证保护生效）。
@@ -6108,6 +6136,17 @@ async function scenarioMobile(browser, url, width, height, { exerciseInvite = fa
     assert(before.max > 0 && before.max - before.top <= 3, `移动 ${width}px 未读会话默认落底`, JSON.stringify(before));
     const jump = await cdp.eval(`!!document.querySelector('.chat-unread-jump')`);
     assert(jump, `移动 ${width}px 显示跳到第一条未读入口`);
+    const mobileJumpBar = await cdp.eval(`(() => {
+      const bar = document.querySelector('.chat-unread-bar');
+      if (!bar) return null;
+      const cs = getComputedStyle(bar);
+      return { bg: cs.backgroundColor, borderBottom: cs.borderBottomWidth };
+    })()`);
+    assert(
+      mobileJumpBar && mobileJumpBar.bg === 'rgba(0, 0, 0, 0)' && mobileJumpBar.borderBottom === '0px',
+      `移动 ${width}px 跳到第一条未读整行透明（无白底/分隔线）`,
+      JSON.stringify(mobileJumpBar),
+    );
     await cdp.click('.chat-unread-jump');
     await cdp.waitFor(`!!document.querySelector('.chatlog .chat-unread')`, '移动跳到第一条未读展开跨窗口分隔线');
     await sleep(250);
@@ -9558,6 +9597,463 @@ async function scenarioSearchShortcutsMobile(browser, url, width, height) {
   }
 }
 
+
+/**
+ * 托盘悬停卡片页面（`tray-card.html`，桌面多页入口）：mock 载荷渲染、条目/头部点击、
+ * hover 上报、事件更新重渲染（1 条未读、隐藏 more）、Esc 隐藏、无 console 错误。
+ */
+async function scenarioTrayCard(browser, desktopUrl) {
+  const cardPayload = {
+    title: '3 条未读',
+    count: 3,
+    items: [
+      {
+        kind: 'direct',
+        convoKey: 'dev:dev-a',
+        name: 'Alice-PC',
+        preview: '明天下午两点前给我',
+        time: '12:30',
+        unread: 3,
+      },
+      {
+        kind: 'group',
+        name: '设计评审群',
+        sender: '张三',
+        preview: '这个方案可以',
+        time: '11:20',
+        unread: 2,
+        badge: '群聊',
+      },
+      {
+        kind: 'invite',
+        name: '周末爬山群',
+        sender: 'Bob-Phone',
+        preview: '邀请你加入群聊',
+        badge: '邀请',
+      },
+    ],
+    more: 2,
+    moreText: '还有 2 条',
+    footer: '点击打开 OrbDrop',
+  };
+  // 窗口 = 可视卡片 320×294 + 四周阴影留白 18（CARD_SHADOW_PAD）：356×330。
+  const page = await browser.newPage(356, 330);
+  const cdp = page.cdp;
+  try {
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: MOCK_SRC('desktop', { trayCard: cardPayload }),
+    });
+    await cdp.send('Page.navigate', { url: `${desktopUrl}tray-card.html` });
+    await cdp.waitFor(
+      `document.readyState === 'complete' && !!document.querySelector('.tc-card')`,
+      '托盘卡片渲染',
+      10_000,
+    );
+    await sleep(120);
+
+    const snap = await cdp.eval(`(() => {
+      const card = document.querySelector('.tc-card');
+      const items = [...document.querySelectorAll('.tc-item')];
+      const rect = card?.getBoundingClientRect();
+      return {
+        title: document.querySelector('.tc-title')?.textContent?.trim() ?? '',
+        count: document.querySelector('.tc-count')?.textContent?.trim() ?? '',
+        itemCount: items.length,
+        names: items.map((el) => el.querySelector('.tc-name')?.textContent?.trim() ?? ''),
+        sender: items[1]?.querySelector('.tc-sender')?.textContent?.trim() ?? '',
+        badge: items[1]?.querySelector('.tc-badge')?.textContent?.trim() ?? '',
+        unread: items[0]?.querySelector('.tc-unread')?.textContent?.trim() ?? '',
+        time: items[0]?.querySelector('.tc-time')?.textContent?.trim() ?? '',
+        preview: items[0]?.querySelector('.tc-text')?.textContent?.trim() ?? '',
+        avatar: items[0]?.querySelector('.tc-avatar')?.textContent?.trim() ?? '',
+        inviteAvatar: items[2]?.querySelector('.tc-avatar')?.textContent?.trim() ?? '',
+        more: document.querySelector('.tc-more')?.textContent?.trim() ?? '',
+        footer: document.querySelector('.tc-footer')?.textContent?.trim() ?? '',
+        cardW: rect?.width ?? 0,
+        cardH: rect?.height ?? 0,
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        bodyBg: getComputedStyle(document.body).backgroundColor,
+      };
+    })()`);
+    assert(
+      snap.title === '3 条未读' && snap.count === '3' && snap.itemCount === 3,
+      '托盘卡片：标题/计数/3 条条目',
+      JSON.stringify(snap),
+    );
+    assert(
+      snap.names.join(',') === 'Alice-PC,设计评审群,周末爬山群' &&
+        snap.sender === '张三' &&
+        snap.badge === '群聊' &&
+        snap.unread === '3' &&
+        snap.time === '12:30' &&
+        snap.preview === '明天下午两点前给我' &&
+        snap.avatar === 'A' &&
+        snap.inviteAvatar === '✉',
+      '托盘卡片：条目内容（头像/名称/群标签/发送者/时间/未读/预览）',
+      JSON.stringify(snap),
+    );
+    assert(
+      snap.more === '还有 2 条' && snap.footer === '点击打开 OrbDrop',
+      '托盘卡片：还有 N 条与底部提示',
+      JSON.stringify(snap),
+    );
+    assert(
+      Math.abs(snap.cardW - 320) <= 1 &&
+        Math.abs(snap.cardH - 294) <= 1 &&
+        !snap.overflowX &&
+        snap.bodyBg === 'rgba(0, 0, 0, 0)',
+      '托盘卡片：320px 可视宽 / 294px 高 / 无横向溢出 / 透明窗口背景',
+      JSON.stringify(snap),
+    );
+
+    const calls = () => cdp.eval(`(window.__MOCK_CALLS__ || []).slice()`);
+    const initialCalls = await calls();
+    assert(
+      initialCalls.some((c) => c.cmd === 'tray_card_state') &&
+        initialCalls.some((c) => c.cmd === 'tray_card_ready'),
+      '托盘卡片：挂载时读取 tray_card_state 并上报 tray_card_ready',
+      JSON.stringify(initialCalls.map((c) => c.cmd)),
+    );
+
+    // hover 上报（进入 / 离开）
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 160, y: 80, button: 'none', buttons: 0 });
+    await cdp.waitFor(
+      `(window.__MOCK_CALLS__ || []).some((c) => c.cmd === 'tray_card_hover' && c.args.hovered === true)`,
+      '托盘卡片 mouseenter 上报',
+    );
+    await cdp.eval(`document.querySelector('.tc-shell').dispatchEvent(new MouseEvent('mouseleave'))`);
+    await cdp.waitFor(
+      `(window.__MOCK_CALLS__ || []).some((c) => c.cmd === 'tray_card_hover' && c.args.hovered === false)`,
+      '托盘卡片 mouseleave 上报',
+    );
+
+    // 点击第一条未读会话 → tray_card_open({ convoKey })
+    const itemRect = await cdp.eval(`(() => {
+      const r = document.querySelectorAll('.tc-item')[0].getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.mouseClickAt(itemRect.x, itemRect.y);
+    await cdp.waitFor(
+      `(window.__MOCK_CALLS__ || []).some((c) => c.cmd === 'tray_card_open' && c.args.convoKey === 'dev:dev-a')`,
+      '托盘卡片条目点击打开对应会话',
+    );
+
+    // 点击头部 → tray_card_open({ convoKey: null })（与托盘左键同一套落点）
+    const headRect = await cdp.eval(`(() => {
+      const r = document.querySelector('.tc-head').getBoundingClientRect();
+      return { x: r.left + 24, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.mouseClickAt(headRect.x, headRect.y);
+    await cdp.waitFor(
+      `(window.__MOCK_CALLS__ || []).some((c) => c.cmd === 'tray_card_open' && c.args.convoKey === null)`,
+      '托盘卡片头部点击打开主面板落点',
+    );
+
+    // 载荷事件更新 → 重渲染为 1 条未读、隐藏 more
+    const nextPayload = {
+      title: '1 条未读',
+      count: 1,
+      items: [
+        {
+          kind: 'direct',
+          convoKey: 'dev:dev-b',
+          name: 'Bob-Phone',
+          preview: '在吗',
+          time: '12:31',
+          unread: 1,
+        },
+      ],
+      footer: '点击打开 OrbDrop',
+    };
+    await cdp.eval(`window.__mockEmit('orb://tray_card', ${JSON.stringify(nextPayload)})`);
+    await cdp.waitFor(
+      `document.querySelector('.tc-title')?.textContent?.trim() === '1 条未读'`,
+      '托盘卡片事件更新标题',
+    );
+    const updated = await cdp.eval(`({
+      itemCount: document.querySelectorAll('.tc-item').length,
+      hasMore: !!document.querySelector('.tc-more'),
+      name: document.querySelector('.tc-name')?.textContent?.trim() ?? '',
+    })`);
+    assert(
+      updated.itemCount === 1 && !updated.hasMore && updated.name === 'Bob-Phone',
+      '托盘卡片：事件更新后重渲染（1 条、无还有提示）',
+      JSON.stringify(updated),
+    );
+
+    // Esc → tray_card_hide
+    await cdp.pressKey('Escape');
+    await cdp.waitFor(
+      `(window.__MOCK_CALLS__ || []).some((c) => c.cmd === 'tray_card_hide')`,
+      '托盘卡片 Esc 隐藏',
+    );
+    assert(
+      cdp.errors.length === 0 && cdp.consoleErrors.length === 0,
+      '托盘卡片页面无异常与 console.error',
+      cdp.errors.concat(cdp.consoleErrors).join('; '),
+    );
+  } catch (err) {
+    await logScenarioDiagnostics(cdp);
+    throw err;
+  } finally {
+    await cdp.close();
+  }
+}
+
+/** 悬浮窗右键菜单的 DOM 快照。 */
+async function orbCtxSnapshot(cdp) {
+  return cdp.eval(`(() => {
+    const root = document.querySelector('[data-od-id="ctx-menu"]');
+    if (!root) return null;
+    const r = root.getBoundingClientRect();
+    return {
+      items: [...root.querySelectorAll('.ctx-item')].map((b) => b.textContent.trim()),
+      compact: root.classList.contains('is-compact'),
+      shown: root.classList.contains('show'),
+      rect: { l: r.left, t: r.top, r: r.right, b: r.bottom },
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+    };
+  })()`);
+}
+
+async function scenarioTrayOnlyMode(browser, desktopUrl) {
+  console.log('\n--- 纯托盘模式（桌面 488px）---');
+  const { cdp } = await openPage(browser, desktopUrl, 'desktop', 488, 660, { showOrb: false });
+  try {
+    await cdp.waitFor(`document.querySelector('.orb-stage')?.classList.contains('tray-only')`, '纯托盘模式：stage 标记 tray-only');
+    assert(
+      await cdp.eval(`!document.querySelector('.orb') && !document.querySelector('.rq')`),
+      '纯托盘模式：不渲染悬浮球 / 圆角卡片',
+    );
+    const zoneVisibility = await cdp.eval(`getComputedStyle(document.querySelector('.orb-zone')).visibility`);
+    assert(zoneVisibility === 'hidden', '纯托盘模式：折叠态悬浮体热区隐藏', zoneVisibility);
+
+    // 托盘/热键重新叫回窗口后展开面板，展开态也不渲染悬浮体。
+    await cdp.eval(`window.__mockEmit('orb://show', undefined)`);
+    await cdp.waitFor(`document.querySelector('.orb-stage')?.classList.contains('open')`, '纯托盘模式：orb://show 展开面板');
+    assert(
+      await cdp.eval(`!document.querySelector('.orb') && !document.querySelector('.rq')`),
+      '纯托盘模式：面板展开时仍不渲染悬浮体',
+    );
+
+    // 设置页：显示悬浮窗为关、悬浮形态隐藏、全局快捷键保留；重新打开任一开关立即写回 showOrb。
+    await cdp.click('.ua-tab', 3);
+    await cdp.waitFor(`!!document.querySelector('.ua-main.is-settings')`, '纯托盘模式：设置页');
+    const initial = await cdp.eval(`(() => {
+      const el = document.querySelector('[data-show-orb]');
+      const text = document.querySelector('.ua-main.is-settings')?.textContent ?? '';
+      return el ? { checked: el.checked, shape: !!document.querySelector('.shape-picker'), shortcut: text.includes('全局快捷键') } : null;
+    })()`);
+    assert(
+      !!initial && initial.checked === false && initial.shape === false && initial.shortcut === true,
+      '纯托盘模式：设置页关闭「显示悬浮窗」并隐藏悬浮形态，保留全局快捷键',
+      JSON.stringify(initial),
+    );
+    await cdp.eval(`document.querySelector('[data-show-orb]').click()`);
+    await cdp.waitFor(`!!document.querySelector('.shape-picker')`, '纯托盘模式：打开显示悬浮窗后悬浮形态控件出现');
+    await cdp.waitFor(
+      `(window.__MOCK_CALLS__ || []).some((c) => c.cmd === 'update_settings' && c.args?.req?.showOrb === true)`,
+      '纯托盘模式：打开显示悬浮窗写回 showOrb=true',
+    );
+    assert(true, '纯托盘模式：显示悬浮窗打开后保存 showOrb=true');
+    await cdp.eval(`document.querySelector('[data-show-orb]').click()`);
+    await cdp.waitFor(`!document.querySelector('.shape-picker')`, '纯托盘模式：关闭显示悬浮窗后悬浮形态控件隐藏');
+    await cdp.waitFor(
+      `(window.__MOCK_CALLS__ || []).filter((c) => c.cmd === 'update_settings' && c.args?.req?.showOrb === false).length > 0`,
+      '纯托盘模式：关闭显示悬浮窗写回 showOrb=false',
+    );
+    assert(true, '纯托盘模式：显示悬浮窗关闭后保存 showOrb=false');
+
+    // 收起面板 → 右上角按钮改称「隐藏到托盘」，点击后调 hide_to_tray（不发贴边动画）。
+    const hideLabel = await cdp.eval(
+      `document.querySelectorAll('.ua-appbar button.ua-iconbtn').length ? [...document.querySelectorAll('.ua-appbar button.ua-iconbtn')].some((b) => b.getAttribute('aria-label') === '隐藏到托盘') : false`,
+    );
+    assert(hideLabel === true, '纯托盘模式：主界面右上角收起按钮改为「隐藏到托盘」');
+    const hideBefore = await cdp.eval(
+      `(window.__MOCK_CALLS__ || []).filter((c) => c.cmd === 'hide_to_tray').length`,
+    );
+    await cdp.click('button[aria-label="隐藏到托盘"]');
+    await cdp.waitFor(
+      `(window.__MOCK_CALLS__ || []).filter((c) => c.cmd === 'hide_to_tray').length > ${hideBefore}`,
+      '纯托盘模式：收起面板调用 hide_to_tray',
+    );
+    await cdp.waitFor(`!document.querySelector('.orb-stage')?.classList.contains('open')`, '纯托盘模式：收起后面板关闭');
+    assert(true, '纯托盘模式：收起面板隐藏到托盘');
+
+    // 收起后全局快捷键（orb://hotkey，wasHidden=true）仍能打开面板；再按一次收起并隐藏。
+    await cdp.eval(`window.__mockEmit('orb://hotkey', { wasHidden: true })`);
+    await cdp.waitFor(`document.querySelector('.orb-stage')?.classList.contains('open')`, '纯托盘模式：热键在隐藏态打开面板');
+    await cdp.eval(`window.__mockEmit('orb://hotkey', { wasHidden: false })`);
+    await cdp.waitFor(
+      `(window.__MOCK_CALLS__ || []).filter((c) => c.cmd === 'hide_to_tray').length > ${hideBefore + 1}`,
+      '纯托盘模式：再按热键收起并隐藏到托盘',
+    );
+    assert(true, '纯托盘模式：全局快捷键保持可切换面板显隐');
+
+    assert(
+      cdp.errors.length === 0 && cdp.consoleErrors.length === 0,
+      '纯托盘模式：无异常与 console.error',
+      cdp.errors.concat(cdp.consoleErrors).join('; '),
+    );
+  } catch (err) {
+    await logScenarioDiagnostics(cdp);
+    throw err;
+  } finally {
+    await cdp.close();
+  }
+}
+
+async function scenarioOrbContextMenu(browser, desktopUrl) {
+  console.log('\n--- 悬浮窗右键菜单（桌面 488px）---');
+
+  // 圆球：四项菜单 / Esc 关闭 / 在线直切 / 打开面板。
+  {
+    const { cdp } = await openPage(browser, desktopUrl, 'desktop', 488, 660);
+    try {
+      await cdp.waitFor(`!!document.querySelector('.orb')`, '悬浮球渲染');
+      await cdp.click('.orb', 0, 'right');
+      await cdp.waitFor(`!!document.querySelector('[data-od-id="ctx-menu"].show')`, '圆球右键菜单显形');
+      const first = await orbCtxSnapshot(cdp);
+      assert(
+        !!first &&
+          first.compact &&
+          JSON.stringify(first.items) === JSON.stringify(['打开面板', '切换到离线', '切换为卡片', '设置…']),
+        '圆球右键：紧凑菜单四项（打开面板 / 切换到离线 / 切换为卡片 / 设置…）',
+        JSON.stringify(first),
+      );
+      assert(
+        first.rect.l >= 0 && first.rect.t >= 0 && first.rect.r <= first.vw && first.rect.b <= first.vh,
+        '圆球右键：菜单落在窗口内',
+        JSON.stringify(first.rect),
+      );
+
+      await cdp.pressKey('Escape');
+      await cdp.waitFor(`!document.querySelector('[data-od-id="ctx-menu"]')`, '圆球右键：Esc 关闭菜单');
+
+      // 切换到离线：菜单关、状态离线、下一次菜单项变成「切换到在线」。
+      await cdp.click('.orb', 0, 'right');
+      await cdp.waitFor(`!!document.querySelector('[data-od-id="ctx-menu"].show')`, '圆球右键菜单再次显形');
+      await cdp.click('[data-od-id="ctx-menu"] .ctx-item', 1);
+      await cdp.waitFor(`document.querySelector('.orb-stage')?.classList.contains('offline')`, '圆球右键：切到离线');
+      const call = await cdp.eval(
+        `(window.__MOCK_CALLS__ || []).filter((c) => c.cmd === 'set_online').at(-1)?.args ?? null`,
+      );
+      assert(call && call.online === false, '圆球右键：切离线调用 set_online(false)', JSON.stringify(call));
+      await cdp.waitFor(`!document.querySelector('[data-od-id="ctx-menu"]')`, '圆球右键：选择后菜单关闭');
+
+      await cdp.click('.orb', 0, 'right');
+      await cdp.waitFor(`!!document.querySelector('[data-od-id="ctx-menu"].show')`, '圆球右键菜单第三次显形');
+      const second = await orbCtxSnapshot(cdp);
+      assert(second.items[1] === '切换到在线', '圆球右键：离线后变为「切换到在线」', JSON.stringify(second.items));
+
+      await cdp.click('[data-od-id="ctx-menu"] .ctx-item', 0);
+      await cdp.waitFor(`document.querySelector('.orb-stage')?.classList.contains('open')`, '圆球右键：打开面板');
+      const tab = await cdp.eval(`document.querySelector('.ua-tab.active > span:last-child')?.textContent?.trim() ?? ''`);
+      assert(tab === '会话', '圆球右键：打开面板落在会话页', tab);
+      assert(
+        cdp.errors.length === 0 && cdp.consoleErrors.length === 0,
+        '圆球右键：无异常与 console.error',
+        cdp.errors.concat(cdp.consoleErrors).join('; '),
+      );
+    } catch (err) {
+      await logScenarioDiagnostics(cdp);
+      throw err;
+    } finally {
+      await cdp.close();
+    }
+  }
+
+  // 圆角卡片：header/空白弹悬浮窗菜单；最外层共享项仍弹条目菜单；切换形态可用。
+  {
+    const { cdp } = await openPage(browser, desktopUrl, 'desktop', 488, 660, { orbShape: 'rect' });
+    try {
+      await cdp.waitFor(`!!document.querySelector('.rq')`, '圆角卡片渲染');
+      await cdp.click('.rq-head', 0, 'right');
+      await cdp.waitFor(`!!document.querySelector('[data-od-id="ctx-menu"].show')`, '卡片右键菜单显形');
+      const head = await orbCtxSnapshot(cdp);
+      assert(
+        !!head &&
+          head.compact &&
+          JSON.stringify(head.items) === JSON.stringify(['打开面板', '切换到离线', '切换为圆球', '设置…']),
+        '卡片右键：标题区弹出悬浮窗菜单（当前为卡片 → 切换为圆球）',
+        JSON.stringify(head),
+      );
+
+      // 最外层共享项仍走条目菜单（不是悬浮窗菜单）。
+      await cdp.pressKey('Escape');
+      await cdp.waitFor(`!document.querySelector('[data-od-id="ctx-menu"]')`, '卡片右键：Esc 关闭菜单');
+      await cdp.click('.rq-item:not(.is-up)', 0, 'right');
+      await cdp.waitFor(`!!document.querySelector('[data-od-id="ctx-menu"].show')`, '卡片共享项右键菜单显形');
+      const item = await orbCtxSnapshot(cdp);
+      assert(
+        !!item && item.items.includes('复制路径') && !item.items.includes('切换为圆球'),
+        '卡片右键：最外层共享项仍弹条目菜单（复制路径，不是悬浮窗菜单）',
+        JSON.stringify(item.items),
+      );
+      await cdp.pressKey('Escape');
+      await cdp.waitFor(`!document.querySelector('[data-od-id="ctx-menu"]')`, '卡片右键：关闭条目菜单');
+
+      // 切换为圆球 → .rq 换成 .orb，设置里写回 orbShape=circle。
+      await cdp.click('.rq-head', 0, 'right');
+      await cdp.waitFor(`!!document.querySelector('[data-od-id="ctx-menu"].show')`, '卡片右键菜单再次显形');
+      await cdp.click('[data-od-id="ctx-menu"] .ctx-item', 2);
+      await cdp.waitFor(`!!document.querySelector('.orb') && !document.querySelector('.rq')`, '卡片右键：切换为圆球');
+      const shapeCall1 = await cdp.eval(
+        `(window.__MOCK_CALLS__ || []).filter((c) => c.cmd === 'update_settings').at(-1)?.args?.req?.orbShape ?? null`,
+      );
+      assert(shapeCall1 === 'circle', '卡片右键：切换形态写回 orbShape=circle', String(shapeCall1));
+
+      // 再切回圆角卡片。
+      await cdp.click('.orb', 0, 'right');
+      await cdp.waitFor(`!!document.querySelector('[data-od-id="ctx-menu"].show')`, '切换后圆球右键菜单显形');
+      await cdp.click('[data-od-id="ctx-menu"] .ctx-item', 2);
+      await cdp.waitFor(`!!document.querySelector('.rq') && !document.querySelector('.orb')`, '圆球右键：切回圆角卡片');
+      const shapeCall2 = await cdp.eval(
+        `(window.__MOCK_CALLS__ || []).filter((c) => c.cmd === 'update_settings').at(-1)?.args?.req?.orbShape ?? null`,
+      );
+      assert(shapeCall2 === 'rect', '圆球右键：切换形态写回 orbShape=rect', String(shapeCall2));
+      assert(
+        cdp.errors.length === 0 && cdp.consoleErrors.length === 0,
+        '卡片右键：无异常与 console.error',
+        cdp.errors.concat(cdp.consoleErrors).join('; '),
+      );
+    } catch (err) {
+      await logScenarioDiagnostics(cdp);
+      throw err;
+    } finally {
+      await cdp.close();
+    }
+  }
+
+  // 圆球：「设置…」展开面板并落到设置页。
+  {
+    const { cdp } = await openPage(browser, desktopUrl, 'desktop', 488, 660);
+    try {
+      await cdp.waitFor(`!!document.querySelector('.orb')`, '悬浮球渲染（设置入口）');
+      await cdp.click('.orb', 0, 'right');
+      await cdp.waitFor(`!!document.querySelector('[data-od-id="ctx-menu"].show')`, '悬浮球右键菜单（设置入口）');
+      await cdp.click('[data-od-id="ctx-menu"] .ctx-item', 3);
+      await cdp.waitFor(
+        `document.querySelector('.orb-stage')?.classList.contains('open') && document.querySelector('.ua-main')?.classList.contains('is-settings')`,
+        '圆球右键：设置页展开',
+      );
+      const tab = await cdp.eval(`document.querySelector('.ua-tab.active > span:last-child')?.textContent?.trim() ?? ''`);
+      assert(tab === '设置', '圆球右键：设置… 打开设置页', tab);
+      assert(
+        cdp.errors.length === 0 && cdp.consoleErrors.length === 0,
+        '圆球右键（设置）：无异常与 console.error',
+        cdp.errors.concat(cdp.consoleErrors).join('; '),
+      );
+    } catch (err) {
+      await logScenarioDiagnostics(cdp);
+      throw err;
+    } finally {
+      await cdp.close();
+    }
+  }
+}
+
 async function main() {
   const browserPath = findBrowser();
   if (!browserPath) {
@@ -9594,6 +10090,9 @@ async function main() {
     await scenarioTitleTopSpacing(browser, desktopVite.url, mobileVite.url);
     await scenarioSearchShortcutsDesktop(browser, desktopVite.url);
     await scenarioSearchShortcutsMobile(browser, mobileVite.url, 393, 852);
+    await scenarioTrayCard(browser, desktopVite.url);
+    await scenarioOrbContextMenu(browser, desktopVite.url);
+    await scenarioTrayOnlyMode(browser, desktopVite.url);
   } finally {
     const closers = [
       ['浏览器', () => browser?.close()],

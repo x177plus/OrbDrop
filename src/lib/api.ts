@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { ShareItem, SharePeerGrant, AppSettings, PeerDevice, PeerShareItem, TreeEntry, PushInvite, PushBatch, BcTarget, BcStatus, DragOutSource, DragTicket, FsDrive, FsListing, LocalPick, PickerFavorite, PickedFile, InstalledApp, ChatFileMsg, ChatQuote, ChatSnapshot, ChatExportResult, InboxEntry, InboxChild, SavedFile, RelayTraffic, UpdateState, KeepAliveState, OpenedPage, NotifyState, LocalSendStatus, ShortcutStatus, FirewallStatus, AndroidShareState, AndroidShareRoot, AndroidShareListing, ShareUpdateEntry, StickerItem, StickerSearch, StickerSync, StickerFetch, StickerAddInput, BlockedPeer } from './types';
 import type { ScreenMetrics, ScreenRect } from './orbLayout';
+import type { TrayCardPayload } from './traySummary';
 
 // Share management
 export function addShare(path: string): Promise<ShareItem> {
@@ -80,7 +81,7 @@ export function getSettings(): Promise<AppSettings> {
   return invoke('get_settings');
 }
 
-export function updateSettings(s: Partial<AppSettings> & { port: number; downloadDir: string; deviceSubdir: boolean; autoAcceptPaired: boolean; downloadMode: string; deviceName: string; language: string; autoStart: boolean; bcExePath: string; autoBroadcastNew: boolean; stickerSuggestEnabled?: boolean; groupRelay: boolean; allowRelay: boolean; relayMemory: boolean; transferWorkers: number; transferBlockMb: number }): Promise<AppSettings> {
+export function updateSettings(s: Partial<AppSettings> & { port: number; downloadDir: string; deviceSubdir: boolean; autoAcceptPaired: boolean; downloadMode: string; deviceName: string; language: string; autoStart: boolean; bcExePath: string; autoBroadcastNew: boolean; stickerSuggestEnabled?: boolean; groupRelay: boolean; allowRelay: boolean; relayMemory: boolean; transferWorkers: number; transferBlockMb: number; showOrb?: boolean }): Promise<AppSettings> {
   return invoke('update_settings', { req: s });
 }
 
@@ -1154,6 +1155,11 @@ export function orbFocus(): Promise<void> {
   return invoke('orb_focus');
 }
 
+/** 纯托盘模式：把主窗口隐藏到系统托盘（看门狗不会把它误叫回来）。 */
+export function hideToTray(): Promise<void> {
+  return invoke('hide_to_tray');
+}
+
 export function orbSetRect(rect: ScreenRect): Promise<void> {
   return invoke('orb_set_rect', { x: rect.x, y: rect.y, w: rect.w, h: rect.h });
 }
@@ -1203,6 +1209,30 @@ export function orbSaveCenter(x: number, y: number): Promise<void> {
  */
 export function traySetAlert(active: boolean): Promise<void> {
   return invoke('tray_set_alert', { active });
+}
+
+/**
+ * 告诉托盘：有通知/未读时 tooltip 里那一行摘要是什么（空串 = 清除摘要，tooltip 回落为
+ * 在线/离线文案）。摘要由前端按当前语言与待办状态汇总，后端负责单行清洗与限长；
+ * 只有桌面端有托盘，这条命令也只在桌面构建里注册。
+ */
+export function traySetSummary(text: string): Promise<void> {
+  return invoke('tray_set_summary', { text });
+}
+
+/**
+ * 告诉托盘：悬停卡片的结构化载荷（`null` = 清空 → 立即隐藏卡片）。所有文案（标题、
+ * 条目、底部提示、还有 N 条）都由主窗口按当前语言生成；后端清洗/限长后缓存，只有变化时
+ * 才通知卡片窗口（`orb://tray_card`）。仅 Windows 会真正创建卡片窗口，macOS/Linux 上
+ * 这条命令只更新缓存，原生 tooltip 摘要继续走 `traySetSummary`。
+ */
+export function traySetCard(payload: TrayCardPayload | null): Promise<void> {
+  return invoke('tray_set_card', { payload });
+}
+
+/** 立即隐藏托盘悬停卡片（主面板打开 / 卡片按 Esc 时用）。 */
+export function trayCardHide(): Promise<void> {
+  return invoke('tray_card_hide');
 }
 
 // 对端浏览：**走后端命令**，不在 WebView 里直接 fetch 对端。

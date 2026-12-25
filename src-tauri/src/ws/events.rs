@@ -437,6 +437,26 @@ pub mod ui {
     /// 与 `ORB_SHOW` 分开：那条是"打开主界面"（双击 / 第二份进程），这条是"打开该看的那件事"，
     /// 两者在界面上落到的视图不同，合成一条就得在界面里再猜一次"这次是哪种"。
     pub const TRAY_ALERT: &str = "orb://tray_alert";
+    /// 托盘右键菜单动作项的结果（复制地址、收件目录）。
+    ///
+    /// 载荷是后端 `tray::TrayAction` 的结构化枚举（`kind` 区分）：
+    /// - `{ kind: "copied", text }`：本机地址已写入系统剪贴板 → 面板恰好展开时前端 toast「已复制 {text}」；
+    /// - `{ kind: "copy_failed" }`：找不到地址或剪贴板写入失败 → 前端 toast「复制失败，请手动输入」；
+    /// - `{ kind: "open_failed", error }`：打开收件文件夹失败 → 前端 toast「打开失败：{error}」。
+    ///
+    /// 后端只回答"发生了什么"，主要反馈是托盘 tooltip 的临时提示；这些动作**不展开面板**，
+    /// 事件仅用于面板恰好展开时的 toast（收起态前端 `toast()` 直接丢弃，不排队、不进角标）。
+    /// 检查更新已改由后端直接触发，结果走 `update://state` 与托盘 tooltip，不再经这条事件。
+    pub const TRAY_ACTION: &str = "orb://tray_action";
+    /// 托盘悬停通知卡片的结构化载荷变化（仅 Windows 有卡片窗口；macOS/Linux 不监听）。
+    ///
+    /// 载荷是后端 `tray_card::CardPayload`（camelCase）或 `null`（清空）。只在清洗后的
+    /// 载荷真的变化时发；卡片窗口挂载时另用 `tray_card_state` 读取当前载荷。
+    pub const TRAY_CARD: &str = "orb://tray_card";
+    /// 卡片被点击（条目 / 头部 / 底部）且主窗口已经叫回台面 → 界面打开目标会话或走托盘
+    /// 左键同一套落点。载荷 `{ convoKey: string | null }`：`convoKey` 为对应未读会话时
+    /// 直接打开那条会话；为空时按 `openTrayAlert()` 落到当前最该看的事。
+    pub const TRAY_CARD_OPEN: &str = "orb://tray_card_open";
     /// 窗口那边刚被看门狗救过一次（被系统藏起来 / 被最小化 / 落在所有显示器之外 / 显示器拓扑
     /// 或缩放变了）：界面把**自己那份几何**重排一遍（当前形态的尺寸 + 吸附落位；面板开着就夹回
     /// 工作区）。这些都是照"上一次拓扑"算的 —— 远控的虚拟屏、拔显示器、分辨率/缩放变化之后

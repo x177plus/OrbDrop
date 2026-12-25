@@ -3,7 +3,7 @@
  * 一条命令发布一版：
  *   构建 → 签名 → 生成 update.json → 落入本仓根目录（update.json + CHANGELOG.md）→
  *   （远端）commit + tag → GitHub 推 master/tag；Gitee 推 gitee-mirror 快照与镜像 tag
- *   → 建 Release 传附件 → 回读校验。
+ *   → 建 Release 传附件 → 回读校验 → 同步官网发布数据并推送（Vercel 自动部署）。
  *
  * 两种模式：
  *   默认（远端）：上面全走。需要配置里的 owner/repo，以及环境变量 GITHUB_TOKEN / GITEE_TOKEN。
@@ -60,6 +60,7 @@ import {
   warn,
 } from "./lib/release-common.mjs";
 import { ensureRepoFiles, listTracked, upsertChangelog } from "./lib/releases-repo.mjs";
+import { syncWebsiteRelease } from "./lib/website-sync.mjs";
 
 const USAGE = `用法：node scripts/release.mjs [选项]
 
@@ -371,10 +372,26 @@ const uploadFiles = [
 
 /* ---------- 远端：git → Release → 回读校验 ---------- */
 
+let websiteSyncError = null;
 if (LOCAL) {
   printLocalRecipe(cfg, manifest);
 } else {
   await publishRemote(cfg, tokens, ver, tag, notes, branchOfRepo(cfg), uploadFiles);
+  step("同步官网发布数据（OrbDrop-website）");
+  try {
+    const synced = syncWebsiteRelease(manifest, cfg);
+    if (synced.status === "skipped") {
+      warn(`跳过官网同步：${synced.reason}`);
+      warn("  官网仓库就位后重新执行：npm run sync:website");
+    } else if (synced.status === "unchanged") {
+      ok(`官网发布数据已是最新（v${synced.version} · ${synced.released}）`);
+    } else {
+      ok(`官网发布数据已更新到 v${synced.version} · ${synced.released}`);
+    }
+  } catch (e) {
+    websiteSyncError = e instanceof Error ? e.message : String(e);
+    warn(`官网同步失败：${websiteSyncError}`);
+  }
 }
 
 step("完成");
@@ -387,6 +404,11 @@ for (const [key, art] of Object.entries(manifest.desktop)) {
   for (const m of art.mirrors) note(`    ${m}`);
 }
 log();
+if (websiteSyncError) {
+  warn("主项目发布已完成，但官网发布数据没有同步成功。");
+  warn("修复后执行：npm run sync:website");
+  process.exitCode = 1;
+}
 
 /* =======================================================================
  * 下面都是函数定义（上面是主流程，Node 的 ESM 会提升函数声明，所以放在后面没关系）

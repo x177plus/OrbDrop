@@ -388,12 +388,12 @@
               {#if shares > 0}
                 <span
                   class="d-share-summary"
-                  title={t('共享 {n} 项', { n: shares })}
-                  aria-label={t('共享 {n} 项', { n: shares })}
+                  title={t('对方共享给本机的共享项（{n} 项），可在「浏览」查看', { n: shares })}
+                  aria-label={t('对方共享给本机的共享项（{n} 项），可在「浏览」查看', { n: shares })}
                 >
                   <Icon name="folder" />
                   <span class="d-share-num num">{shares}</span>
-                  <span class="d-share-full">{t('共享 {n} 项', { n: shares })}</span>
+                  <span class="d-share-full">{t('可浏览 {n} 项', { n: shares })}</span>
                 </span>
               {/if}
               {#if chip}

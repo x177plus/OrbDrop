@@ -25,7 +25,7 @@
   } from "$lib/composer";
   import ImagePreview from "$lib/components/ImagePreview.svelte";
   import ImageViewer from "$lib/components/ImageViewer.svelte";
-  import { centerInScroller, resolveJumpPin } from "$lib/scroll";
+  import { centerInScroller, resolveJumpPin, unreadDividerInView } from "$lib/scroll";
   import TransferRing from "$lib/components/TransferRing.svelte";
   import MessageActionsPopover from "./components/MessageActionsPopover.svelte";
   import { t } from "$lib/i18n.svelte";
@@ -59,6 +59,12 @@
   const items = $derived(chat.itemsOf(convoKey));
   const unreadMark = $derived(chat.unreadMarkOf());
   const canJumpUnread = $derived(!!unreadMark && items.some((item) => item.id === unreadMark.id));
+  /**
+   * 打开会话落底后量过：第一条未读分隔线已经完整落在聊天记录视口内（消息不多、一屏放得下）
+   * 时不显示「跳到第一条未读」。只在打开/换会话并落底时量一次，不随滚动来回切换整行高度。
+   */
+  let unreadInView = $state(false);
+  const showUnreadJump = $derived(canJumpUnread && !unreadInView);
   /** 会话记录真正窗口化：最多挂 2 页（240 条），滚到上下边缘换窗并保持滚动锚点。 */
   const CHAT_RENDER_MAX = CHAT_PAGE_SIZE * 2;
   let windowStart = $state(0);
@@ -495,6 +501,16 @@
     el.scrollTop = el.scrollHeight;
     rememberScroll(el);
     pinned = true;
+  }
+
+  /** 打开 / 换会话落底后量一次：第一条未读分隔线已在屏幕范围内就不必再摆跳转入口。 */
+  function measureUnreadInView(): void {
+    const el = logEl;
+    if (!el || !unreadMark) {
+      unreadInView = false;
+      return;
+    }
+    unreadInView = unreadDividerInView(el);
   }
 
   /**
@@ -1119,19 +1135,26 @@
     const el = logEl;
     if (!el) return;
     const fresh = pinnedThread !== convoKey;
-    if (fresh) pinnedThread = convoKey;
+    if (fresh) {
+      pinnedThread = convoKey;
+      unreadInView = false;
+    }
     if (pinned) {
       const total = untrack(() => items.length);
       if (total > windowEnd) {
         windowStart = Math.max(0, total - CHAT_RENDER_MAX);
         windowEnd = total;
         void tick().then(() => {
-          if (pinned) pinBottom();
+          if (pinned) {
+            pinBottom();
+            if (fresh) measureUnreadInView();
+          }
         });
         return;
       }
     }
     if (fresh || pinned) pinBottom();
+    if (fresh) measureUnreadInView();
   });
 
   // 用户翻上去看历史时，统计期间新到的入站消息；滚回底部清零。
@@ -1391,7 +1414,7 @@
     </button>
   </div>
 {/if}
-{#if canJumpUnread}
+{#if showUnreadJump}
   <div class="chat-unread-bar">
     <button class="chat-unread-jump" type="button" onclick={() => void jumpToFirstUnread()}>
       <span class="cuj-dot" aria-hidden="true"></span>

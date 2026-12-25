@@ -8,6 +8,7 @@
 
 <p>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License"></a>
+  <a href="https://app.177.plus/OrbDrop/"><img src="https://img.shields.io/badge/website-app.177.plus%2FOrbDrop-156FD3.svg" alt="Website"></a>
   <a href="https://github.com/x177plus/OrbDrop/releases/latest"><img src="https://img.shields.io/github/v/release/x177plus/OrbDrop?sort=semver&color=green" alt="Release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-0078d4.svg" alt="Platform">
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB.svg?logo=tauri&logoColor=white" alt="Tauri">
@@ -36,9 +37,9 @@ LAN only: no NAT traversal, no relay servers, no cloud, no accounts.
 ## Download
 
 Pick your platform, then take the file in the “Download this” column; `<version>` is the release
-version (for example `0.4.0`). Release pages:
+version (for example `0.4.1`). Release pages:
 [GitHub latest](https://github.com/x177plus/OrbDrop/releases/latest) ·
-[Gitee latest](https://gitee.com/x177plus/OrbDrop/releases).
+[Gitee latest](https://gitee.com/x177plus/OrbDrop/releases) · [Website](https://app.177.plus/OrbDrop/).
 
 | Platform | Download this | Notes |
 | --- | --- | --- |

@@ -231,6 +231,14 @@ node scripts/release.mjs --version 0.2.0 --notes "…" \
 macOS 包用 `--macos-zip` / `--macos-dmg` 显式传入（不传 zip 会让 macOS 从清单里消失）；别用
 `--skip-build` 复用旧产物（APK 有内部版本校验，桌面 exe 没有）。
 
+远端发布并回读校验通过后，`release.mjs` 会顺手把同一份清单里的版本号、发布日期与下载数据（文件名 /
+大小 / SHA-256 / GitHub 与 Gitee 链接）写进官网仓库的 `src/data/release.json`，只提交这一个文件并
+推送到官网 `main`，由 Vercel 自动部署；官网的文案、FAQ 与截图不自动改。官网仓库路径默认
+`../../_websites/orbdrop`，可在 `scripts/release.local.json` 用 `website.repoPath` / `remote` / `branch`
+改，或用环境变量 `ORBDROP_WEBSITE_DIR`；仓库不存在时只提示跳过。补同步单独执行
+`npm run sync:website`（`--dry-run` 只检查，`--no-push` 不推送）。首次把官网仓库建好时，可以先用
+`npm run sync:website` 写入当前 `update.json` 对应的 `release.json`。
+
 远端模式要两个 token 调 API：**先读环境变量**（`GITHUB_TOKEN` / `GITEE_TOKEN`），**没有就读
 `scripts/release.local.env`**（已 gitignore，一行一个 `KEY=VALUE`，模板里写了去哪申请与要勾的权限；
 整体换路径用 `ORBDROP_RELEASE_SECRETS`）。脚本只会 `git add` 清单与 `CHANGELOG.md` 两处 ——

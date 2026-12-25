@@ -9,6 +9,7 @@
     expanded = false,
     onToggle,
     onDragStart,
+    onContext,
   }: {
     badgeCount?: number;
     /** 左上角那颗待处理数（面板里那组通知 —— **不含本机在途的推送卡** —— **加上会话未读与还没确认的群邀请**）。 */
@@ -17,6 +18,8 @@
     onToggle: () => void;
     /** 起拖：校正锚点并把窗口拖动交给 OS（`App.beginOrbDrag`） */
     onDragStart: (info: OrbDragInfo) => void;
+    /** 右键悬浮球本身（指针在窗口里的坐标）：弹悬浮窗自身的快捷菜单（见 `App.openOrbCtx`）。 */
+    onContext?: (x: number, y: number) => void;
   } = $props();
 
   // 这里不能用 data-tauri-drag-region。Tauri 的拖拽脚本在 document 上监听 mousedown：
@@ -107,6 +110,17 @@
       onToggle();
     }
   }
+
+  /**
+   * 右键整颗球：弹悬浮窗菜单（App 的 `openOrbCtx`）。`stopPropagation` 与内容格同一口径：
+   * 右键不参与移窗/单击（那两条只认主键），也不让卡片/默认右键菜单接手。
+   */
+  function handleContextMenu(e: MouseEvent) {
+    if (!onContext) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onContext(e.clientX, e.clientY);
+  }
 </script>
 
 <button
@@ -119,6 +133,7 @@
   onpointerup={handlePointerUp}
   onpointercancel={() => { pressed = false; moved = true; }}
   onkeydown={handleKeyDown}
+  oncontextmenu={handleContextMenu}
 >
   <span class="mark">
     <span class="pulse"></span>

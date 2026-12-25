@@ -18,6 +18,17 @@ export default defineConfig(({ mode }) => ({
   // 另一个分支连同它的动态 import 会被摇掉。
   build: {
     outDir: mode === "mobile" ? "dist-mobile" : "dist",
+    // 托盘悬停卡片只在桌面端：独立多页入口 `tray-card.html`（`src/trayCard.ts`）。
+    // 移动端保持默认单入口 `index.html`，产物里不会多出卡片页或它的 JS/CSS。
+    rollupOptions:
+      mode === "mobile"
+        ? undefined
+        : {
+            input: {
+              main: fileURLToPath(new URL("./index.html", import.meta.url)),
+              "tray-card": fileURLToPath(new URL("./tray-card.html", import.meta.url)),
+            },
+          },
     // JS 语法也钉到下限：默认目标是 Chrome 107+，不改的话新语法（Svelte 5 运行时里的 `??=`）会被
     // 原样留在产物里，而低于 Chrome 85 的引擎**解析期就 SyntaxError** → 整块脚本作废 → 纯白屏
     // （实测：三星 SM-G8750 + 系统 WebView 81，见 `docs/p1-implementation.md` §35）。

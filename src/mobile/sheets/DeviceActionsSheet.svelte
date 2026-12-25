@@ -18,7 +18,7 @@
   });
   const desc = $derived(
     d
-      ? `${d.ip}:${d.port}${chip ? ` · ${chip.label}` : ""}${shareCount ? ` · ${t("共享 {n} 项", { n: shareCount })}` : ""}`
+      ? `${d.ip}:${d.port}${chip ? ` · ${chip.label}` : ""}${shareCount ? ` · ${t("可浏览 {n} 项", { n: shareCount })}` : ""}`
       : "",
   );
   $effect(() => {

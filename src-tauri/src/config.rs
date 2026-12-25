@@ -545,6 +545,11 @@ pub struct AppSettings {
     pub localsend_enabled: bool,
     /// 折叠态悬浮形态（设置里的「悬浮形态」）。见 `OrbShape`。
     pub orb_shape: OrbShape,
+    /// 是否显示悬浮窗（设置里的「显示悬浮窗」，默认开）。
+    ///
+    /// 关闭 = 纯托盘模式：启动和收起面板时直接隐藏主窗口到托盘，只保留托盘入口、
+    /// 托盘悬停卡片与全局快捷键；不显示圆球/圆角卡片。见 `Config::show_orb`。
+    pub show_orb: bool,
     /// 新添加的目录/文件是否默认开播（设置里的「添加后自动共享」，默认关）。见 `Config::auto_broadcast_new`。
     pub auto_broadcast_new: bool,
     /// 本地表情候选不足时是否联网用斗图啦补足（设置里的「联网补足表情」，**默认关**）。
@@ -578,6 +583,7 @@ impl Default for AppSettings {
             online: true,
             localsend_enabled: false,
             orb_shape: OrbShape::default(),
+            show_orb: true,
             auto_broadcast_new: false,
             sticker_suggest_enabled: false,
             group_relay: default_relay_enabled(),
@@ -757,6 +763,13 @@ pub struct Config {
     /// 折叠态悬浮形态（设置里的「悬浮形态」）：圆球 / 圆角矩形悬浮框。见 `OrbShape`。
     #[serde(default)]
     pub orb_shape: OrbShape,
+    /// 是否显示悬浮窗（设置里的「显示悬浮窗」，**默认开**）。
+    ///
+    /// 关闭 = 纯托盘模式：启动与收起面板时直接隐藏主窗口到托盘，只保留托盘（以及
+    /// 托盘悬停卡片、全局快捷键）入口；`orb_shape` 继续保留，重新打开后沿用原形态。
+    /// 旧配置没有这一项时按默认开读。
+    #[serde(default = "default_show_orb")]
+    pub show_orb: bool,
     /// 文件选择框的「常用」列表（F-50）：**默认空**，全靠用户右键目录攒。
     ///
     /// 放配置文件里而不是 webview 的 localStorage：它跟共享项一样是**用户数据** ——
@@ -964,6 +977,11 @@ fn default_auto_start() -> bool {
     true
 }
 
+/// 是否显示悬浮窗的缺省：**开**（旧配置没有这一项时也保持显示）。
+pub fn default_show_orb() -> bool {
+    true
+}
+
 /// 全局显隐快捷键的平台默认值（F-03）。
 ///
 /// 都用**左侧**修饰键：右手在鼠标上时左手单手可按，且不依赖右 Alt（不少 60% 键盘没有）。
@@ -1011,6 +1029,7 @@ impl Config {
             online: self.online,
             localsend_enabled: self.localsend_enabled,
             orb_shape: self.orb_shape,
+            show_orb: self.show_orb,
             auto_broadcast_new: self.auto_broadcast_new,
             sticker_suggest_enabled: self.sticker_suggest_enabled,
             group_relay: self.group_relay,
@@ -1382,6 +1401,7 @@ impl Default for Config {
             orb_center: None,
             orb_pos: None,
             orb_shape: OrbShape::default(),
+            show_orb: true,
             picker_favorites: Vec::new(),
             online: true,
             localsend_enabled: false,
@@ -2539,6 +2559,7 @@ broadcastEnabled = false
             transfer_workers: default_transfer_workers(),
             transfer_block_mb: default_transfer_block_mb(),
             orb_shape: OrbShape::Rect,
+            show_orb: false,
             online: false,
             localsend_enabled: false,
             auto_broadcast_new: true,
@@ -3170,6 +3191,23 @@ broadcastEnabled = false
             "\"circle\""
         );
         assert_eq!(serde_json::to_string(&OrbShape::Rect).unwrap(), "\"rect\"");
+    }
+
+    /// 「显示悬浮窗」跨重启有效；**旧配置**（没有这一项）读出来是**开**（保持原来的行为），
+    /// 显式关闭才进入纯托盘模式。
+    #[test]
+    fn show_orb_defaults_true_and_round_trips() {
+        let old: Config = toml::from_str("deviceId = \"device-1\"\n").unwrap();
+        assert!(old.show_orb, "老配置没有 showOrb：默认显示悬浮窗");
+        assert!(old.settings().show_orb, "AppSettings 要带上 showOrb");
+
+        let off: Config =
+            toml::from_str("deviceId = \"device-1\"\nshowOrb = false\n").unwrap();
+        assert!(!off.show_orb);
+        assert!(!off.settings().show_orb);
+        let back = toml::to_string(&off).unwrap();
+        let again: Config = toml::from_str(&back).unwrap();
+        assert!(!again.show_orb, "落盘再读回来仍是纯托盘模式");
     }
 
     /// 「添加后自动共享」跨重启有效；**旧配置**（没有这一项）读出来是**关**。

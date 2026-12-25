@@ -15,7 +15,7 @@
   import { getDevices, loadDevices, isLocalOnline, noteLocalOnline, deviceById, deviceShortName, deviceDisplayName, deviceInteractionChip, peerShortName, saveDeviceRemark, blockDevice, unicastBlockedTip, needsRepair, connectionHelpVisible, showConnectionHelp, hideConnectionHelp } from '$lib/stores/devices.svelte';
   import { getServerPort, setServerPort, loadShares, addShare, removeShare, getShares, reorderShares, toggleBroadcast, renameShare } from '$lib/stores/shares.svelte';
   import { isShareScoped, shareBroadcastRecipients } from '$lib/shareAccess';
-  import { loadSettings, getSettings } from '$lib/stores/settings.svelte';
+  import { loadSettings, getSettings, updateSettings } from '$lib/stores/settings.svelte';
   import { getPeerSharesState, loadPeerShares, forgetPeerShares } from '$lib/stores/peers.svelte';
   import { notePeerDownload, preparePeerDownload, cancelPeerDownload, finishPeerDownload, activePeerDownloadCount } from '$lib/stores/peerDownloads.svelte';
   import { getBcStatus, loadBcStatus, setLeft, compareWithLeft } from '$lib/stores/bc.svelte';
@@ -26,11 +26,12 @@
   import * as upd from '$lib/stores/update.svelte';
   import * as fw from '$lib/stores/firewall.svelte';
   import { modalLayerState, onEnterSubmit, searchShortcutKey } from '$lib/keyboard';
-  import { getActualPort, startHttpServer, setOnline, acceptPush, rejectPush, cancelPush, cancelPushBatch, cancelReceive, setPushReceivePaused, pushPaths, uploadToShare, pushBatches as pushBatchesApi, pathPicks, localAddresses, orbScreenMetrics, orbSetRect, orbSetHitRegion, orbDragStart, orbMouseDown, orbSaveCenter, orbFocus, traySetAlert, addPeer, pairStart, pairConfirm, pairInvite, cancelPairInvite, acceptPairInvite, rejectPairInvite, connectPeer, disconnectPeer, removePeer, forgetPeer, downloadFromPeer, openPeerFile, openPeerFolder, writebackPeerFile, shareUpdateHistory, downloadFile, shareDownloadUrl, openPath, fetchTree, peerTree, deleteShareEntry, deletePeerEntry, deleteInboxEntry, acceptLinkRequest, rejectLinkRequest, cancelLinkRequest, chatExport } from '$lib/api';
+  import { getActualPort, startHttpServer, setOnline, acceptPush, rejectPush, cancelPush, cancelPushBatch, cancelReceive, setPushReceivePaused, pushPaths, uploadToShare, pushBatches as pushBatchesApi, pathPicks, localAddresses, orbScreenMetrics, orbSetRect, orbSetHitRegion, orbDragStart, orbMouseDown, orbSaveCenter, orbFocus, hideToTray, traySetAlert, traySetSummary, traySetCard, trayCardHide, addPeer, pairStart, pairConfirm, pairInvite, cancelPairInvite, acceptPairInvite, rejectPairInvite, connectPeer, disconnectPeer, removePeer, forgetPeer, downloadFromPeer, openPeerFile, openPeerFolder, writebackPeerFile, shareUpdateHistory, downloadFile, shareDownloadUrl, openPath, fetchTree, peerTree, deleteShareEntry, deletePeerEntry, deleteInboxEntry, acceptLinkRequest, rejectLinkRequest, cancelLinkRequest, chatExport } from '$lib/api';
   import type { PushInvite, PushBatch, PushTarget, PeerDevice, BcTarget, OrbDragInfo, LocalPick, RectPage, RectSlot, TreeEntry, OrbShape, ShareItem, PeerTransport, UploadDest, ShareUpdateEntry } from '$lib/types';
   import { formatFileSize, shareMeta, shareUnavailable, shareUnavailableHint, shareAvailabilityToast, shareWriteAllowed, updateStatusText, updateTitleText } from '$lib/types';
   import { adoptLanguagePreference, getLocale, t } from '$lib/i18n.svelte';
   import { chatExportFileName, exportTargetOf, normalizeChatExportPath } from '$lib/chatExport';
+  import { buildTraySummary, buildTrayCard, type TraySummaryInput } from '$lib/traySummary';
   import { isImageName } from '$lib/composer';
   import { tablist } from '$lib/roving';
   import { copyImageToClipboard } from '$lib/imageClipboard';
@@ -140,6 +141,11 @@
   let expanded = $state(false);
   type PanelTab = 'convos' | 'files' | 'devices' | 'settings';
   type PanelSeg = 'inbox' | 'local' | 'browse';
+  /** 托盘右键菜单动作的结果（后端 `orb://tray_action` 的载荷，与 `tray::TrayAction` 对齐）。 */
+  type TrayAction =
+    | { kind: 'copied'; text: string }
+    | { kind: 'copy_failed' }
+    | { kind: 'open_failed'; error: string };
   let panelTab = $state<PanelTab>('convos');
   let panelSeg = $state<PanelSeg>('inbox');
   let browsePeerId = $state<string | null>(null);
@@ -158,6 +164,11 @@
   // 折叠态悬浮形态（设置里选的那一档，落盘在后端 `AppSettings.orbShape`）：
   // circle = 62px 圆球（`Orb.svelte`），rect = 圆角矩形悬浮框（`RectOrb.svelte`）。
   let orbShape = $derived(getSettings()?.orbShape ?? 'circle');
+  // 是否显示悬浮窗（桌面端设置，默认开）：关闭后是纯托盘模式 —— 启动与收起直接隐藏
+  // 主窗口到托盘，不渲染悬浮体；面板仍可由托盘/热键/悬停卡片打开。
+  let showOrb = $derived(getSettings()?.showOrb !== false);
+  /** 隐藏到托盘失败时的退路：把悬浮体重新显示出来，避免整窗空白。 */
+  let trayHideFailed = $state(false);
   // 悬浮体在窗口内的绝对偏移（CSS px）：切换窗口时由 JS 更新，配合 holdOrb 隐藏保证不错位。
   // 起始值取圆球那一档（首帧时设置还没回来，形态未知）；形态一到位，下面那个改窗口尺寸的
   // `$effect` 会把偏移与热区按真实形态重设一遍（`resetOrbDom`）。
@@ -175,7 +186,7 @@
   // 右键菜单：开在哪（窗口 CSS px）、开的是什么（`kind` 决定菜单画哪一组），外加一个"这次是
   // 折叠态卡片上开的那一份"的标记（`orb`，见 `orbCtxOpen`）。开与关只有两条路：面板里的各行
   // 派 `od:ctx` 事件（见 `handleCtx`），卡片那一档直接调 `openRectCtx`。
-  type CtxState = { x: number; y: number; kind: 'share' | 'device' | 'peer' | 'chat' | 'convo' | 'inbox'; el?: HTMLElement; shareId?: string; shareName?: string; path?: string; isDir?: boolean; size?: number; writeAllowed?: boolean; deviceState?: string; deviceOnline?: boolean; deviceNeedsPair?: boolean; deviceId?: string; peerId?: string; name?: string; chatId?: string; chatFull?: string; chatSel?: string; chatKey?: string; chatQuote?: boolean; chatResend?: boolean; chatImagePath?: string; chatStickerPath?: string; chatStickerName?: string; convoKey?: string; convoPeerId?: string; convoThread?: boolean; convoBc?: boolean; convoBrowse?: boolean; orb?: boolean; placed?: boolean; menuW?: number; menuH?: number };
+  type CtxState = { x: number; y: number; kind: 'share' | 'device' | 'peer' | 'chat' | 'convo' | 'inbox' | 'orb'; el?: HTMLElement; shareId?: string; shareName?: string; path?: string; isDir?: boolean; size?: number; writeAllowed?: boolean; deviceState?: string; deviceOnline?: boolean; deviceNeedsPair?: boolean; deviceId?: string; peerId?: string; name?: string; chatId?: string; chatFull?: string; chatSel?: string; chatKey?: string; chatQuote?: boolean; chatResend?: boolean; chatImagePath?: string; chatStickerPath?: string; chatStickerName?: string; convoKey?: string; convoPeerId?: string; convoThread?: boolean; convoBc?: boolean; convoBrowse?: boolean; orb?: boolean; placed?: boolean; menuW?: number; menuH?: number };
   let ctxState = $state<CtxState | null>(null);
   /** 当前打开「共享设置」弹窗的共享项 id；null = 关闭。 */
   let shareSettingsId = $state<string | null>(null);
@@ -533,6 +544,50 @@
     if (on === trayAlertOn) return;
     trayAlertOn = on;
     traySetAlert(on).catch((e) => console.error('托盘提示状态同步失败:', e));
+  });
+  // 托盘 tooltip 的一行通知摘要：悬停托盘图标即可看到，不展开主界面。由 `orbNotifCount`
+  // 同一组待办汇总；没有待办时推空串 → 后端回落为在线/离线文案。构建过程调用 `t()`，
+  // 所以切换语言 / 未读 / 群邀请 / 更新状态变化时这个派生值都会重算并再推一次。
+  const traySummaryInput = $derived.by((): TraySummaryInput => {
+    const updateVersion =
+      updateTask && updateTask.phase !== 'error' ? updateTask.version : null;
+    const pendingInvites = chat.pendingGroups();
+    return {
+      unreadTotal: chat.unreadTotal(),
+      unreadConvos: chat.trayUnreadConvos(),
+      pendingGroups: pendingInvites.length,
+      pendingInvites,
+      notifCount,
+      updateVersion,
+    };
+  });
+  let traySummary = $derived.by(() => {
+    if (orbNotifCount === 0) return '';
+    return buildTraySummary(traySummaryInput);
+  });
+  // 与 `trayAlertOn` 同理：普通变量记录上次推给后端的摘要，避免 `$state` 自触发；
+  // 相同文本不再重复 invoke（后端也会去重）。
+  let traySummarySent: string | null = null;
+  $effect(() => {
+    const text = traySummary;
+    if (text === traySummarySent) return;
+    traySummarySent = text;
+    traySetSummary(text).catch((e) => console.error('托盘摘要同步失败:', e));
+  });
+  // 托盘悬停卡片的结构化载荷（Windows）：与单行摘要同一份派生数据、同一套优先级，
+  // 所有显示文案都在 `buildTrayCard` 里用 `t()` 生成；没有待办时推 null 清空卡片。
+  // 载荷对象每次依赖变化都会重建，用 JSON 字符串比较避免同内容重复 invoke（后端也会去重）。
+  let trayCard = $derived.by(() => {
+    if (orbNotifCount === 0) return null;
+    return buildTrayCard(traySummaryInput);
+  });
+  let trayCardSent: string | null = null;
+  $effect(() => {
+    const payload = trayCard;
+    const key = JSON.stringify(payload);
+    if (key === trayCardSent) return;
+    trayCardSent = key;
+    traySetCard(payload).catch((e) => console.error('托盘卡片载荷同步失败:', e));
   });
 
   /**
@@ -1009,6 +1064,36 @@
   // 圆角矩形那一档是**定尺**：设备接入/断开（点列画不画）、卡片里 IP 多长都不改窗口宽度。
   const layout = $derived(collapsedLayout(orbShape));
 
+  // 设置里的「显示悬浮窗」被切换时（设置页展开着，所以通常只记录状态；真正隐藏/显示发生在
+  // 下一次收起/展开）：
+  // - 若此刻折叠着（包括启动设置回来那一下）：关闭 → 立刻藏到托盘；重新打开 → 把窗口叫出来
+  //   显示悬浮球/卡片；
+  // - 若此刻面板开着：保留当前面板，等下次收起按新设置走（悬浮形态设置项也会跟着隐藏）。
+  let lastShowOrb: boolean | null = null;
+  $effect(() => {
+    const next = showOrb;
+    if (lastShowOrb === null) {
+      lastShowOrb = next;
+      return;
+    }
+    if (lastShowOrb === next) return;
+    lastShowOrb = next;
+    if (expanded || opening || closing) return;
+    if (!next) {
+      holdOrb = true;
+      void hideToTray()
+        .then(() => { trayHideFailed = false; })
+        .catch((e) => {
+          console.error('隐藏到托盘失败:', e);
+          trayHideFailed = true;
+        })
+        .finally(() => { holdOrb = false; });
+    } else {
+      trayHideFailed = false;
+      void orbFocus().catch((e) => console.error('显示悬浮窗失败:', e));
+    }
+  });
+
   // 卡上那一页的共享项：长连接设备一出现就拉回来（与打开它的标签页走同一条路）。
   $effect(() => {
     if (orbShape !== 'rect') return;
@@ -1186,6 +1271,74 @@
     // （`rectView` 只在 `rectDirs` 非空时才查缓存），留着只会一直占内存 —— 顺手全丢掉，
     // 下次再进去重新拉一次即可。
     if (!next) dropRectKids(pageId);
+  }
+
+  /**
+   * 右键悬浮窗**本身**（圆球整颗、卡片 header / 空白 / 分页点 / 贴边竖条，以及钻入子目录后的
+   * 文件格）：弹出悬浮窗自己的快捷菜单。与内容格那一档（`openRectCtx` 的共享项菜单）分开：
+   * 最外层的共享项仍然走共享项菜单，其余都归这里。
+   *
+   * 与卡片上的菜单共用同一套「先撑窗、再落点、关菜单缩回去」的账（`orb: true`，见
+   * `placeOrbMenu` / `restoreOrbWindow`），菜单的落点也由 `placeOrbMenu` 按屏幕工作区现算。
+   */
+  function openOrbCtx(x: number, y: number) {
+    ctxState = { x, y, kind: 'orb', orb: true, placed: false };
+  }
+
+  /** 悬浮窗菜单：打开 / 收起面板。 */
+  function ctxOrbPanel() {
+    if (expanded) collapse();
+    else void expand();
+  }
+
+  /** 悬浮窗菜单：在线 / 离线直切（与面板右上角、托盘菜单同一条路）。 */
+  function ctxOrbOnline() {
+    void setLocalOnline(!isLocalOnline());
+  }
+
+  /**
+   * 悬浮窗菜单：在圆球与圆角卡片之间切换。
+   *
+   * 先把菜单关掉、等窗口从「为菜单撑大」缩回折叠态那一档，再写设置 —— 形态一变，窗口尺寸那个
+   * `$effect` 会按新形态重设窗口并 `resetOrbDom`；两趟 SetWindowPos 同时飞会打架。
+   */
+  async function ctxOrbShape() {
+    const s = getSettings();
+    if (!s) return;
+    const next = s.orbShape === 'rect' ? 'circle' : 'rect';
+    hideCtx();
+    await restoreOrbWindow();
+    try {
+      await updateSettings({
+        port: s.port,
+        downloadDir: s.downloadDir,
+        deviceSubdir: s.deviceSubdir,
+        autoAcceptPaired: s.autoAcceptPaired,
+        downloadMode: s.downloadMode,
+        deviceName: s.deviceName,
+        language: s.language,
+        autoStart: s.autoStart,
+        bcExePath: s.bcExePath,
+        autoBroadcastNew: s.autoBroadcastNew,
+        stickerSuggestEnabled: s.stickerSuggestEnabled,
+        groupRelay: s.groupRelay,
+        allowRelay: s.allowRelay,
+        relayMemory: s.relayMemory,
+        transferWorkers: s.transferWorkers,
+        transferBlockMb: s.transferBlockMb,
+        showOrb: s.showOrb,
+        orbShape: next,
+      });
+    } catch (e) {
+      console.error('切换悬浮形态失败:', e);
+    }
+  }
+
+  /** 悬浮窗菜单：展开面板并切到设置页。 */
+  function ctxOrbSettings() {
+    hideCtx();
+    selectPanelTab('settings');
+    void expand();
   }
 
   /**
@@ -1405,6 +1558,8 @@
     }
     opening = true;
     holdOrb = true;
+    // 主面板要展开了：托盘悬停卡片先收掉（与后端 show_panel / 托盘单击同一语义）。
+    trayCardHide().catch(() => {});
     // 兜底（见 `releaseStuckOrb`）：这一趟中间是"故意的空窗"，卡在任一步 await 上都得让球回来
     if (stuckTimer) clearTimeout(stuckTimer);
     stuckTimer = setTimeout(() => { stuckTimer = null; releaseStuckOrb('展开'); }, STUCK_MS);
@@ -1417,6 +1572,10 @@
     orbMenuGeo = { grown: false, shift: { x: 0, y: 0 } };
     let opened = false;
     try {
+      // 纯托盘模式：窗口可能此刻藏在托盘里（例如收起过程中又收到展开意图）：先把它叫出来；
+      // 此时 orb-zone 不渲染/被隐藏，不会闪一下悬浮球。正常由托盘/热键触发的展开随后
+      // 仍会在这里做一次幂等的 raise。
+      if (!showOrb && !trayHideFailed) await orbFocus();
       const sf = await appWindow.scaleFactor();
       const pos = await appWindow.outerPosition();
       // 参考点 = 悬浮体本体中心此刻在屏幕上的位置 = 窗口左上角 + 它在窗口内的偏移 + 半个本体。
@@ -1939,16 +2098,41 @@
       void (async () => {
         let settled: { plan: DockPlan | null; sf: number } | null = null;
         try {
-          try {
-            if (anchor) settled = await settleCollapse(anchor, expanded);
-            else resetOrbDom();   // 没记下参考点（异常路径）：回到未贴边的折叠态
-          } catch (e) {
-            console.error('收起悬浮球失败:', e);
-          } finally {
-            holdOrb = false;      // 几何已 settle，球可以露面了
+          if (!showOrb && !trayHideFailed) {
+            // 纯托盘模式：面板已淡出，直接把主窗口藏到托盘；悬浮体几何在隐藏状态下归位
+            // （不播贴边/滑出动画，也不让球露面），这样下次展开仍有正确的悬浮体中心。
+            let hidden = false;
+            try {
+              await hideToTray();
+              hidden = true;
+            } catch (e) {
+              console.error('隐藏到托盘失败:', e);
+              trayHideFailed = true;
+            }
+            try {
+              if (anchor) settled = await settleCollapse(anchor, expanded);
+              else resetOrbDom();   // 没记下参考点（异常路径）：回到未贴边的折叠态
+              // 隐藏状态下直接落到终态：下次展开要用收起后的偏移/贴边方向算锚点。
+              if (hidden && settled?.plan) setDockOrb(settled.plan, settled.sf);
+            } catch (e) {
+              console.error('收起悬浮球失败:', e);
+            } finally {
+              holdOrb = false;      // 几何已 settle，球可以露面了
+            }
+            // 只有隐藏失败时（退路：窗口还看得见）才照常把悬浮球放出来，避免整窗空白。
+            if (!hidden && settled?.plan) await revealDock(settled.plan, settled.sf);
+          } else {
+            try {
+              if (anchor) settled = await settleCollapse(anchor, expanded);
+              else resetOrbDom();   // 没记下参考点（异常路径）：回到未贴边的折叠态
+            } catch (e) {
+              console.error('收起悬浮球失败:', e);
+            } finally {
+              holdOrb = false;      // 几何已 settle，球可以露面了
+            }
+            // 露面之后才滑出去 / 收进去 + 转角标（两档形态都有贴边这一档，`plan` 为 null 时才是异常路径）
+            if (settled?.plan) await revealDock(settled.plan, settled.sf);
           }
-          // 露面之后才滑出去 / 收进去 + 转角标（两档形态都有贴边这一档，`plan` 为 null 时才是异常路径）
-          if (settled?.plan) await revealDock(settled.plan, settled.sf);
         } finally {
           // 兜底定时器要留到 `revealDock` 也落地：它挂了的话 `closing` 必须由
           // `releaseStuckOrb` 摘掉，否则热键从此被这道闸门永久挡住。
@@ -2527,22 +2711,26 @@
    * 三档之外没有第四档：后端**只在有事时才发**这条事件（它只知道有没有事，不知道是哪一件），
    * 所以这里不必再兜一个"其实没事"的分支。
    */
+  function openTrayConvo(key: string): boolean {
+    // 卡片里的会话可能刚好被读掉/删掉：目标不在了就返回 false，让调用方回落。
+    if (!chat.convoRows().some((row) => row.key === key)) return false;
+    setOpen(true);
+    panelTab = 'convos';
+    chat.openConversation(key);
+    // 落到会话这一档人下一步就是回消息：焦点直接进输入区。窗口也要真的到前台 ——
+    // 全局热键那条路原先只在窗口被藏起来/最小化时才 `raise`，窗口可见但用户正在别的
+    // 程序里时面板会展开、键盘却还留在原来那个程序（见 `orb_focus`）。托盘那条路后端
+    // 已经叫过一次，这里重复一次是幂等的。
+    chat.requestComposerFocus();
+    void orbFocus().catch(() => {});
+    return true;
+  }
+
   function openTrayAlert() {
     // `convoRows` 已按"最近一条"倒序排好、每行带着自己的未读（一对一 + 群聊都在里面），
     // 所以"最近动过的那条未读"就是第一条 `unread > 0` —— 不另算一份"哪条最新"。
     const key = chat.convoRows().find((r) => r.unread > 0)?.key;
-    if (key) {
-      setOpen(true);
-      panelTab = 'convos';
-      chat.openConversation(key);
-      // 落到会话这一档人下一步就是回消息：焦点直接进输入区。窗口也要真的到前台 ——
-      // 全局热键那条路原先只在窗口被藏起来/最小化时才 `raise`，窗口可见但用户正在别的
-      // 程序里时面板会展开、键盘却还留在原来那个程序（见 `orb_focus`）。托盘那条路后端
-      // 已经叫过一次，这里重复一次是幂等的。
-      chat.requestComposerFocus();
-      void orbFocus().catch(() => {});
-      return;
-    }
+    if (key && openTrayConvo(key)) return;
     if (chat.pendingGroups().length > 0) {
       setOpen(true);
       panelTab = 'convos';
@@ -2553,6 +2741,16 @@
     setOpen(true);
     // 铃铛可以把那组气泡收起来，而"收起 ≠ 已读"：既然人是冲着它来的，就替他把闸门打开。
     notifOpen = true;
+  }
+
+  /**
+   * 托盘悬停卡片被点击（后端 `orb://tray_card_open`，主窗口已经叫回台面）：
+   * 带 `convoKey` 时直接落到那条会话；否则（头部/底部/邀请/通知条目）走与托盘左键
+   * 单击完全相同的 `openTrayAlert()` 落点。
+   */
+  function openTrayCardTarget(convoKey?: string | null) {
+    if (convoKey && openTrayConvo(convoKey)) return;
+    openTrayAlert();
   }
 
   /**
@@ -4826,6 +5024,28 @@
       openTrayAlert();
     });
 
+    // 托盘悬停卡片被点击（条目 / 头部 / 底部）：落到对应会话，或走托盘左键同一套落点。
+    const unTrayCardOpen = listen<{ convoKey?: string | null }>('orb://tray_card_open', (ev) => {
+      openTrayCardTarget(ev.payload?.convoKey ?? null);
+    });
+
+    // 托盘右键菜单动作项的结果（`orb://tray_action`）：后端只报"发生了什么"，主要反馈是
+    // 托盘 tooltip；这里只用现有 `toast()` 给恰好展开的面板补一条（收起态自动丢弃，不排队、不进角标）。
+    const unTrayAction = listen<TrayAction>('orb://tray_action', (ev) => {
+      const p = ev.payload;
+      switch (p.kind) {
+        case 'copied':
+          toast(t('已复制 {text}', { text: p.text }));
+          break;
+        case 'copy_failed':
+          toast(t('复制失败，请手动输入'));
+          break;
+        case 'open_failed':
+          toast(t('打开失败：{error}', { error: p.error }));
+          break;
+      }
+    });
+
     // 对方输入了本机显示的配对码 → 本机验证通过、给出 token（list 由 devices://changed 刷新）
     const unPairDone = listen<{ peerId: string; peerName?: string | null; inviteId?: string | null }>('pair://completed', (ev) => {
       if (pairConfirming) return;   // 本机自己发起的确认，toast 由 confirmPair 给出
@@ -5039,6 +5259,8 @@
       unOrbShow.then(fn => fn());
       unOrbHotkey.then(fn => fn());
       unTrayAlert.then(fn => fn());
+      unTrayCardOpen.then(fn => fn());
+      unTrayAction.then(fn => fn());
       unPairDone.then(fn => fn());
       unPairInvite.then(fn => fn());
       unPairInviteClosed.then(fn => fn());
@@ -5071,6 +5293,7 @@
   class:menu={orbMenuGeo.shift.x !== 0 || orbMenuGeo.shift.y !== 0}
   class:menu-busy={orbMenuBusy}
   class:menu-snap={orbMenuSnap}
+  class:tray-only={!showOrb && !trayHideFailed}
   style="--panel-slack: {PANEL_SLACK}px; --orb-inset: {layout.widget.x}px; --orb-inset-y: {layout.widget.y}px; --foot-h: {footH}px; --notif-max-h: {notifMaxH}px; --orb-x: {orbOffset.x}px; --orb-y: {orbOffset.y}px; --zone-x: {orbZone.x}px; --zone-y: {orbZone.y}px; --zone-w: {orbZone.w}px; --zone-h: {orbZone.h}px; --spin-l: {badgeSpin.left}deg; --spin-r: {badgeSpin.right}deg; --menu-dx: {orbMenuGeo.shift.x}px; --menu-dy: {orbMenuGeo.shift.y}px"
 >
   <!-- 悬停热区：**只有屏上看得见的那一条**（贴边收起后 = 露出那截弧的方框 / 那条竖条，
@@ -5093,35 +5316,39 @@
     onpointerenter={() => { if (zoneHold) return; zoneHot = true; }}
     onpointerleave={() => { zoneHot = false; zoneHold = false; }}
   >
-    {#if orbShape === 'rect'}
-      <RectOrb
-        pages={rectPages}
-        deviceCount={connectedCount}
-        notifCount={orbNotifCount}
-        {expanded}
-        docked={rectDock !== 0}
-        onToggle={() => setOpen(!expanded)}
-        onDragStart={beginOrbDrag}
-        onActivate={(i, j) => {
-          const page = rectPages[i];
-          const slot = page?.items[j];
-          if (page && slot) activateRectSlot(page, slot);
-        }}
-        onUp={(i) => {
-          const page = rectPages[i];
-          if (page) upRect(page.id);
-        }}
-        onContext={openRectCtx}
-        onToast={toast}
-      />
-    {:else}
-      <Orb
-        badgeCount={connectedCount}
-        notifCount={orbNotifCount}
-        expanded={expanded}
-        onToggle={() => setOpen(!expanded)}
-        onDragStart={beginOrbDrag}
-      />
+    {#if showOrb || trayHideFailed}
+      {#if orbShape === 'rect'}
+        <RectOrb
+          pages={rectPages}
+          deviceCount={connectedCount}
+          notifCount={orbNotifCount}
+          {expanded}
+          docked={rectDock !== 0}
+          onToggle={() => setOpen(!expanded)}
+          onDragStart={beginOrbDrag}
+          onActivate={(i, j) => {
+            const page = rectPages[i];
+            const slot = page?.items[j];
+            if (page && slot) activateRectSlot(page, slot);
+          }}
+          onUp={(i) => {
+            const page = rectPages[i];
+            if (page) upRect(page.id);
+          }}
+          onContext={openRectCtx}
+          onOrbContext={openOrbCtx}
+          onToast={toast}
+        />
+      {:else}
+        <Orb
+          badgeCount={connectedCount}
+          notifCount={orbNotifCount}
+          expanded={expanded}
+          onToggle={() => setOpen(!expanded)}
+          onDragStart={beginOrbDrag}
+          onContext={openOrbCtx}
+        />
+      {/if}
     {/if}
   </div>
 
@@ -5195,7 +5422,7 @@
           >
             <Icon name="more" />
           </button>
-          <button class="ua-iconbtn" type="button" aria-label={t('收起面板')} title={t('收起面板')} onclick={() => setOpen(false)}>
+          <button class="ua-iconbtn" type="button" aria-label={showOrb ? t('收起面板') : t('隐藏到托盘')} title={showOrb ? t('收起面板') : t('隐藏到托盘')} onclick={() => setOpen(false)}>
             <Icon name="chev" cls="ua-chev-down" />
           </button>
         </div>
@@ -5224,7 +5451,7 @@
               <span class="ua-bell-badge num">{notifCount > 99 ? '99+' : notifCount}</span>
             </button>
           {/if}
-          <button class="ua-iconbtn" type="button" aria-label={t('收起面板')} title={t('收起面板')} onclick={() => setOpen(false)}>
+          <button class="ua-iconbtn" type="button" aria-label={showOrb ? t('收起面板') : t('隐藏到托盘')} title={showOrb ? t('收起面板') : t('隐藏到托盘')} onclick={() => setOpen(false)}>
             <Icon name="chev" cls="ua-chev-down" />
           </button>
         </div>
@@ -5936,6 +6163,9 @@
       convoBrowse={ctxState.convoBrowse === true}
       convoThread={ctxState.convoThread === true}
       convoBc={ctxState.convoBc === true}
+      orbExpanded={expanded}
+      orbOnline={isLocalOnline()}
+      orbShape={orbShape}
       compact={ctxState.orb === true}
       pending={ctxState.orb === true && ctxState.placed === false}
       pinned={ctxState.orb === true}
@@ -5971,6 +6201,10 @@
       onChatResend={ctxState.chatResend ? ctxChatResend : undefined}
       onChatQuote={ctxChatQuote}
       onChatSticker={ctxChatSticker}
+      onOrbPanel={ctxOrbPanel}
+      onOrbOnline={ctxOrbOnline}
+      onOrbShape={() => void ctxOrbShape()}
+      onOrbSettings={ctxOrbSettings}
       onConvoFiles={ctxConvoFiles}
       onConvoSearch={ctxState.kind === 'convo' && ctxState.convoKey ? () => openChatSearch(ctxState?.convoKey ?? '') : undefined}
       onConvoExport={ctxState.kind === 'convo' && ctxState.convoKey ? () => void ctxConvoExport() : undefined}

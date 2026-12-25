@@ -8,6 +8,7 @@
 
 <p>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License"></a>
+  <a href="https://app.177.plus/OrbDrop/"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-app.177.plus%2FOrbDrop-156FD3.svg" alt="官网"></a>
   <a href="https://github.com/x177plus/OrbDrop/releases/latest"><img src="https://img.shields.io/github/v/release/x177plus/OrbDrop?sort=semver&color=green" alt="Release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-0078d4.svg" alt="Platform">
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB.svg?logo=tauri&logoColor=white" alt="Tauri">
@@ -35,9 +36,9 @@ OrbDrop 是一个局域网文件工具，界面主体是一个始终置顶的悬
 
 ## 下载
 
-先选平台，再按“应该下载”那一列拿文件；`<版本>` 是 Release 的版本号（例如 `0.4.0`）。
+先选平台，再按“应该下载”那一列拿文件；`<版本>` 是 Release 的版本号（例如 `0.4.1`）。
 GitHub / Gitee 的下载页：[GitHub 最新版](https://github.com/x177plus/OrbDrop/releases/latest) ·
-[Gitee 最新版](https://gitee.com/x177plus/OrbDrop/releases)。
+[Gitee 最新版](https://gitee.com/x177plus/OrbDrop/releases) · [官网](https://app.177.plus/OrbDrop/)。
 
 | 平台 | 应该下载 | 说明 |
 | --- | --- | --- |

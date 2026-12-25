@@ -11,6 +11,46 @@
     "one": "{n} group invite",
     "other": "{n} group invites"
   },
+  "{n} 个群邀请待处理": {
+    "one": "{n} group invitation pending",
+    "other": "{n} group invitations pending"
+  },
+  "{n} 项待处理": {
+    "one": "{n} item pending",
+    "other": "{n} items pending"
+  },
+  "等 {n} 个会话": {
+    "one": "{n} chat in total",
+    "other": "{n} chats in total"
+  },
+  "{n} 条未读 · {who}：{body}": {
+    "one": "{n} unread · {who}: {body}",
+    "other": "{n} unread · {who}: {body}"
+  },
+  "{n} 条未读 · {convo} · {who}：{body}": {
+    "one": "{n} unread · {convo} · {who}: {body}",
+    "other": "{n} unread · {convo} · {who}: {body}"
+  },
+  "{n} 条未读 · {convo}：{body}": {
+    "one": "{n} unread · {convo}: {body}",
+    "other": "{n} unread · {convo}: {body}"
+  },
+  "有新版本 {version}": "Version {version} available",
+  "点击打开 OrbDrop": "Click to open OrbDrop",
+  "还有 {n} 条": {
+    "one": "{n} more",
+    "other": "{n} more"
+  },
+  "邀请你加入群聊": "invited you to join a group chat",
+  "已有 {n} 条消息在等你": {
+    "one": "{n} message waiting for you",
+    "other": "{n} messages waiting for you"
+  },
+  "点击打开 OrbDrop 处理": "Click to open OrbDrop to review",
+  "点击打开 OrbDrop 查看并更新": "Click to open OrbDrop to view and update",
+  "有待处理的通知或传输": "Pending notifications or transfers",
+  "[文件]": "[File]",
+  "[消息]": "[Message]",
   "点一下复制「IP:端口」": "Click to copy “IP:port”",
   "已复制 {text}": "Copied {text}",
   "复制失败，请手动输入": "Copy failed — please enter it manually",
@@ -231,6 +271,13 @@
   "· 长连接 {n}": "· {n} connected",
   "打开设置": "Open settings",
   "收起面板": "Collapse panel",
+  "隐藏到托盘": "Hide to tray",
+  "打开面板": "Open panel",
+  "切换到离线": "Go offline",
+  "切换到在线": "Go online",
+  "切换为圆球": "Switch to circle",
+  "切换为卡片": "Switch to card",
+  "设置…": "Settings…",
   "会话，{label}": "Conversations, {label}",
   "端口 {port}": "Port {port}",
   "收起通知": "Collapse notifications",

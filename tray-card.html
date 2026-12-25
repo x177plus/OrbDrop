@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OrbDrop</title>
+    <!-- 托盘悬停通知卡片的独立入口（仅桌面产物；移动端 `--mode mobile` 不包含这个入口）。
+         卡片窗口只渲染主窗口推来的结构化载荷，不加载主界面/移动端 UI。 -->
+  </head>
+  <body>
+    <div id="tray-card-app"></div>
+    <script type="module" src="/src/trayCard.ts"></script>
+  </body>
+</html>

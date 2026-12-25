@@ -149,6 +149,13 @@ const DEFAULTS = {
     mirrorAuthorEmail: "x177plus@users.noreply.github.com",
   },
   tagPrefix: "v",
+  website: {
+    // 独立官网仓库的本机路径（相对本仓根）；release.mjs 远端发布成功后会写
+    // src/data/release.json 并提交、推送，触发 Vercel 部署。可用 ORBDROP_WEBSITE_DIR 覆盖。
+    repoPath: "../../_websites/orbdrop",
+    remote: "origin",
+    branch: "main",
+  },
   signingKeyPath: "",
   signingKeyPassword: "",
   localMirrorBase: "http://127.0.0.1:8788",

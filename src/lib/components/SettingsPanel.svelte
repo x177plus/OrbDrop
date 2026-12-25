@@ -11,7 +11,7 @@
   import GitHubMark from '$lib/components/GitHubMark.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import ShortcutRecorder from '$lib/components/ShortcutRecorder.svelte';
-  import { PROJECT_GITHUB_URL, openProjectGitHub } from '$lib/project';
+  import { openProjectGitHub, openProjectWebsite } from '$lib/project';
   import { getSettings, loadSettings, updateSettings } from '$lib/stores/settings.svelte';
   import { getBlockedDevices, loadDevices } from '$lib/stores/devices.svelte';
     import {
@@ -174,6 +174,8 @@
   /** 大文件的分块大小（MB，后端 `AppSettings.transferBlockMb`，默认 4，取值域 1..=32）。 */
   let transferBlockMb = $state(4);
   let bcExePath = $state('');
+  /** 是否显示悬浮窗：false = 纯托盘模式（启动/收起时隐藏主窗口到托盘，不渲染悬浮球/卡片）。 */
+  let showOrb = $state(true);
   /** 折叠态悬浮形态：圆球（现有的 62px 球）/ 圆角矩形悬浮框（设备分页卡片）。 */
   let orbShape = $state<OrbShape>('circle');
   /**
@@ -265,6 +267,16 @@
     }
   }
 
+  /** 用系统默认浏览器打开 OrbDrop 官网；失败弹 toast。 */
+  async function openWebsite() {
+    try {
+      await openProjectWebsite();
+    } catch (e) {
+      console.error('Open official website failed:', e);
+      onToast(t('打开官网失败：{error}', { error: String(e) }));
+    }
+  }
+
   async function wipeNow() {
     wiping = true;
     try {
@@ -337,6 +349,7 @@
     transferWorkers = s.transferWorkers;
     transferBlockMb = s.transferBlockMb;
     bcExePath = s.bcExePath ?? '';
+    showOrb = s.showOrb !== false;
     orbShape = s.orbShape;
   }
 
@@ -496,6 +509,7 @@
       transferWorkers: clampNum(transferWorkers, 1, 8, getSettings()?.transferWorkers ?? 4),
       transferBlockMb: clampNum(transferBlockMb, 1, 32, getSettings()?.transferBlockMb ?? 4),
       bcExePath,
+      showOrb,
       orbShape,
     };
   }
@@ -664,6 +678,29 @@
     <div class="ua-set-head" use:stickyHead>{t('外观与交互 · 桌面')}</div>
     <div class="ua-set-card">
     <div class="field">
+      <label for="setShowOrb">{t('显示悬浮窗')}<Hint>
+        {t('打开：收起或启动后在屏幕上保留悬浮球 / 圆角悬浮卡片。关闭：启动和收起面板时直接隐藏到托盘，只保留托盘（以及托盘悬停卡片、全局快捷键）入口；下方「悬浮形态」会一并隐藏。')}
+      </Hint></label>
+      <div class="field-toggle">
+        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('关闭后只保留托盘与快捷键入口')}</span>
+        <label class="switch">
+          <input
+            id="setShowOrb"
+            type="checkbox"
+            aria-label={t('显示悬浮窗')}
+            checked={showOrb}
+            data-show-orb
+            onchange={(e: Event) => {
+              showOrb = (e.currentTarget as HTMLInputElement).checked;
+              scheduleSave();
+            }}
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+    </div>
+    {#if showOrb}
+    <div class="field">
       <label id="orbShapeLabel">{t('悬浮形态')}<Hint>
         {t('收起后常驻屏幕上的那件东西长什么样。缩略图就是实物外观（角标、分页点都在），里面的设备名、地址与角标数字是示意数据。')}<br />
         {t('圆球：62px 的球，贴边会收进屏幕边缘、悬停滑回来。')}<br />
@@ -728,6 +765,7 @@
         </label>
       </div>
     </div>
+    {/if}
     <div class="field">
       <label for="bcExePath">{t('BC 可执行文件路径')}<Hint>
         {isMac()
@@ -1126,24 +1164,33 @@
         </span>
       {/if}
     </div>
-    <!-- 项目仓库：与版本同一张卡（都是"看 + 点"的一格）。按钮只画 GitHub 商标，
-         地址放在副标题里；`open_url` 的权限（`opener:default`）已在 capabilities/default.json 里。 -->
+    <!-- 项目链接：GitHub 仓库与官网并排一行，只保留按钮；`open_url` 的权限（`opener:default`）已在 capabilities/default.json 里。 -->
     <div class="field field-split">
       <div class="field-main">
-        <label>{t('GitHub 仓库')}<Hint>
-          {t('在浏览器里打开本项目的 GitHub 仓库（源码、发行版与问题反馈）：{url}', { url: PROJECT_GITHUB_URL })}
+        <label>{t('GitHub 与官网')}<Hint>
+          {t('在浏览器里打开 OrbDrop 的 GitHub 仓库与官网：源码、发行版、问题反馈与产品介绍。')}
         </Hint></label>
-        <p class="field-note">{PROJECT_GITHUB_URL}</p>
       </div>
-      <button
-        class="btn btn-secondary btn-sm"
-        type="button"
-        aria-label={t('打开 GitHub 仓库')}
-        title={t('打开 GitHub 仓库')}
-        onclick={openRepo}
-      >
-        <GitHubMark size={16} />
-      </button>
+      <div class="field-actions">
+        <button
+          class="btn btn-secondary btn-sm"
+          type="button"
+          aria-label={t('打开 GitHub 仓库')}
+          title={t('打开 GitHub 仓库')}
+          onclick={openRepo}
+        >
+          <GitHubMark size={16} />
+        </button>
+        <button
+          class="btn btn-secondary btn-sm"
+          type="button"
+          aria-label={t('打开官网')}
+          title={t('打开官网')}
+          onclick={openWebsite}
+        >
+          <Icon name="globe" />
+        </button>
+      </div>
     </div>
     <!-- svelte-ignore a11y_label_has_associated_control -->
     </div>

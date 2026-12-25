@@ -4,11 +4,16 @@
 //! "窗口之外"的唯一把手。菜单形态（见 `docs/p1-implementation.md` §16）：
 //!
 //! ```text
+//! 打开面板               ← 与左键双击同一条路（bring_orb_back + orb://show）
 //! ● 状态 ▸              ← 状态头：标题只说明"这行是什么"（名词），状态由点色给
 //!      ✔ 在线           ← 子项是**选项列表**，原生勾选 = 当前是哪个
 //!        离线
 //! ──────────────
-//!     退出
+//! 复制地址               ← 原生写系统剪贴板（不依赖 webview/DOM 焦点），托盘 tooltip 临时提示
+//! 收件目录               ← 系统文件管理器打开 Config::download_dir
+//! 检查更新               ← 后端异步 update_check(true)，托盘 tooltip 报结果（不展开面板）
+//! ──────────────
+//! 退出
 //! ```
 //!
 //! 状态头不写状态名（点已经在说同一件事，子菜单里还有一遍勾选）；托盘图标与 tooltip
@@ -27,7 +32,7 @@
 //! 左键单击   有事等处理 → 落到"该看的那一件事"上（未读会话 / 群邀请 / 通知气泡）
 //!            没有事      → 什么都不做
 //! 左键双击   打开主界面（面板展开 —— 与"第二份进程被启动"同一条路）
-//! 右键       菜单（状态头 + 在线/离线 + 退出）
+//! 右键       菜单（状态头 + 在线/离线 + 动作项 + 退出）
 //! ```
 //!
 //! **托盘只回答"有没有事"和"左键被点了"**：`tray_set_alert` 收一个布尔（有事 / 没事），
@@ -39,25 +44,28 @@
 //! 那个布尔与**悬浮球左上角那颗角标是同一个数**（界面 `orbNotifCount`）：球上有数 ⇔ 托盘上
 //! 有红点。事情处理完（读过消息、点掉通知）角标掉回 0，红点与闪动自己就停了。
 //!
-//! **交互日志只记 `debug`**：点击、红点开/关默认（`info` 过滤）不写进日志文件 —— 默认日志
-//! 要能当"故障时间线"看，不该被"用户点了几下托盘"填满；调用失败仍记 `warn`。只有进程级
-//! 的那两条（菜单就绪 / 用户从菜单退出）留在 `info`：后者是"谁把进程关掉的"唯一线索。
+//! **交互日志以 `debug` 为主**：点击、红点开/关默认（`info` 过滤）不写进日志文件 —— 默认日志
+//! 要能当"故障时间线"看，不该被"用户点了几下托盘"填满；调用失败仍记 `warn`。进程级的那两条
+//! （菜单就绪 / 用户从菜单退出）与检查更新结果留在 `info`：退出那条是"谁把进程关掉的"唯一
+//! 线索，检查更新结果是用户明确点出来的结论。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Listener, Manager};
+use tauri_plugin_opener::OpenerExt;
 use tracing::{debug, info, warn};
 
 use crate::log;
 use crate::state::AppState;
 use crate::{
     i18n,
-    ws::events::ui::{LOCAL_ONLINE, ORB_SHOW, TRAY_ALERT},
+    ws::events::ui::{LOCAL_ONLINE, ORB_SHOW, TRAY_ACTION, TRAY_ALERT},
 };
 
 /// 配置里写了 `trayIcon`，Tauri 在 `Builder::build()` 阶段就把它建出来了；id 没指定时
@@ -65,14 +73,61 @@ use crate::{
 /// 这里取的就是同一个 id —— 改配置里的 `trayIcon.id` 必须同步改这里。
 const TRAY_ID: &str = "main";
 
-// 菜单项 id：只在建菜单与认事件之间用。
+// 菜单项 id：只在建菜单与认事件之间用（统一从这里取，`menu_action` 按它分发）。
+const MENU_OPEN: &str = "open";
 const MENU_PRESENCE: &str = "presence";
 const MENU_ONLINE: &str = "online";
 const MENU_OFFLINE: &str = "offline";
+const MENU_COPY_ADDRESS: &str = "copy_address";
+const MENU_OPEN_INBOX: &str = "open_inbox";
+const MENU_CHECK_UPDATE: &str = "check_update";
 const MENU_QUIT: &str = "quit";
 
 // 状态头的标题固定不随状态变（名词，状态由那颗点的颜色说），但随语言变：
 // 见 `i18n::t("tray.status")`。
+
+/// 托盘右键菜单项 → 动作。独立于 Tauri 事件类型，便于单测覆盖"id → 分支"的映射。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuAction {
+    Open,
+    Online,
+    Offline,
+    CopyAddress,
+    OpenInbox,
+    CheckUpdate,
+    Quit,
+    Unknown,
+}
+
+fn menu_action(id: &str) -> MenuAction {
+    match id {
+        MENU_OPEN => MenuAction::Open,
+        MENU_ONLINE => MenuAction::Online,
+        MENU_OFFLINE => MenuAction::Offline,
+        MENU_COPY_ADDRESS => MenuAction::CopyAddress,
+        MENU_OPEN_INBOX => MenuAction::OpenInbox,
+        MENU_CHECK_UPDATE => MenuAction::CheckUpdate,
+        MENU_QUIT => MenuAction::Quit,
+        // 状态头是子菜单标题（点它只展开菜单），其余未知 id 一律忽略。
+        _ => MenuAction::Unknown,
+    }
+}
+
+/// 托盘动作的结果（前端 `orb://tray_action` 的载荷）。
+///
+/// 后端只回答"发生了什么"：主要反馈是托盘 tooltip 临时提示；事件只用于面板恰好展开时的
+/// 前端 toast（收起态 `toast()` 直接丢弃，不排队、不进角标）。检查更新由后端直接触发，
+/// 结果经 `update://state` 与托盘 tooltip 呈现，不在这里再造第二套更新状态。
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum TrayAction {
+    /// 本机地址已写入系统剪贴板。
+    Copied { text: String },
+    /// 找不到本机地址或系统剪贴板写入失败。
+    CopyFailed,
+    /// 打开收件文件夹失败（含建目录失败）。
+    OpenFailed { error: String },
+}
 
 /// 在线点：面板 `--ok`（`src/styles/main.css` 的 `oklch(58% 0.16 158)`）换算到 sRGB。
 const DOT_ONLINE: (u8, u8, u8) = (0x00, 0x95, 0x54);
@@ -130,9 +185,13 @@ static LAST_LEFT_UP: Mutex<Option<Instant>> = Mutex::new(None);
 #[derive(Clone)]
 struct TrayHandles {
     tray: TrayIcon,
+    open: MenuItem<tauri::Wry>,
     presence: Submenu<tauri::Wry>,
     online: CheckMenuItem<tauri::Wry>,
     offline: CheckMenuItem<tauri::Wry>,
+    copy_address: MenuItem<tauri::Wry>,
+    open_inbox: MenuItem<tauri::Wry>,
+    check_update: MenuItem<tauri::Wry>,
     quit: MenuItem<tauri::Wry>,
 }
 
@@ -150,7 +209,7 @@ fn handles() -> Option<TrayHandles> {
     HANDLES.lock().ok().and_then(|slot| slot.clone())
 }
 
-/// 给配置里那个托盘图标挂上右键菜单（状态头 + 退出）。
+/// 给配置里那个托盘图标挂上右键菜单（打开 / 状态 / 复制地址 / 收件夹 / 检查更新 / 退出）。
 ///
 /// 不重建图标：`TrayIconBuilder` 那条路要自己把配置里的图标、tooltip 重新加载一遍，
 /// 而托盘 id 是稳定的，直接取回来挂菜单即可。
@@ -190,11 +249,52 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
         .append_items(&[&online, &offline])
         .map_err(|e| format!("状态子菜单装配失败: {e}"))?;
 
-    let sep = PredefinedMenuItem::separator(app).map_err(|e| format!("建分隔线失败: {e}"))?;
+    let open = MenuItem::with_id(app, MENU_OPEN, i18n::t("tray.open"), true, None::<&str>)
+        .map_err(|e| format!("建「打开 OrbDrop」菜单项失败: {e}"))?;
+    let sep_top =
+        PredefinedMenuItem::separator(app).map_err(|e| format!("建分隔线失败: {e}"))?;
+    let copy_address = MenuItem::with_id(
+        app,
+        MENU_COPY_ADDRESS,
+        i18n::t("tray.copy_address"),
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| format!("建「复制本机地址」菜单项失败: {e}"))?;
+    let open_inbox = MenuItem::with_id(
+        app,
+        MENU_OPEN_INBOX,
+        i18n::t("tray.open_inbox"),
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| format!("建「打开收件文件夹」菜单项失败: {e}"))?;
+    let check_update = MenuItem::with_id(
+        app,
+        MENU_CHECK_UPDATE,
+        i18n::t("tray.check_update"),
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| format!("建「检查更新」菜单项失败: {e}"))?;
+    let sep_bottom =
+        PredefinedMenuItem::separator(app).map_err(|e| format!("建分隔线失败: {e}"))?;
     let quit = MenuItem::with_id(app, MENU_QUIT, i18n::t("tray.quit"), true, None::<&str>)
-        .map_err(|e| format!("建托盘菜单项失败: {e}"))?;
-    let menu = Menu::with_items(app, &[&presence, &sep, &quit])
-        .map_err(|e| format!("建托盘菜单失败: {e}"))?;
+        .map_err(|e| format!("建「退出」菜单项失败: {e}"))?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &presence,
+            &sep_top,
+            &copy_address,
+            &open_inbox,
+            &check_update,
+            &sep_bottom,
+            &quit,
+        ],
+    )
+    .map_err(|e| format!("建托盘菜单失败: {e}"))?;
 
     let tray = app.tray_by_id(TRAY_ID).ok_or_else(|| {
         format!("未找到 id={TRAY_ID} 的托盘图标（tauri.conf.json 里还有 trayIcon 吗？）")
@@ -210,41 +310,76 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     // 左键抬起 → 单击 / 双击（自己按时间差判，见 `on_left_up`）。菜单事件另有一个监听器，
     // 两者互不影响：菜单只在右键弹、也从右键里来。
     tray.on_tray_icon_event(|tray, event| {
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } = event
-        {
-            on_left_up(tray.app_handle());
+        let app = tray.app_handle();
+        match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } => on_left_up(app),
+            // 右键会弹原生菜单，卡片留在旁边会和菜单叠在一起：先收掉。
+            TrayIconEvent::Click {
+                button: MouseButton::Right,
+                ..
+            } => {
+                crate::tray_card::suppress_move_reopen();
+                crate::tray_card::hide_card(app);
+            }
+            // 悬停卡片只在 Windows 启用；macOS / Linux 直接忽略 Enter/Leave/Move，继续用原生 tooltip。
+            #[cfg(target_os = "windows")]
+            TrayIconEvent::Enter { rect, .. } => {
+                if let Some(icon) = icon_rect_from_event(rect) {
+                    crate::tray_card::on_tray_enter(app, icon);
+                }
+            }
+            // tray-icon 的 Enter 只在内部 entered 翻转时发一次；快速掠过 / 从图标直接移到卡片后
+            // Leave 检测没启动时，下一次悬停只会收到 Move。把 Move 也当悬停信号补显示卡片。
+            #[cfg(target_os = "windows")]
+            TrayIconEvent::Move { rect, .. } => {
+                if let Some(icon) = icon_rect_from_event(rect) {
+                    crate::tray_card::on_tray_move(app, icon);
+                }
+            }
+            #[cfg(target_os = "windows")]
+            TrayIconEvent::Leave { .. } => crate::tray_card::on_tray_leave(app),
+            _ => {}
         }
     });
 
     // 菜单事件监听器是**全局**的（Tauri 把任何菜单的事件都往这一组监听器里送），
     // 应用里目前只有托盘这一个菜单，所以按 id 认一下就够。
     tray.on_menu_event(|app, event| {
-        if event.id() == MENU_QUIT {
-            info!("托盘菜单：退出 OrbDrop");
-            // `exit` 最后是 `std::process::exit`：静态量不 drop、日志不会自己刷盘，
-            // 所以上面那行"谁把进程关掉的"必须先落盘再走。
-            log::flush();
-            app.exit(0);
-            return;
+        crate::tray_card::suppress_move_reopen();
+        crate::tray_card::hide_card(app);
+        match menu_action(event.id().as_ref()) {
+            MenuAction::Quit => {
+                info!("托盘菜单：退出 OrbDrop");
+                // `exit` 最后是 `std::process::exit`：静态量不 drop、日志不会自己刷盘，
+                // 所以上面那行"谁把进程关掉的"必须先落盘再走。
+                log::flush();
+                app.exit(0);
+            }
+            MenuAction::Open => {
+                debug!("托盘菜单：打开 OrbDrop");
+                show_panel(app);
+            }
+            MenuAction::CopyAddress => copy_address_from_tray(app),
+            MenuAction::OpenInbox => open_inbox_from_tray(app),
+            MenuAction::CheckUpdate => check_update_from_tray(app),
+            action @ (MenuAction::Online | MenuAction::Offline) => {
+                let online = action == MenuAction::Online;
+                let arc = local_state(app);
+                if let Err(e) = crate::apply_online(&arc, app, online) {
+                    warn!("托盘切换在线状态失败: {e}");
+                }
+                // **无条件**重刷：状态没变时 `apply_online` 早退、也就不会发事件，而 muda 的
+                // Check 项被点时会**先自己反选**（`menu_selected` 里 `set_checked(!item.checked)`）
+                // 才派发事件 —— 不重刷的话，点"当前那一项"会留下一个假的空勾。
+                refresh(app);
+            }
+            // 状态头是子菜单标题，点它只展开菜单，不会走到这里。
+            MenuAction::Unknown => {}
         }
-        let online = match event.id().as_ref() {
-            MENU_ONLINE => true,
-            MENU_OFFLINE => false,
-            // 状态头是子菜单标题，点它只展开菜单，不会走到这里
-            _ => return,
-        };
-        let arc = local_state(app);
-        if let Err(e) = crate::apply_online(&arc, app, online) {
-            warn!("托盘切换在线状态失败: {e}");
-        }
-        // **无条件**重刷：状态没变时 `apply_online` 早退、也就不会发事件，而 muda 的
-        // Check 项被点时会**先自己反选**（`menu_selected` 里 `set_checked(!item.checked)`）
-        // 才派发事件 —— 不重刷的话，点"当前那一项"会留下一个假的空勾。
-        refresh(app);
     });
 
     // 面板右上角那个状态框也能切状态（`set_online` 命令）。不跟着它刷新的话，托盘菜单
@@ -256,9 +391,13 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
     if let Ok(mut slot) = HANDLES.lock() {
         *slot = Some(TrayHandles {
             tray,
+            open,
             presence,
             online,
             offline,
+            copy_address,
+            open_inbox,
+            check_update,
             quit,
         });
     }
@@ -276,6 +415,23 @@ fn local_online(app: &AppHandle) -> bool {
     app.state::<Arc<AppState>>().is_online()
 }
 
+/// 托盘事件里的图标矩形（`tauri::Rect`，位置/尺寸按物理像素上报）→ 纯几何用的物理矩形。
+#[cfg(target_os = "windows")]
+fn icon_rect_from_event(rect: tauri::Rect) -> Option<crate::tray_card::PhysRect> {
+    let (x, y) = match rect.position {
+        tauri::Position::Physical(p) => (p.x, p.y),
+        tauri::Position::Logical(p) => (p.x.round() as i32, p.y.round() as i32),
+    };
+    let (w, h) = match rect.size {
+        tauri::Size::Physical(s) => (s.width as i32, s.height as i32),
+        tauri::Size::Logical(s) => (s.width.round() as i32, s.height.round() as i32),
+    };
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    Some(crate::tray_card::PhysRect { x, y, w, h })
+}
+
 // ── 左键：单击看事、双击开面板 ──────────────────────────────────────────
 
 /// 左键抬起：按与上一次抬起的间隔分出"单击 / 双击"，再各办各的事。
@@ -290,6 +446,9 @@ fn local_online(app: &AppHandle) -> bool {
 /// 双击时第一下已经按单击办过一次事 —— 而单击做的正是"打开该看的那件事"，紧接着的
 /// `orb://show` 只是把同一个面板展开，用户看到的仍是"主界面打开了"。
 fn on_left_up(app: &AppHandle) {
+    // 左键点托盘 = 收起悬停卡片（接下来要么开面板，要么什么都不做）；短暂抑制 Move 重新弹卡。
+    crate::tray_card::suppress_move_reopen();
+    crate::tray_card::hide_card(app);
     let now = Instant::now();
     let double = take_double_click(&LAST_LEFT_UP, now);
 
@@ -297,21 +456,24 @@ fn on_left_up(app: &AppHandle) {
         // 与"第二份进程被启动"同一条路（`lib.rs` 的单实例分支）：界面收到就展开面板；
         // 面板已经开着时那次展开是空操作（`expand` 一进门就早退）。
         debug!("托盘：左键双击 → 展开面板");
-        bring_orb_back(app);
-        if let Err(e) = app.emit(ORB_SHOW, ()) {
-            warn!("托盘双击的展开事件发不出去: {e}");
-        }
+        show_panel(app);
         return;
     }
 
-    // 单击：有事才动。没有事的时候什么都不做 —— "打开主界面"是双击那一档的事
-    // （这正是这次改动要的：左键从"弹菜单"变成"单击看事、双击开面板"）。
+    // 单击：有事时落到那件事上；没事时，普通模式什么都不做（"打开主界面"是双击那一档），
+    // 纯托盘模式（关闭了悬浮窗）没有别的点击入口，单击直接展开面板。
     if ALERT.load(Ordering::SeqCst) {
         debug!("托盘：左键单击 → 界面落到该看的那件事上");
         bring_orb_back(app);
         if let Err(e) = app.emit(TRAY_ALERT, ()) {
             warn!("托盘单击的事件发不出去: {e}");
         }
+        return;
+    }
+    let tray_only = !local_state(app).config.lock().show_orb;
+    if tray_only {
+        debug!("托盘：左键单击 → 纯托盘模式展开面板");
+        show_panel(app);
     }
 }
 
@@ -325,7 +487,7 @@ fn on_left_up(app: &AppHandle) {
 ///   它手上那条 `orb://show` 只能让一个看不见的窗口去展开。
 ///
 /// 失败不报错、也不拦事件：叫不回来（比如句柄失效）时那条事件照发，至少还能救一种情况。
-fn bring_orb_back(app: &AppHandle) {
+pub(crate) fn bring_orb_back(app: &AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
         warn!("托盘：未找到 main 窗口，无法叫回台面");
         return;
@@ -333,6 +495,261 @@ fn bring_orb_back(app: &AppHandle) {
     if let Err(e) = crate::orb_window::raise(&win) {
         warn!("托盘叫回悬浮球窗口失败: {e}");
     }
+}
+
+/// 把窗口叫回台面并让界面展开面板（与第二份进程被启动同一条路）。
+///
+/// 只给托盘双击与菜单「打开面板」用；复制地址 / 收件目录 / 检查更新都不展开面板。
+fn show_panel(app: &AppHandle) {
+    crate::tray_card::hide_card(app);
+    bring_orb_back(app);
+    if let Err(e) = app.emit(ORB_SHOW, ()) {
+        warn!("托盘展开事件发不出去: {e}");
+    }
+}
+
+// ── 右键菜单的动作项 ────────────────────────────────────────────────────
+
+/// 拼「首选内网 IPv4:实际监听端口」——与界面左下角 footer 同一来源
+/// （`server::local_ipv4_addresses()` 的首个 + `AppState.server_port`）。
+///
+/// 找不到地址或端口还没起来（0）都返回 `Err`，由调用方转成复制失败提示。
+fn format_local_address(ip: Option<&str>, port: u16) -> Result<String, String> {
+    let ip = ip
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "本机没有可用的内网地址（先连上局域网）".to_string())?;
+    if port == 0 {
+        return Err("HTTP 服务尚未启动（端口为 0）".to_string());
+    }
+    Ok(format!("{ip}:{port}"))
+}
+
+/// 托盘「复制地址」：原生写系统剪贴板（不依赖 webview / DOM 焦点），结果用托盘 tooltip
+/// 临时提示（成功/失败都不展开面板）；`orb://tray_action` 只给恰好展开的面板补一条 toast。
+fn copy_address_from_tray(app: &AppHandle) {
+    let state = local_state(app);
+    let ip = crate::server::local_ipv4_addresses().into_iter().next();
+    let port = state.server_port.load(Ordering::SeqCst);
+    let outcome = format_local_address(ip.as_deref(), port)
+        .and_then(|addr| write_clipboard_text(&addr).map(|()| addr));
+
+    match outcome {
+        Ok(addr) => {
+            debug!("托盘菜单：已复制本机地址 {addr}");
+            show_tray_tip(app, TrayTip::Copied(addr.clone()));
+            if let Err(e) = app.emit(TRAY_ACTION, TrayAction::Copied { text: addr }) {
+                warn!("托盘复制成功提示发不出去: {e}");
+            }
+        }
+        Err(e) => {
+            warn!("托盘复制本机地址失败: {e}");
+            show_tray_tip(app, TrayTip::CopyFailed);
+            if let Err(e) = app.emit(TRAY_ACTION, TrayAction::CopyFailed) {
+                warn!("托盘复制失败提示发不出去: {e}");
+            }
+        }
+    }
+}
+
+/// 托盘「收件目录」：读当前配置的 `download_dir`，目录不存在先建出来，再交给系统文件
+/// 管理器打开。成功与失败都不展开面板；失败用托盘 tooltip 提示（展开时另有一条 toast）。
+fn open_inbox_from_tray(app: &AppHandle) {
+    let lifted = (|| -> Result<(), String> {
+        let dir = {
+            let state = local_state(app);
+            let cfg = state.config.lock();
+            cfg.download_dir.clone()
+        };
+        if dir.as_os_str().is_empty() {
+            return Err("收件文件夹未设置".to_string());
+        }
+        if !dir.is_dir() {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("创建收件文件夹失败：{e}"))?;
+        }
+        app.opener()
+            .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+            .map_err(|e| e.to_string())
+    })();
+
+    if let Err(e) = lifted {
+        warn!("托盘打开收件文件夹失败: {e}");
+        show_tray_tip(app, TrayTip::OpenInboxFailed);
+        if let Err(emit_err) = app.emit(TRAY_ACTION, TrayAction::OpenFailed { error: e }) {
+            warn!("托盘打开失败提示发不出去: {emit_err}");
+        }
+    }
+}
+
+/// 托盘「检查更新」：后端直接异步跑一次 `update_check(true)`，结果用托盘 tooltip 提示；
+/// 不展开面板、不自动下载/安装。`update_check` 自己写状态并广播 `update://state`，既有通知卡、
+/// 角标与托盘红点照常跟着状态走。
+fn check_update_from_tray(app: &AppHandle) {
+    debug!("托盘菜单：检查更新");
+    let bg_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let tip = match crate::update::update_check(bg_app.clone(), true).await {
+            Ok(state) => {
+                let tip = tray_tip_for_update(&state);
+                match &tip {
+                    TrayTip::UpdateAvailable(version) => {
+                        info!("托盘检查更新：发现新版本 v{version}");
+                    }
+                    TrayTip::UpdateUptodate => info!("托盘检查更新：已是最新版"),
+                    TrayTip::UpdateChecking => {
+                        info!("托盘检查更新：已有更新流程在进行（{:?}）", state.phase);
+                    }
+                    _ => debug!("托盘检查更新：状态 {:?}", state.phase),
+                }
+                tip
+            }
+            Err(e) => {
+                warn!("托盘检查更新失败: {e}");
+                TrayTip::UpdateFailed
+            }
+        };
+        show_tray_tip(&bg_app, tip);
+    });
+}
+
+/// 把一段文字写进系统剪贴板（托盘「复制本机地址」用）。
+///
+/// 走各平台**原生**路径：面板收起 / 窗口未聚焦时 DOM 的 `navigator.clipboard` 会拒绝，
+/// 而托盘菜单恰恰总是在窗口外点的。Windows 直接用 Win32 剪贴板 API（已有 windows crate
+/// 的 feature，不新增依赖）；macOS 用系统自带的 `pbcopy`；Linux 回退 `wl-copy` / `xclip`。
+#[cfg(windows)]
+fn write_clipboard_text(text: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+    };
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+
+    // 其它程序可能短暂占着剪贴板（输入法 / 资源管理器等），重试几次再放弃。
+    let mut opened = false;
+    for attempt in 0..10 {
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            opened = true;
+            break;
+        }
+        if attempt + 1 < 10 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    if !opened {
+        return Err("打开系统剪贴板失败（可能被其它程序占用）".into());
+    }
+
+    struct CloseGuard;
+    impl Drop for CloseGuard {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseClipboard() };
+        }
+    }
+    let _close = CloseGuard;
+
+    unsafe { EmptyClipboard() }.map_err(|e| format!("清空系统剪贴板失败：{e}"))?;
+    let hglobal = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes) }
+        .map_err(|e| format!("分配剪贴板内存失败：{e}"))?;
+    let dst = unsafe { GlobalLock(hglobal) } as *mut u16;
+    if dst.is_null() {
+        let _ = unsafe { GlobalFree(Some(hglobal)) };
+        return Err("锁定剪贴板内存失败".into());
+    }
+    unsafe { std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len()) };
+    let _ = unsafe { GlobalUnlock(hglobal) };
+    match unsafe { SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(hglobal.0))) } {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            // 失败时所有权还在我们手上，必须自己释放（成功则归系统，不能 free）。
+            let _ = unsafe { GlobalFree(Some(hglobal)) };
+            Err(format!("写入系统剪贴板失败：{e}"))
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_clipboard_text(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("pbcopy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("启动 pbcopy 失败：{e}"))?;
+    let wrote = match child.stdin.take() {
+        Some(mut stdin) => stdin.write_all(text.as_bytes()),
+        None => Err(std::io::Error::other("无法打开 pbcopy 输入管道")),
+    };
+    if let Err(e) = wrote {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("写入 pbcopy 失败：{e}"));
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("等待 pbcopy 失败：{e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("pbcopy 退出码 {:?}", status.code()))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn write_clipboard_text(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut last_err = String::from("未找到可用的剪贴板命令（wl-copy / xclip）");
+    let candidates: [(&str, &[&str]); 2] = [
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+    ];
+    for (program, args) in candidates {
+        let mut child = match Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) => {
+                last_err = format!("启动 {program} 失败：{e}");
+                continue;
+            }
+        };
+        let wrote = match child.stdin.take() {
+            Some(mut stdin) => stdin.write_all(text.as_bytes()),
+            None => Err(std::io::Error::other("无法打开标准输入")),
+        };
+        if let Err(e) = wrote {
+            let _ = child.kill();
+            let _ = child.wait();
+            last_err = format!("写入 {program} 失败：{e}");
+            continue;
+        }
+        match child.wait() {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => last_err = format!("{program} 退出码 {:?}", status.code()),
+            Err(e) => last_err = format!("等待 {program} 失败：{e}"),
+        }
+    }
+    Err(last_err)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn write_clipboard_text(_text: &str) -> Result<(), String> {
+    Err("当前系统不支持从托盘自动写入系统剪贴板".into())
 }
 
 /// 这一次"左键抬起"是双击吗？顺带把连点状态往前推一格。
@@ -377,6 +794,20 @@ pub fn tray_set_alert(app: AppHandle, active: bool) -> Result<(), String> {
     } else {
         debug!("托盘：事情处理完了 → 图标回到常亮（红点收掉）");
     }
+    Ok(())
+}
+
+/// 界面告诉托盘：有通知/未读时 tooltip 里那一行摘要是什么（空串 = 清空摘要，回落在线/离线）。
+///
+/// 只在文本真的变化时才重刷 tooltip：界面那个 `$effect` 在语言/状态变化时会再推一次，
+/// 文本相同直接早退；换行、连续空白与超长文本在入口处统一清洗/截断。
+#[cfg(desktop)]
+#[tauri::command]
+pub fn tray_set_summary(app: AppHandle, text: String) -> Result<(), String> {
+    if !set_summary_text(&SUMMARY, &text) {
+        return Ok(());
+    }
+    apply_tooltip(&app);
     Ok(())
 }
 
@@ -428,8 +859,12 @@ fn refresh(app: &AppHandle) {
     let Some(h) = handles() else { return };
     let online = local_online(app);
 
-    // 就地改：状态头的文字与点色；两个子项用原生勾选表示"当前是哪个"。
+    // 就地改：状态头与各动作项的文字、点色；两个子项用原生勾选表示"当前是哪个"。
+    // 语言切换（`refresh_language`）也走这里，所以每个新增菜单项都要在列。
     let texts = [
+        h.open
+            .set_text(i18n::t("tray.open"))
+            .map_err(|e| e.to_string()),
         h.presence
             .set_text(i18n::t("tray.status"))
             .map_err(|e| e.to_string()),
@@ -438,6 +873,15 @@ fn refresh(app: &AppHandle) {
             .map_err(|e| e.to_string()),
         h.offline
             .set_text(i18n::t("tray.offline"))
+            .map_err(|e| e.to_string()),
+        h.copy_address
+            .set_text(i18n::t("tray.copy_address"))
+            .map_err(|e| e.to_string()),
+        h.open_inbox
+            .set_text(i18n::t("tray.open_inbox"))
+            .map_err(|e| e.to_string()),
+        h.check_update
+            .set_text(i18n::t("tray.check_update"))
             .map_err(|e| e.to_string()),
         h.quit
             .set_text(i18n::t("tray.quit"))
@@ -459,9 +903,7 @@ fn refresh(app: &AppHandle) {
     // 图标走 `paint_tray_icon`：它按当前那一拍画（有事那一档正在闪，直接画底图会打断它，
     // 下一拍还得由闪动线程补回来 —— 一次闪断）。
     paint_tray_icon(app);
-    if let Err(e) = h.tray.set_tooltip(Some(tooltip_text(online))) {
-        warn!("托盘提示更新失败: {e}");
-    }
+    apply_tooltip(app);
 }
 
 /// 切换语言后让托盘菜单**就地**换字（不重建菜单：Linux 上 `set_menu` 换不了）。
@@ -477,11 +919,228 @@ fn for_state(online: bool) -> (u8, u8, u8) {
     }
 }
 
-fn tooltip_text(online: bool) -> &'static str {
-    if online {
-        i18n::t("tray.tooltip.online")
+/// 托盘临时提示的显示时长（约 3 秒：足够在托盘图标上看到，又不至于长时间压住常态 tooltip）。
+const TRAY_TIP_DURATION: Duration = Duration::from_millis(3_000);
+
+/// 托盘临时 tooltip 的语义。
+///
+/// 存语义而不是渲染好的字符串：语言切换时 `refresh` 会按新语言重算同一句提示；
+/// 提示过期后回落到的常规 tooltip 也按**当时**的在线状态与语言现算。
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TrayTip {
+    Copied(String),
+    CopyFailed,
+    OpenInboxFailed,
+    UpdateUptodate,
+    UpdateAvailable(String),
+    UpdateFailed,
+    UpdateChecking,
+}
+
+/// 临时 tooltip 的代际状态：`generation` 每触发一次 +1；旧定时器拿着旧代号来 `expire`
+/// 时直接失配退场，不会把后来触发的新提示清掉。
+#[derive(Debug, Default)]
+struct TipState {
+    generation: u64,
+    tip: Option<TrayTip>,
+}
+
+impl TipState {
+    fn show(&mut self, tip: TrayTip) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.tip = Some(tip);
+        self.generation
+    }
+
+    /// 定时器到点：代号仍匹配才清掉提示（返回 true = 该恢复常规 tooltip）。
+    fn expire(&mut self, generation: u64) -> bool {
+        if self.generation != generation || self.tip.is_none() {
+            return false;
+        }
+        self.tip = None;
+        true
+    }
+
+    fn current(&self) -> Option<&TrayTip> {
+        self.tip.as_ref()
+    }
+}
+
+/// 当前临时提示。锁只保护这份小状态，**绝不跨 tray 调用持锁**（见 `handles`）。
+static TIP_STATE: Mutex<TipState> = Mutex::new(TipState {
+    generation: 0,
+    tip: None,
+});
+
+/// 托盘 tooltip 里的一行通知摘要（未读消息 / 群邀请 / 待处理通知）。空串 = 没有摘要，
+/// tooltip 回落为在线/离线文案。只存已经清洗/截断过的文本；写入见 `tray_set_summary`。
+static SUMMARY: Mutex<String> = Mutex::new(String::new());
+
+/// 摘要最多保留这么多字符，超出后截断并加 `…`（Windows 托盘 tooltip 有长度上限）。
+const SUMMARY_MAX_CHARS: usize = 80;
+
+/// 把摘要收成单行并限长：`\r` / `\n` / 连续空白折成单个空格、trim，按字符（不是字节）
+/// 截断到 `SUMMARY_MAX_CHARS` 个字符再加 `…`。空串或纯空白 = 清除摘要。
+fn normalize_tooltip_summary(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= SUMMARY_MAX_CHARS {
+        return collapsed;
+    }
+    let mut out: String = collapsed.chars().take(SUMMARY_MAX_CHARS).collect();
+    out.push('…');
+    out
+}
+
+/// 写入摘要槽；返回 true 表示文本真的变了（才需要重刷 tooltip）。锁只包住赋值，
+/// 绝不在持锁时做 tray 调用（见 `handles` 那段）。
+fn set_summary_text(slot: &Mutex<String>, raw: &str) -> bool {
+    let next = normalize_tooltip_summary(raw);
+    let Ok(mut current) = slot.lock() else {
+        return false;
+    };
+    if *current == next {
+        return false;
+    }
+    *current = next;
+    true
+}
+
+/// 当前摘要的副本（空串 = 没有摘要）。
+fn current_summary() -> String {
+    SUMMARY
+        .lock()
+        .map(|summary| summary.clone())
+        .unwrap_or_default()
+}
+
+/// `update_check` 的结果 → 托盘临时提示。已有检查/更新在跑时 `update_check` 会把当前快照
+/// 原样还回来，这里统一归到「正在检查更新…」。
+fn tray_tip_for_update(state: &crate::update::UpdateState) -> TrayTip {
+    use crate::update::Phase;
+    match state.phase {
+        Phase::Available => TrayTip::UpdateAvailable(
+            state
+                .version
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches('v')
+                .to_string(),
+        ),
+        Phase::Uptodate => TrayTip::UpdateUptodate,
+        Phase::Checking | Phase::Downloading | Phase::Verifying | Phase::Applying => {
+            TrayTip::UpdateChecking
+        }
+        Phase::Error | Phase::Idle => TrayTip::UpdateFailed,
+    }
+}
+
+/// 当前该显示的托盘 tooltip（纯函数）：临时提示 > 通知摘要（非空）> 在线/离线常规文案。
+fn tooltip_for(
+    lang: i18n::Lang,
+    online: bool,
+    tip: Option<&TrayTip>,
+    summary: Option<&str>,
+) -> String {
+    if let Some(tip) = tip {
+        return match tip {
+            TrayTip::Copied(addr) => i18n::translate_with(lang, "tray.tip.copied", addr),
+            TrayTip::CopyFailed => i18n::translate(lang, "tray.tip.copy_failed").to_string(),
+            TrayTip::OpenInboxFailed => {
+                i18n::translate(lang, "tray.tip.open_inbox_failed").to_string()
+            }
+            TrayTip::UpdateUptodate => i18n::translate(lang, "tray.tip.update_uptodate").to_string(),
+            TrayTip::UpdateAvailable(version) => i18n::translate_with(
+                lang,
+                "tray.tip.update_available",
+                version.trim_start_matches('v'),
+            ),
+            TrayTip::UpdateFailed => i18n::translate(lang, "tray.tip.update_failed").to_string(),
+            TrayTip::UpdateChecking => i18n::translate(lang, "tray.tip.update_checking").to_string(),
+        };
+    }
+    if let Some(summary) = summary {
+        let summary = summary.trim();
+        if !summary.is_empty() {
+            return summary.to_string();
+        }
+    }
+    let key = if online {
+        "tray.tooltip.online"
     } else {
-        i18n::t("tray.tooltip.offline")
+        "tray.tooltip.offline"
+    };
+    i18n::translate(lang, key).to_string()
+}
+
+/// 当前是否有正在显示的 3 秒临时提示（悬停卡片据此决定要不要弹）。
+pub(crate) fn tray_tip_active() -> bool {
+    TIP_STATE
+        .lock()
+        .map(|state| state.current().is_some())
+        .unwrap_or(false)
+}
+
+/// 按当前真值（在线/离线 + 当前语言 + 当前临时提示 + 当前摘要）刷新托盘 tooltip。
+pub(crate) fn apply_tooltip(app: &AppHandle) {
+    let Some(h) = handles() else { return };
+    // 卡片显示期间隐藏原生 tooltip（避免与卡片重叠）；卡片隐藏后这里按当前真值恢复。
+    if crate::tray_card::is_visible() {
+        if let Err(e) = h.tray.set_tooltip(None::<&str>) {
+            warn!("托盘提示隐藏失败: {e}");
+        }
+        return;
+    }
+    let online = local_online(app);
+    let tip = TIP_STATE
+        .lock()
+        .ok()
+        .and_then(|state| state.current().cloned());
+    let summary = current_summary();
+    let text = tooltip_for(i18n::current(), online, tip.as_ref(), Some(summary.as_str()));
+    if let Err(e) = h.tray.set_tooltip(Some(text.as_str())) {
+        warn!("托盘提示更新失败: {e}");
+    }
+}
+
+/// 显示一条约 3 秒的托盘临时提示，到点后恢复常规 tooltip。
+///
+/// 每次触发拿一个新的代号；旧定时器到点时代号失配，不会覆盖后来触发的新提示。恢复时
+/// 重新按当前在线/离线与当前语言计算，所以中途切换状态或语言仍会落到正确的常规 tooltip。
+fn show_tray_tip(app: &AppHandle, tip: TrayTip) {
+    // 3 秒临时提示期间不弹卡片；已经在显示的卡片先收掉，避免两块提示叠在一起。
+    crate::tray_card::hide_card(app);
+    let generation = {
+        let Ok(mut state) = TIP_STATE.lock() else {
+            return;
+        };
+        state.show(tip)
+    };
+    apply_tooltip(app);
+
+    let timer_app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("tray-tip".into())
+        .spawn(move || {
+            std::thread::sleep(TRAY_TIP_DURATION);
+            let expired = TIP_STATE
+                .lock()
+                .map(|mut state| state.expire(generation))
+                .unwrap_or(false);
+            if expired {
+                apply_tooltip(&timer_app);
+            }
+        });
+    if let Err(e) = spawned {
+        // 定时器起不来时立刻把临时提示收掉，别让 tooltip 永远停在提示上。
+        warn!("托盘临时提示定时线程起不来（立即恢复常规 tooltip）: {e}");
+        let expired = TIP_STATE
+            .lock()
+            .map(|mut state| state.expire(generation))
+            .unwrap_or(false);
+        if expired {
+            apply_tooltip(app);
+        }
     }
 }
 
@@ -922,5 +1581,309 @@ mod tests {
         let mut dst = [0u8, 0, 255, 255];
         over_into(&mut dst, 1, 0, 0, &[255, 0, 0, 255], 1);
         assert_eq!(dst, [255, 0, 0, 255], "完全不透明的源直接盖住底");
+    }
+
+    /// 本机地址 = 首选 IPv4 + 实际监听端口；缺地址或端口未起来（0）明确报错，
+    /// 不拼出一个假地址骗用户去粘贴。
+    #[test]
+    fn local_address_formats_ip_and_port() {
+        assert_eq!(
+            format_local_address(Some("192.168.1.5"), 3890),
+            Ok("192.168.1.5:3890".to_string())
+        );
+        assert_eq!(
+            format_local_address(Some(" 10.0.0.8 "), 3901),
+            Ok("10.0.0.8:3901".to_string()),
+            "首尾空白不应落进地址"
+        );
+        assert!(format_local_address(None, 3890).is_err(), "没有内网地址");
+        assert!(
+            format_local_address(Some("   "), 3890).is_err(),
+            "空地址按没有地址处理"
+        );
+        assert!(
+            format_local_address(Some("192.168.1.5"), 0).is_err(),
+            "端口 0 = HTTP 服务还没起来"
+        );
+    }
+
+    /// 菜单项 id → 动作必须一一对应：每个 id 只落到自己的分支，未知 id / 子菜单头忽略。
+    #[test]
+    fn menu_ids_map_to_actions() {
+        assert_eq!(menu_action(MENU_OPEN), MenuAction::Open);
+        assert_eq!(menu_action(MENU_ONLINE), MenuAction::Online);
+        assert_eq!(menu_action(MENU_OFFLINE), MenuAction::Offline);
+        assert_eq!(menu_action(MENU_COPY_ADDRESS), MenuAction::CopyAddress);
+        assert_eq!(menu_action(MENU_OPEN_INBOX), MenuAction::OpenInbox);
+        assert_eq!(menu_action(MENU_CHECK_UPDATE), MenuAction::CheckUpdate);
+        assert_eq!(menu_action(MENU_QUIT), MenuAction::Quit);
+        assert_eq!(menu_action(MENU_PRESENCE), MenuAction::Unknown);
+        assert_eq!(menu_action("no-such-item"), MenuAction::Unknown);
+    }
+
+    /// 托盘 → 前端的 `orb://tray_action` 载荷形状：字段名/序列化 tag 必须与
+    /// `App.svelte` 的 `TrayAction` 联合类型对得上。
+    #[test]
+    fn tray_action_event_shapes_match_frontend() {
+        let copied = serde_json::to_value(TrayAction::Copied {
+            text: "192.168.1.5:3890".to_string(),
+        })
+        .unwrap();
+        assert_eq!(
+            copied,
+            serde_json::json!({ "kind": "copied", "text": "192.168.1.5:3890" })
+        );
+        assert_eq!(
+            serde_json::to_value(TrayAction::CopyFailed).unwrap(),
+            serde_json::json!({ "kind": "copy_failed" })
+        );
+        assert_eq!(
+            serde_json::to_value(TrayAction::OpenFailed {
+                error: "boom".to_string()
+            })
+            .unwrap(),
+            serde_json::json!({ "kind": "open_failed", "error": "boom" })
+        );
+    }
+
+    /// tooltip 文本构造是纯函数：中英文、常规在线/离线、以及每类临时提示都要逐字对。
+    #[test]
+    fn tray_tooltip_texts_are_localized() {
+        let copied = TrayTip::Copied("192.168.1.5:3890".to_string());
+        assert_eq!(
+            tooltip_for(i18n::Lang::ZhCn, true, Some(&copied), None),
+            "OrbDrop · 已复制 192.168.1.5:3890"
+        );
+        assert_eq!(
+            tooltip_for(i18n::Lang::En, true, Some(&copied), None),
+            "OrbDrop · Copied 192.168.1.5:3890"
+        );
+
+        let cases: &[(TrayTip, &str, &str)] = &[
+            (
+                TrayTip::CopyFailed,
+                "OrbDrop · 复制失败",
+                "OrbDrop · Copy failed",
+            ),
+            (
+                TrayTip::OpenInboxFailed,
+                "OrbDrop · 打开收件目录失败",
+                "OrbDrop · Couldn't open inbox",
+            ),
+            (
+                TrayTip::UpdateUptodate,
+                "OrbDrop · 已是最新版",
+                "OrbDrop · You're up to date",
+            ),
+            (
+                TrayTip::UpdateAvailable("v0.5.0".to_string()),
+                "OrbDrop · 发现新版本 v0.5.0",
+                "OrbDrop · Version 0.5.0 available",
+            ),
+            (
+                TrayTip::UpdateFailed,
+                "OrbDrop · 检查更新失败",
+                "OrbDrop · Update check failed",
+            ),
+            (
+                TrayTip::UpdateChecking,
+                "OrbDrop · 正在检查更新…",
+                "OrbDrop · Checking for updates…",
+            ),
+        ];
+        for (tip, zh, en) in cases {
+            assert_eq!(tooltip_for(i18n::Lang::ZhCn, true, Some(tip), None), *zh);
+            assert_eq!(tooltip_for(i18n::Lang::En, true, Some(tip), None), *en);
+        }
+
+        assert_eq!(
+            tooltip_for(i18n::Lang::ZhCn, true, None, None),
+            "OrbDrop · 在线"
+        );
+        assert_eq!(
+            tooltip_for(i18n::Lang::En, true, None, None),
+            "OrbDrop · Online"
+        );
+        assert_eq!(
+            tooltip_for(i18n::Lang::ZhCn, false, None, None),
+            "OrbDrop · 离线（对局域网隐身）"
+        );
+        assert_eq!(
+            tooltip_for(i18n::Lang::En, false, None, None),
+            "OrbDrop · Offline (invisible on LAN)"
+        );
+    }
+
+    /// tooltip 优先级：临时提示 > 通知摘要（非空）> 在线/离线；空/纯空白摘要不算摘要。
+    #[test]
+    fn tray_summary_priority_puts_tip_first() {
+        let tip = TrayTip::Copied("192.168.1.5:3890".to_string());
+        assert_eq!(
+            tooltip_for(i18n::Lang::ZhCn, true, Some(&tip), Some("3 条未读")),
+            "OrbDrop · 已复制 192.168.1.5:3890",
+            "临时提示压过摘要"
+        );
+        assert_eq!(
+            tooltip_for(i18n::Lang::ZhCn, true, None, Some("3 条未读")),
+            "3 条未读",
+            "没有临时提示时摘要压过在线文案"
+        );
+        assert_eq!(
+            tooltip_for(i18n::Lang::En, false, None, Some("3 unread · Alice: hi")),
+            "3 unread · Alice: hi",
+            "离线时摘要仍显示"
+        );
+        assert_eq!(
+            tooltip_for(i18n::Lang::En, true, None, Some("   ")),
+            "OrbDrop · Online",
+            "空/纯空白摘要回落常规文案"
+        );
+        assert_eq!(
+            tooltip_for(i18n::Lang::En, false, None, None),
+            "OrbDrop · Offline (invisible on LAN)"
+        );
+
+        // 临时提示期间切换语言仍按新语言重渲染临时提示；过期后回落摘要。
+        let mut state = TipState::default();
+        let generation = state.show(TrayTip::CopyFailed);
+        assert_eq!(
+            tooltip_for(i18n::Lang::ZhCn, true, state.current(), Some("3 条未读")),
+            "OrbDrop · 复制失败"
+        );
+        assert_eq!(
+            tooltip_for(i18n::Lang::En, true, state.current(), Some("3 unread")),
+            "OrbDrop · Copy failed"
+        );
+        assert!(state.expire(generation));
+        assert_eq!(
+            tooltip_for(i18n::Lang::En, true, state.current(), Some("3 unread")),
+            "3 unread"
+        );
+    }
+
+    /// 摘要入口的清洗与限长：折空白 / trim、按字符（不是字节）截断 80 字符加 `…`，
+    /// 多字节字符不被切坏。
+    #[test]
+    fn tray_summary_normalizes_whitespace_and_truncates_by_chars() {
+        assert_eq!(
+            normalize_tooltip_summary("  3 条未读\r\n\tAlice：\n明天  见  "),
+            "3 条未读 Alice： 明天 见"
+        );
+        assert_eq!(normalize_tooltip_summary(" \r\n\t "), "");
+
+        let exact = "字".repeat(SUMMARY_MAX_CHARS);
+        assert_eq!(normalize_tooltip_summary(&exact), exact);
+        assert!(!normalize_tooltip_summary(&exact).ends_with('…'));
+
+        let long_zh = "字".repeat(SUMMARY_MAX_CHARS + 17);
+        let clipped = normalize_tooltip_summary(&long_zh);
+        assert_eq!(clipped.chars().count(), SUMMARY_MAX_CHARS + 1);
+        assert_eq!(clipped, format!("{}…", "字".repeat(SUMMARY_MAX_CHARS)));
+
+        let long_emoji = "😀".repeat(SUMMARY_MAX_CHARS + 1);
+        let clipped_emoji = normalize_tooltip_summary(&long_emoji);
+        assert_eq!(clipped_emoji.chars().count(), SUMMARY_MAX_CHARS + 1);
+        assert_eq!(
+            clipped_emoji,
+            format!("{}…", "😀".repeat(SUMMARY_MAX_CHARS))
+        );
+    }
+
+    /// 摘要写入去重与清空：相同清洗结果早退；空串/纯空白把摘要清空。
+    #[test]
+    fn tray_summary_updates_only_when_changed() {
+        let slot = Mutex::new(String::new());
+        assert!(!set_summary_text(&slot, "  \n\t "), "空摘要不触发更新");
+
+        assert!(set_summary_text(&slot, "3 条未读\n· Alice：在吗"));
+        assert_eq!(*slot.lock().unwrap(), "3 条未读 · Alice：在吗");
+
+        assert!(!set_summary_text(&slot, "3 条未读\r\n·  Alice：在吗"), "相同文本早退");
+        assert!(set_summary_text(&slot, "5 条未读"));
+        assert_eq!(*slot.lock().unwrap(), "5 条未读");
+
+        assert!(set_summary_text(&slot, "   "), "空串/纯空白 = 清除摘要");
+        assert_eq!(*slot.lock().unwrap(), "");
+        assert!(!set_summary_text(&slot, ""), "已经为空时再清一次不触发更新");
+    }
+
+    /// 代号防串台：旧定时器不能清掉新提示；新提示到点后回落为当前在线状态 + 当前语言的常规文案。
+    #[test]
+    fn tip_generation_prevents_stale_restore() {
+        let mut state = TipState::default();
+        let first = state.show(TrayTip::Copied("10.0.0.8:3901".to_string()));
+        assert_eq!(
+            state.current(),
+            Some(&TrayTip::Copied("10.0.0.8:3901".to_string()))
+        );
+
+        let second = state.show(TrayTip::CopyFailed);
+        assert_ne!(first, second);
+        assert!(!state.expire(first), "旧定时器不能清掉后来触发的新提示");
+        assert_eq!(state.current(), Some(&TrayTip::CopyFailed));
+        assert_eq!(
+            tooltip_for(i18n::Lang::ZhCn, true, state.current(), None),
+            "OrbDrop · 复制失败",
+            "临时提示按当前语言现算"
+        );
+        assert_eq!(
+            tooltip_for(i18n::Lang::En, true, state.current(), None),
+            "OrbDrop · Copy failed"
+        );
+
+        assert!(state.expire(second));
+        assert_eq!(state.current(), None);
+        assert_eq!(
+            tooltip_for(i18n::Lang::En, false, state.current(), None),
+            "OrbDrop · Offline (invisible on LAN)",
+            "过期后回到过期那一刻的在线状态与语言"
+        );
+        assert!(!state.expire(second), "同一代号只恢复一次");
+    }
+
+    /// `update_check` 的结果按 phase 映射到临时提示：发现新版 / 已是最新 / 已有流程在跑 / 失败。
+    #[test]
+    fn update_result_maps_to_tray_tip() {
+        use crate::update::{Phase, UpdateState};
+
+        let with = |phase, version: Option<&str>| UpdateState {
+            phase,
+            version: version.map(str::to_string),
+            ..UpdateState::default()
+        };
+
+        assert_eq!(
+            tray_tip_for_update(&with(Phase::Available, Some("0.5.0"))),
+            TrayTip::UpdateAvailable("0.5.0".to_string())
+        );
+        assert_eq!(
+            tray_tip_for_update(&with(Phase::Available, Some("v0.5.0"))),
+            TrayTip::UpdateAvailable("0.5.0".to_string()),
+            "版本号前导 v 不重复"
+        );
+        assert_eq!(
+            tray_tip_for_update(&with(Phase::Uptodate, None)),
+            TrayTip::UpdateUptodate
+        );
+        for phase in [
+            Phase::Checking,
+            Phase::Downloading,
+            Phase::Verifying,
+            Phase::Applying,
+        ] {
+            assert_eq!(
+                tray_tip_for_update(&with(phase, None)),
+                TrayTip::UpdateChecking,
+                "{phase:?} 属于已有检查/更新流程在跑"
+            );
+        }
+        assert_eq!(
+            tray_tip_for_update(&with(Phase::Error, None)),
+            TrayTip::UpdateFailed
+        );
+        assert_eq!(
+            tray_tip_for_update(&with(Phase::Idle, None)),
+            TrayTip::UpdateFailed
+        );
     }
 }

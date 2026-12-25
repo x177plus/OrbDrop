@@ -143,6 +143,9 @@ input { font: inherit; }
 /* 展开/切窗口期间球不可见，热区不能截走面板的点击（贴边时热区与球不全等） */
 .orb-stage.open .orb-zone,
 .orb-stage.hold .orb-zone { pointer-events: none; }
+/* 纯托盘模式（关闭「显示悬浮窗」）：折叠态不画悬浮体；面板展开态照旧由 `.open` 显示面板。
+   即使窗口在托盘/热键唤起后短暂可见也只露出透明背景，不会闪一下悬浮球。 */
+.orb-stage.tray-only:not(.open) .orb-zone { visibility: hidden; pointer-events: none; }
 
 .orb {
   /* `position: fixed` + **窗口内绝对偏移**：`left/top` 就是 `--orb-x/y`（App.svelte 按悬浮球在
@@ -1959,7 +1962,7 @@ input { font: inherit; }
 .recip-row.is-offline .rr-name { color: var(--muted); }
 
 /* ── 消息流 ── */
-.chat-unread-bar { flex: none; display: flex; justify-content: center; padding: 6px 12px; border-bottom: 1px solid var(--line-soft); background: var(--surface); }
+.chat-unread-bar { flex: none; display: flex; justify-content: center; padding: 6px 12px; background: transparent; }
 .chat-unread-jump { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent-soft); color: var(--accent-deep); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 1; white-space: nowrap; }
 .chat-unread-jump:hover { border-color: var(--accent-deep); }
 .chat-unread-jump:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

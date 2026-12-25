@@ -78,6 +78,8 @@ pub mod task;
 pub mod transfer;
 #[cfg(desktop)]
 pub mod tray;
+#[cfg(desktop)]
+pub mod tray_card;
 pub mod unsendable;
 pub mod update;
 pub mod ws;
@@ -271,6 +273,10 @@ pub struct UpdateSettingsRequest {
     /// 折叠态悬浮形态（设置里的「悬浮形态」）。见 `config::OrbShape`。
     #[serde(default)]
     pub orb_shape: OrbShape,
+    /// 是否显示悬浮窗（设置里的「显示悬浮窗」，默认开）。`None` = 老界面没带这一项，
+    /// 保持原值（不能在保存别的设置时把纯托盘模式悄悄关掉）。
+    #[serde(default)]
+    pub show_orb: Option<bool>,
     /// 新添加的目录/文件默认开播（设置里的「添加后自动共享」，默认关）。缺省 `false`：
     /// 字段缺失 = 沿用 `Config` 的缺省（关），不是替用户打开。
     #[serde(default)]
@@ -926,6 +932,9 @@ async fn update_settings(
         config.bc_exe_path =
             Some(PathBuf::from(req.bc_exe_path.trim())).filter(|p| !p.as_os_str().is_empty());
         config.orb_shape = req.orb_shape;
+        if let Some(show_orb) = req.show_orb {
+            config.show_orb = show_orb;
+        }
         config.auto_broadcast_new = req.auto_broadcast_new;
         if let Some(enabled) = req.sticker_suggest_enabled {
             config.sticker_suggest_enabled = enabled;
@@ -4936,6 +4945,16 @@ fn orb_focus(window: WebviewWindow) -> Result<(), String> {
     orb_window::raise(&window)
 }
 
+/// 纯托盘模式：把主窗口隐藏到托盘（Windows 托盘仍然常驻）。
+///
+/// 隐藏期间看门狗不会把窗口误叫回来；托盘菜单/左键、托盘悬停卡片、全局热键与第二份
+/// 实例都会通过 `orb_window::raise` 再次显示它（`raise` 会清掉隐藏标记）。
+#[cfg(desktop)]
+#[tauri::command]
+fn hide_to_tray(window: WebviewWindow) -> Result<(), String> {
+    orb_window::hide_for_tray(&window)
+}
+
 /// 一次性移动 + 缩放悬浮球窗口（物理像素）。
 #[cfg(desktop)]
 #[tauri::command]
@@ -5112,6 +5131,13 @@ fn start_orb_watchdog(app: tauri::AppHandle) {
                 let Some(win) = app.get_webview_window("main") else {
                     continue; // 窗口还没建好 / 正在退出：下一拍再看
                 };
+
+                // 纯托盘模式下窗口是我们故意藏到托盘的：跳过「不可见就救回」和拓扑重排，
+                // 否则看门狗每 2 秒就会把主窗口重新叫出来。
+                if orb_window::is_tray_hidden() {
+                    last = Some(orb_window::topology_fingerprint(&win));
+                    continue;
+                }
 
                 let mut rescue = false;
 
@@ -5616,6 +5642,8 @@ pub fn run() {
         if single_instance {
             builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
                 info!("另一实例被启动：把本实例调到前台并展开面板");
+                // 主面板即将打开：托盘悬停卡片先收掉（不抢焦点、不等前端）。
+                tray_card::hide_card(app);
                 if let Some(win) = app.get_webview_window("main") {
                     // 置顶 / 显示 / 不最小化 / 前台：与托盘那一档共用同一个 helper
                     // （这里的"显示"必须真的能显示 —— tao 缓存说可见时 `show()` 是空操作，
@@ -5950,6 +5978,8 @@ pub fn run() {
             #[cfg(desktop)]
             orb_focus,
             #[cfg(desktop)]
+            hide_to_tray,
+            #[cfg(desktop)]
             orb_set_rect,
             #[cfg(desktop)]
             orb_drag_start,
@@ -5962,6 +5992,22 @@ pub fn run() {
             // 托盘上有事等处理吗（未读消息 / 通知 / 群邀请）：界面说一声，托盘据此挂红点 + 闪动。
             #[cfg(desktop)]
             tray::tray_set_alert,
+            // 托盘 tooltip 的一行通知摘要（未读 / 群邀请 / 待处理通知）；空串清空回落在线/离线。
+            #[cfg(desktop)]
+            tray::tray_set_summary,
+            // 托盘悬停通知卡片（Windows）：结构化载荷 / 状态读取 / 卡片交互回传。
+            #[cfg(desktop)]
+            tray_card::tray_set_card,
+            #[cfg(desktop)]
+            tray_card::tray_card_state,
+            #[cfg(desktop)]
+            tray_card::tray_card_hover,
+            #[cfg(desktop)]
+            tray_card::tray_card_hide,
+            #[cfg(desktop)]
+            tray_card::tray_card_open,
+            #[cfg(desktop)]
+            tray_card::tray_card_ready,
             // 自更新（桌面端 + 安卓端同一套，见 `src/update/`）。
             update::update_state,
             update::update_check,
@@ -6055,6 +6101,24 @@ pub fn run() {
             // 悬浮球回到上次的位置；没有记录（首启）就放到默认落位（右上 1/3）
             #[cfg(desktop)]
             place_orb_on_startup(app.handle());
+
+            // 纯托盘模式（设置里关闭了悬浮窗）：启动时直接把主窗口藏到托盘，只留托盘入口；
+            // 之后通过托盘菜单/左键、托盘悬停卡片、全局快捷键或第二份实例展开面板。
+            #[cfg(desktop)]
+            {
+                let hidden_for_tray = app
+                    .try_state::<Arc<AppState>>()
+                    .map(|state| !state.config.lock().show_orb)
+                    .unwrap_or(false);
+                if hidden_for_tray {
+                    if let Some(win) = app.get_webview_window("main") {
+                        match orb_window::hide_for_tray(&win) {
+                            Ok(()) => info!("纯托盘模式：启动时隐藏主窗口，仅保留托盘入口"),
+                            Err(e) => warn!("纯托盘模式：启动隐藏主窗口失败: {e}"),
+                        }
+                    }
+                }
+            }
 
             // 运行中的兜底：窗口被系统藏起来 / 被最小化 / 落在所有显示器之外 / 显示器拓扑变了，
             // 都得有人把它叫回来（上面那次落位只管启动那一刻，见 `start_orb_watchdog`）。
@@ -6155,6 +6219,7 @@ pub fn run() {
             // 这一跳，得在这里把悬浮球叫回台面 —— 不然「再点一次没反应」就是必然。
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
+                tray_card::hide_card(app);
                 if let Some(win) = app.get_webview_window("main") {
                     if let Err(e) = orb_window::raise(&win) {
                         warn!("Reopen 叫回悬浮球失败: {e}");

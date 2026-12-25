@@ -112,6 +112,14 @@ pub fn current() -> Lang {
 /// 方便测试和日志一眼看出漏了哪条。
 pub fn translate(lang: Lang, key: &'static str) -> &'static str {
     match (lang, key) {
+        (Lang::ZhCn, "tray.open") => "打开面板",
+        (_, "tray.open") => "Open panel",
+        (Lang::ZhCn, "tray.copy_address") => "复制地址",
+        (_, "tray.copy_address") => "Copy address",
+        (Lang::ZhCn, "tray.open_inbox") => "收件目录",
+        (_, "tray.open_inbox") => "Inbox folder",
+        (Lang::ZhCn, "tray.check_update") => "检查更新",
+        (_, "tray.check_update") => "Check updates",
         (Lang::ZhCn, "tray.status") => "状态",
         (_, "tray.status") => "Status",
         (Lang::ZhCn, "tray.online") => "在线",
@@ -124,6 +132,20 @@ pub fn translate(lang: Lang, key: &'static str) -> &'static str {
         (_, "tray.tooltip.online") => "OrbDrop · Online",
         (Lang::ZhCn, "tray.tooltip.offline") => "OrbDrop · 离线（对局域网隐身）",
         (_, "tray.tooltip.offline") => "OrbDrop · Offline (invisible on LAN)",
+        (Lang::ZhCn, "tray.tip.copied") => "OrbDrop · 已复制 {value}",
+        (_, "tray.tip.copied") => "OrbDrop · Copied {value}",
+        (Lang::ZhCn, "tray.tip.copy_failed") => "OrbDrop · 复制失败",
+        (_, "tray.tip.copy_failed") => "OrbDrop · Copy failed",
+        (Lang::ZhCn, "tray.tip.open_inbox_failed") => "OrbDrop · 打开收件目录失败",
+        (_, "tray.tip.open_inbox_failed") => "OrbDrop · Couldn't open inbox",
+        (Lang::ZhCn, "tray.tip.update_uptodate") => "OrbDrop · 已是最新版",
+        (_, "tray.tip.update_uptodate") => "OrbDrop · You're up to date",
+        (Lang::ZhCn, "tray.tip.update_available") => "OrbDrop · 发现新版本 v{value}",
+        (_, "tray.tip.update_available") => "OrbDrop · Version {value} available",
+        (Lang::ZhCn, "tray.tip.update_failed") => "OrbDrop · 检查更新失败",
+        (_, "tray.tip.update_failed") => "OrbDrop · Update check failed",
+        (Lang::ZhCn, "tray.tip.update_checking") => "OrbDrop · 正在检查更新…",
+        (_, "tray.tip.update_checking") => "OrbDrop · Checking for updates…",
         (Lang::ZhCn, "notify.image") => "[图片]",
         (_, "notify.image") => "[Image]",
         (Lang::ZhCn, "notify.group") => "群聊",
@@ -134,6 +156,11 @@ pub fn translate(lang: Lang, key: &'static str) -> &'static str {
 
 pub fn t(key: &'static str) -> &'static str {
     translate(current(), key)
+}
+
+/// 带 `{value}` 占位符的后端文案：把占位符替换成 `value`（托盘临时 tooltip 用）。
+pub fn translate_with(lang: Lang, key: &'static str, value: &str) -> String {
+    translate(lang, key).replacen("{value}", value, 1)
 }
 
 /// 群消息通知正文：`发言人 + 内容`。中文用全角冒号，英文用 `": "`。
@@ -177,9 +204,87 @@ mod tests {
     fn tray_and_notification_strings_are_translated() {
         assert_eq!(translate(Lang::En, "tray.status"), "Status");
         assert_eq!(translate(Lang::ZhCn, "tray.status"), "状态");
+        assert_eq!(translate(Lang::ZhCn, "tray.open"), "打开面板");
+        assert_eq!(translate(Lang::En, "tray.open"), "Open panel");
+        assert_eq!(translate(Lang::ZhCn, "tray.copy_address"), "复制地址");
+        assert_eq!(translate(Lang::En, "tray.copy_address"), "Copy address");
+        assert_eq!(translate(Lang::ZhCn, "tray.open_inbox"), "收件目录");
+        assert_eq!(translate(Lang::En, "tray.open_inbox"), "Inbox folder");
+        assert_eq!(translate(Lang::ZhCn, "tray.check_update"), "检查更新");
+        assert_eq!(translate(Lang::En, "tray.check_update"), "Check updates");
+        assert_eq!(
+            translate(Lang::ZhCn, "tray.tooltip.online"),
+            "OrbDrop · 在线"
+        );
+        assert_eq!(
+            translate(Lang::En, "tray.tooltip.online"),
+            "OrbDrop · Online"
+        );
+        assert_eq!(
+            translate(Lang::ZhCn, "tray.tooltip.offline"),
+            "OrbDrop · 离线（对局域网隐身）"
+        );
         assert_eq!(
             translate(Lang::En, "tray.tooltip.offline"),
             "OrbDrop · Offline (invisible on LAN)"
+        );
+        assert_eq!(
+            translate(Lang::ZhCn, "tray.tip.copied"),
+            "OrbDrop · 已复制 {value}"
+        );
+        assert_eq!(
+            translate(Lang::En, "tray.tip.copied"),
+            "OrbDrop · Copied {value}"
+        );
+        assert_eq!(translate(Lang::ZhCn, "tray.tip.copy_failed"), "OrbDrop · 复制失败");
+        assert_eq!(translate(Lang::En, "tray.tip.copy_failed"), "OrbDrop · Copy failed");
+        assert_eq!(
+            translate(Lang::ZhCn, "tray.tip.open_inbox_failed"),
+            "OrbDrop · 打开收件目录失败"
+        );
+        assert_eq!(
+            translate(Lang::En, "tray.tip.open_inbox_failed"),
+            "OrbDrop · Couldn't open inbox"
+        );
+        assert_eq!(
+            translate(Lang::ZhCn, "tray.tip.update_uptodate"),
+            "OrbDrop · 已是最新版"
+        );
+        assert_eq!(
+            translate(Lang::En, "tray.tip.update_uptodate"),
+            "OrbDrop · You're up to date"
+        );
+        assert_eq!(
+            translate(Lang::ZhCn, "tray.tip.update_available"),
+            "OrbDrop · 发现新版本 v{value}"
+        );
+        assert_eq!(
+            translate(Lang::En, "tray.tip.update_available"),
+            "OrbDrop · Version {value} available"
+        );
+        assert_eq!(
+            translate(Lang::ZhCn, "tray.tip.update_failed"),
+            "OrbDrop · 检查更新失败"
+        );
+        assert_eq!(
+            translate(Lang::En, "tray.tip.update_failed"),
+            "OrbDrop · Update check failed"
+        );
+        assert_eq!(
+            translate(Lang::ZhCn, "tray.tip.update_checking"),
+            "OrbDrop · 正在检查更新…"
+        );
+        assert_eq!(
+            translate(Lang::En, "tray.tip.update_checking"),
+            "OrbDrop · Checking for updates…"
+        );
+        assert_eq!(
+            translate_with(Lang::ZhCn, "tray.tip.copied", "192.168.1.5:3890"),
+            "OrbDrop · 已复制 192.168.1.5:3890"
+        );
+        assert_eq!(
+            translate_with(Lang::En, "tray.tip.update_available", "0.5.0"),
+            "OrbDrop · Version 0.5.0 available"
         );
         assert_eq!(
             group_notification_body(Lang::En, "Alice", "hi"),

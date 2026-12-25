@@ -21,7 +21,7 @@
   import Hint from "$lib/components/Hint.svelte";
   import GitHubMark from "$lib/components/GitHubMark.svelte";
   import Icon from "$lib/components/Icon.svelte";
-  import { PROJECT_GITHUB_URL, openProjectGitHub } from "$lib/project";
+  import { openProjectGitHub, openProjectWebsite } from "$lib/project";
   import * as store from "../store.svelte";
 
   // 后端那份设置整份留着：`update_settings` 收的是**完整** AppSettings，本页只改几个字段，
@@ -198,6 +198,15 @@
       await openProjectGitHub();
     } catch (e) {
       store.failed(t("打开 GitHub 仓库"), e);
+    }
+  }
+
+  /** 用系统浏览器打开 OrbDrop 官网（安卓走 ACTION_VIEW）；失败弹 toast。 */
+  async function openWebsite(): Promise<void> {
+    try {
+      await openProjectWebsite();
+    } catch (e) {
+      store.failed(t("打开官网"), e);
     }
   }
 
@@ -892,22 +901,31 @@
             </p>
           {/if}
         </div>
-        <!-- 项目 GitHub 仓库：与「当前版本」同一张卡，按钮只画 GitHub 商标，地址在下面一行。 -->
+        <!-- 项目链接：GitHub 仓库与官网并排一行，只保留按钮，不显示网址。 -->
         <div class="srow">
           <div class="srow-top">
-            <span class="slabel">{t("GitHub 仓库")}<Hint>
-              {t("在浏览器里打开本项目的 GitHub 仓库（源码、发行版与问题反馈）：{url}", { url: PROJECT_GITHUB_URL })}
+            <span class="slabel">{t("GitHub 与官网")}<Hint>
+              {t("在浏览器里打开 OrbDrop 的 GitHub 仓库与官网：源码、发行版、问题反馈与产品介绍。")}
             </Hint></span>
-            <button
-              class="btn btn-secondary btn-sm"
-              type="button"
-              aria-label={t("打开 GitHub 仓库")}
-              onclick={() => void openRepo()}
-            >
-              <GitHubMark size={16} />
-            </button>
+            <span class="srow-actions">
+              <button
+                class="btn btn-secondary btn-sm"
+                type="button"
+                aria-label={t("打开 GitHub 仓库")}
+                onclick={() => void openRepo()}
+              >
+                <GitHubMark size={16} />
+              </button>
+              <button
+                class="btn btn-secondary btn-sm"
+                type="button"
+                aria-label={t("打开官网")}
+                onclick={() => void openWebsite()}
+              >
+                <Icon name="globe" />
+              </button>
+            </span>
           </div>
-          <p class="shelp">{PROJECT_GITHUB_URL}</p>
         </div>
       </div>
     </div>

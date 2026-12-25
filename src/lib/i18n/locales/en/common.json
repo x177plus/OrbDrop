@@ -205,7 +205,8 @@
   "显示更新的消息（还有 {n} 条）": "Show newer messages ({n} remaining)",
   "重试失败：{error}": "Retry failed: {error}",
   "重试失败设备": "Retry failed devices",
-  "共享 {n} 项": "Sharing {n} items",
+  "可浏览 {n} 项": "{n} to browse",
+  "对方共享给本机的共享项（{n} 项），可在「浏览」查看": "Items this device shares with you ({n}); open Browse to view",
   "系统当前限制": "Current system restrictions",
   "后台活动受限": "Background activity restricted",
   "省电模式": "Power saving mode",
@@ -265,5 +266,9 @@
   "导出为可在浏览器中阅读的 HTML 文件（不含图片和文件本体），保存到系统的下载目录或你选择的位置。": "Export as an HTML file you can open in a browser (without images or file contents) to the system Downloads folder or a location you choose.",
   "已导出聊天记录（{messages} 条消息、{files} 条文件记录）": "Exported chat history ({messages} messages, {files} file records)",
   "已导出聊天记录到「下载」（{messages} 条消息、{files} 条文件记录）": "Exported chat history to “Downloads” ({messages} messages, {files} file records)",
-  "导出聊天记录失败：{error}": "Couldn't export chat history: {error}"
+  "导出聊天记录失败：{error}": "Couldn't export chat history: {error}",
+  "GitHub 与官网": "GitHub & website",
+  "打开官网": "Open official website",
+  "打开官网失败：{error}": "Failed to open the official website: {error}",
+  "在浏览器里打开 OrbDrop 的 GitHub 仓库与官网：源码、发行版、问题反馈与产品介绍。": "Open OrbDrop's GitHub repository and official website in your browser: source, releases, issues and product overview."
 }

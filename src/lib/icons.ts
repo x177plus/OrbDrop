@@ -694,6 +694,31 @@ export const ICONS = {
         }
       }
     ]
+  },
+  "globe": {
+    "viewBox": "0 0 24 24",
+    "prims": [
+      {
+        "tag": "circle",
+        "attrs": {
+          "cx": "12",
+          "cy": "12",
+          "r": "8.5"
+        }
+      },
+      {
+        "tag": "path",
+        "attrs": {
+          "d": "M3.5 12h17"
+        }
+      },
+      {
+        "tag": "path",
+        "attrs": {
+          "d": "M12 3.5c2.5 2.3 3.8 5.3 3.8 8.5S14.5 18.2 12 20.5c-2.5-2.3-3.8-5.3-3.8-8.5S9.5 5.8 12 3.5Z"
+        }
+      }
+    ]
   }
 } as const satisfies Record<string, IconDef>;
 

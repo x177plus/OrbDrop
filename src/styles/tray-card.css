@@ -1,0 +1,25 @@
+/* 托盘悬停卡片窗口的基础样式（透明窗口；视觉卡片在组件内，圆角 12px + 自绘阴影）。
+   颜色/字体全部复用 design-tokens.css 的桌面 token（纯 sRGB，无 oklch/color-mix）。 */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+body {
+  color: var(--fg);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: var(--lh-compact);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+#tray-card-app {
+  width: 100%;
+  height: 100%;
+}
