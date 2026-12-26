@@ -1,20 +1,19 @@
-//! macOS 的对端项拖出：**先整份暂存，再按真实路径交给 `NSDraggingSession`**。
+//! macOS / Linux 的对端项落到本地：**先整份暂存，再按真实路径交给文件管理器**。
 //!
 //! 为什么不是 Windows 那种「占位符 + 按需水合」：
 //!
-//! - macOS 没有 CFAPI。File Provider（`NSFileProviderReplicatedExtension`）是公开的按需文件
-//!   方案，但它要求一个独立 app extension target、App Group、单独签名与用户授权，单文件
-//!   Tauri 应用装不下这一整套；
-//! - macFUSE 要用户额外安装内核扩展/系统扩展，不能作为默认路径；
-//! - `NSFilePromiseProvider` 可以让 Finder 在落下时才来要字节，但只对认 file promise 的目标
-//!   有效（Finder / 邮件支持，很多第三方应用不支持），目录承诺的行为也不统一。本应用的一条
-//!   硬约定是「交给目标的是真实路径」—— 只认路径的应用（微信这类）必须也能收到。
+//! - macOS / Linux 没有 CFAPI 的公开等价物。File Provider（`NSFileProviderReplicatedExtension`）
+//!   是 macOS 的公开按需文件方案，但它要求独立 app extension target、App Group、单独签名与
+//!   用户授权；Linux 上 FUSE 还要用户额外安装内核模块，不能作为默认路径；
+//! - `NSFilePromiseProvider` 只对认 file promise 的目标有效（Finder / 邮件支持，很多第三方
+//!   应用不支持），目录承诺的行为也不统一。本应用的一条硬约定是「交给目标的是真实路径」——
+//!   只认路径的应用（微信这类）必须也能收到。
 //!
 //! 所以这里选**最笨但到处都能用**的那条：起拖前把这一项下载到镜像目录，返回普通路径。
 //! 代价与取舍：
 //!
-//! - 大文件/大目录会在「请按住不放」那一刻等下载完成；这是 macOS 与 Windows 的已知差异，
-//!   界面文案与 `docs/macos.md` 都写明了；
+//! - 大文件/大目录会在「请按住不放」那一刻等下载完成；这是 macOS / Linux 与 Windows 的已知
+//!   差异，界面文案与 `docs/macos.md` / `docs/linux.md` 都写明了；
 //! - 磁盘上会留一份真实副本（Windows 是占位符）；回收与 Windows 共用 [`super::sweep`]，
 //!   按**本地放入时刻**算 TTL（24 小时），不碰正在被目标复制的那一份（暂存名带唯一后缀，
 //!   同一项重拖也走新路径，绝不会在目标读取时覆盖/删除它）；
@@ -58,7 +57,7 @@ struct Recent {
 static RECENT: LazyLock<Mutex<HashMap<String, Recent>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// 把一项从对端落到镜像目录，返回可以交给 Finder 的真实路径（连同对端元数据）。
+/// 把一项从对端落到镜像目录，返回可以交给文件管理器的真实路径（连同对端元数据）。
 pub async fn place_item(
     state: &Arc<AppState>,
     item: &MirroredItem,
@@ -149,7 +148,7 @@ pub async fn place_item(
 
     // 记账点在**槽目录**上：`mirror::sweep` 扫的是 `<peer>/<share>/<top>` 这一层，
     // 而且整槽一起回收，不会只删掉文件留下空目录。
-    note_placed(&slot, b"macos-staging");
+    note_placed(&slot, b"peer-staging");
     let mtime = meta.as_ref().and_then(|m| m.mtime);
     let mtime_ms = meta.as_ref().and_then(|m| m.mtime_ms);
     let rev = meta.as_ref().and_then(|m| m.rev.clone());
@@ -171,7 +170,7 @@ pub async fn place_item(
 /// 「打开」用的稳定工作副本：同一个远端路径永远落在
 /// `<镜像根>/<peer>/<share>/work/<相对路径>`，远端版本变化时原地替换，不换槽。
 ///
-/// 与 [`place_item`] 的分工：拖出要“每次一个新槽”，因为 Finder/目标程序可能还捏着上一次
+/// 与 [`place_item`] 的分工：拖出要“每次一个新槽”，因为文件管理器/目标程序可能还捏着上一次
 /// 那份在复制；打开要的是“同一个文件”，否则编辑器、最近文件列表、写回登记全会跟着漂。
 pub async fn open_item(
     state: &Arc<AppState>,

@@ -20,6 +20,7 @@
 | [relay.md](relay.md) | 局域网中转：盲转（F-106）、跨网段中转记忆与失效转移（F-107）、锚点与反向传播、安卓当锚点 | **现行**（已实现；与设计的偏离与未验部分见 §17） | `src-tauri/src/relay.rs`、`server/routes_relay.rs`、`server/routes_discover.rs`、`config.rs` |
 | [update.md](update.md) | 自更新与发行链路（F-110）：不用官方 updater 的理由、清单与信任链、Gitee 镜像切换、覆盖 exe、发布流程 | **现行**（运维向） | `src-tauri/src/update/`、`scripts/release.mjs` |
 | [macos.md](macos.md) | macOS 移植：窗口外壳、拖出/暂存、BC、自更新、构建与真机验证清单 | **现行代码，已构建/启动冒烟，功能待逐项验证** | 全仓的 `cfg(target_os = "macos")` 分支、`Info.plist`、`scripts/macos-artifact.mjs` |
+| [linux.md](linux.md) | Linux 桌面端（x86_64）：AppImage/deb、平台差异、已知限制、桌面环境检查清单 | **已支持**（AppImage/deb；Ubuntu 22.04 构建与 Ubuntu 24.04 WSL2 运行已实测） | `cfg(target_os = "linux")` 分支、`scripts/linux-artifact.mjs`、`.github/workflows/linux.yml` |
 | [stickers.md](stickers.md) | 表情包：本机收藏面板（两行横滑、上传、长按删除、管理多选）、压缩、表情联想、发送形态；数据源为 ChineseBQB 本地索引 + 斗图啦 HTML 直取（C 方案） | **已实现**（v0.2，2026-12-08） | 已落地 |
 | [resource-baseline.md](resource-baseline.md) | 常驻资源基线（N-04）：Windows release 空闲基线，以及 tree / chat / transfer / connections / attach 等自动场景的内存/句柄/线程/CPU 采样与复跑方法 | **现行**（2026-12-23 场景扩展） | `scripts/measure-resource.ps1` |
 | [acceptance-matrix.md](acceptance-matrix.md) | 真机 / 跨平台验收矩阵（A-01～A-13）：双机发现、配对、长连接、千兆带宽、AP 隔离、跨网段、群聊、Android 真机、Windows 长路径等步骤、预期与结果记录 | **现行**（2026-12-23 创建；结果栏待真机填写） | 对应 `feature-status.md` §5 未闭合项 |
@@ -36,8 +37,9 @@
 7. 三个专题：[cfapi-mirror.md](cfapi-mirror.md)（拖出）、[p2-beyondcompare.md](p2-beyondcompare.md)（BC）、[relay.md](relay.md)（中转）。
 8. [update.md](update.md) —— 发一版要动什么（发布链路与信任链）。
 9. [macos.md](macos.md) —— 动 macOS 的窗口/拖出/BC/自更新之前先看这里的平台映射与真机验证清单。
-10. [audit-2026-09-26.md](audit-2026-09-26.md) —— 历史体检结论、安全面的取舍与已知缝（2026-09-26 快照）。
-11. [p1-implementation.md](p1-implementation.md) §54 —— Windows 防火墙首次运行放行（N-06，2026-12-19）。
+10. [linux.md](linux.md) —— 动 Linux 平台适配/打包/自更新之前先看这里，以及平台差异与使用说明。
+11. [audit-2026-09-26.md](audit-2026-09-26.md) —— 历史体检结论、安全面的取舍与已知缝（2026-09-26 快照）。
+12. [p1-implementation.md](p1-implementation.md) §54 —— Windows 防火墙首次运行放行（N-06，2026-12-19）。
 
 ## 三、引用约定（改文档之前先读这节）
 

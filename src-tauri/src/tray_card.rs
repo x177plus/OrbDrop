@@ -22,7 +22,9 @@
 //! Enter/Leave 只改这一份小状态，并用 generation 作废过期的延迟隐藏；真正碰窗口 /
 //! 托盘调用的地方一律先放锁（与 `tray.rs` 的 `handles()` 同一个道理）。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "windows")]
+use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(target_os = "windows")]

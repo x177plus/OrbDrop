@@ -749,6 +749,9 @@ input { font: inherit; }
   box-shadow: var(--shadow);
   display: flex; flex-direction: column;
   overflow: hidden;
+  /* macOS 12 WKWebView 在窗口挪位/缩放后会给已合成的面板丢圆角裁切，子层背景从四角漏出；
+     isolation 让面板自成层叠上下文，恢复裁切。只开层叠上下文，不改包含块、不裁阴影。 */
+  isolation: isolate;
   opacity: 0;
   transition: opacity 0.16s ease;
   pointer-events: none;

@@ -22,7 +22,7 @@
     retryLocalSendNow,
     setLocalSendEnabled,
   } from '$lib/stores/localsend.svelte';
-  import { fileManagerLabel, isMac } from '$lib/stores/platform.svelte';
+  import { fileManagerLabel, isMac, platform } from '$lib/stores/platform.svelte';
   import * as upd from '$lib/stores/update.svelte';
   import * as fw from '$lib/stores/firewall.svelte';
   import { formatFileSize, updateStatusText } from '$lib/types';
@@ -771,6 +771,7 @@
       </div>
     </div>
     {/if}
+    {#if platform().os !== 'linux'}
     <div class="field">
       <label for="bcExePath">{t('BC 可执行文件路径')}<Hint>
         {isMac()
@@ -789,6 +790,7 @@
         placeholder={isMac() ? t('留空 = 自动探测（.app 也可）') : t('留空 = 自动探测')}
       />
     </div>
+    {/if}
     <!-- svelte-ignore a11y_label_has_associated_control -->
     <div class="field">
       <div class="field-head">

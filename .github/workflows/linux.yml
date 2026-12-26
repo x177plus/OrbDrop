@@ -1,0 +1,67 @@
+name: Linux
+
+# 在 Ubuntu（x86_64）上构建 AppImage + .deb，并收集到 Actions Artifacts。
+# 手动触发；产物交给发布机上的 `release.mjs --linux-appimage ... --linux-deb ...` 签名并发布。
+#
+# 用 ubuntu-22.04（glibc 2.35）而不是更新的 runner：Tauri / WebKitGTK 的 Linux 产物以
+# 构建机 glibc 为下限，越老的基线越能覆盖更多发行版。如果 runner 标签后续退役，改用
+# 当前仍提供的最老 Ubuntu LTS，并在 docs/linux.md 里同步说明。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            xdg-utils \
+            libxdo-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libfuse2
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Build AppImage + deb
+        run: npm run linux:artifact
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          cp assets/v*/OrbDrop_*_linux_x86_64.AppImage out/
+          cp assets/v*/OrbDrop_*_linux_x86_64.deb out/
+          sha256sum out/* | tee out/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbdrop-linux-x86_64
+          path: out/*
+          if-no-files-found: error

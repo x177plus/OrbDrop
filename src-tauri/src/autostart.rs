@@ -13,6 +13,39 @@ pub fn enable_autostart() -> Result<()> {
     #[cfg(target_os = "windows")]
     let exe_str = exe_path.to_string_lossy().to_string();
 
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        // AppImage 运行时的 current_exe 指向临时挂载目录（进程退出就没了），登录自启必须
+        // 指回 .AppImage 文件本身；普通二进制/开发构建退回 current_exe。
+        let program = std::env::var_os("APPIMAGE")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file())
+            .unwrap_or(exe_path);
+        let autostart_dir = linux_autostart_dir()?;
+        std::fs::create_dir_all(&autostart_dir)
+            .with_context(|| format!("Failed to create {}", autostart_dir.display()))?;
+        let program_text = program.to_string_lossy();
+        let entry = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=OrbDrop\n\
+             Comment=LAN file sharing tool\n\
+             Exec={}\n\
+             TryExec={}\n\
+             Terminal=false\n\
+             X-GNOME-Autostart-enabled=true\n\
+             Categories=Utility;\n",
+            desktop_entry_exec(&program_text),
+            program_text,
+        );
+        let path = autostart_dir.join(LINUX_DESKTOP_FILE);
+        std::fs::write(&path, entry)
+            .with_context(|| format!("Failed to write {}", path.display()))?;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
+    }
+
     #[cfg(target_os = "windows")]
     {
         use winreg::enums::*;
@@ -111,7 +144,65 @@ pub fn disable_autostart() -> Result<()> {
         let _ = std::fs::remove_file(plist_dir.join("com.orbdrop.plist"));
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(dir) = linux_autostart_dir() {
+            let _ = std::fs::remove_file(dir.join(LINUX_DESKTOP_FILE));
+        }
+    }
+
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_DESKTOP_FILE: &str = "orbdrop.desktop";
+
+/// XDG 自启动目录：`$XDG_CONFIG_HOME/autostart`，未设置时退到 `~/.config/autostart`。
+#[cfg(target_os = "linux")]
+fn linux_autostart_dir() -> Result<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
+        .context("Failed to resolve XDG config dir")?;
+    Ok(base.join("autostart"))
+}
+
+/// Desktop Entry 的 `Exec` 参数转义：带空格的路径加双引号，并按规范转义引号、反引号、
+/// `$` 与反斜杠；字面 `%` 写成 `%%`，避免被当成 `%f` 一类字段码。
+#[cfg(any(target_os = "linux", test))]
+fn desktop_entry_exec(program: &str) -> String {
+    let mut out = String::with_capacity(program.len() + 2);
+    out.push('"');
+    for ch in program.chars() {
+        match ch {
+            '"' | '`' | '$' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_desktop_exec_quotes_spaces_and_specials() {
+        assert_eq!(
+            desktop_entry_exec("/home/me/My Apps/OrbDrop.AppImage"),
+            "\"/home/me/My Apps/OrbDrop.AppImage\""
+        );
+        assert_eq!(
+            desktop_entry_exec("/tmp/a\"b`c$d\\e%f"),
+            "\"/tmp/a\\\"b\\`c\\$d\\\\e%%f\""
+        );
+    }
 }
 
 /// XML 文本节点转义（应用路径里可能有 `&`）。

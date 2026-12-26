@@ -2456,6 +2456,15 @@ mod tests {
         crate::test_support::TestDir::new(&format!("manifest_{tag}"))
     }
 
+    /// root 可以无视 `chmod 000`；在 root（例如 WSL 默认用户）下这两个权限用例测不到拒绝。
+    #[cfg(unix)]
+    fn running_as_root() -> bool {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata("/proc/self")
+            .map(|m| m.uid() == 0)
+            .unwrap_or(false)
+    }
+
     /// 镜像/数据目录这两个闸门只有**登记过的那一份写回源**能过；普通文件照旧放行，
     /// 未登记的镜像路径照旧拒绝。
     #[test]
@@ -2793,6 +2802,10 @@ mod tests {
     #[tokio::test]
     async fn unreadable_subdir_is_skipped_and_counted() {
         use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            eprintln!("以 root 运行，chmod 000 不生效，跳过权限用例");
+            return;
+        }
         let dir = temp_dir("denied");
         std::fs::create_dir_all(dir.join("看得见")).unwrap();
         std::fs::write(dir.join("看得见").join("a.txt"), b"x").unwrap();
@@ -2814,6 +2827,10 @@ mod tests {
     #[tokio::test]
     async fn unreadable_root_still_fails_the_whole_source() {
         use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            eprintln!("以 root 运行，chmod 000 不生效，跳过权限用例");
+            return;
+        }
         let dir = temp_dir("denied_root");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
 

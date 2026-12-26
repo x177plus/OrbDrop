@@ -178,7 +178,8 @@ pub struct Manifest {
     /// 发布日期（RFC 3339）。只用于显示。
     #[serde(default)]
     pub_date: Option<String>,
-    /// 桌面端产物：`windows-x86_64` / `macos-aarch64` / `macos-x86_64` / `macos-universal`
+    /// 桌面端产物：`windows-x86_64` / `linux-x86_64` / `linux-aarch64` /
+    /// `macos-aarch64` / `macos-x86_64` / `macos-universal`
     /// （客户端按键取，见 `desktop_keys`）。
     #[serde(default)]
     desktop: HashMap<String, Artifact>,
@@ -214,9 +215,17 @@ impl Manifest {
 
 /// 桌面端在清单里的候选键，按优先级排列。
 ///
-/// Windows 只有 `windows-x86_64`；macOS 先认本机架构，再认通用包 —— 发布侧可以只编一份
-/// `macos-universal`，也可以为两种架构分别出包。
+/// Windows 只有 `windows-x86_64`；Linux 按本机架构取 `linux-x86_64` / `linux-aarch64`；
+/// macOS 先认本机架构，再认通用包 —— 发布侧可以只编一份 `macos-universal`，也可以为两种
+/// 架构分别出包。
 fn desktop_keys() -> &'static [&'static str] {
+    #[cfg(target_os = "linux")]
+    {
+        if cfg!(target_arch = "aarch64") {
+            return &["linux-aarch64"];
+        }
+        return &["linux-x86_64"];
+    }
     #[cfg(target_os = "macos")]
     {
         if cfg!(target_arch = "aarch64") {
@@ -224,7 +233,7 @@ fn desktop_keys() -> &'static [&'static str] {
         }
         return &["macos-x86_64", "macos-universal"];
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         &["windows-x86_64"]
     }
@@ -1297,8 +1306,8 @@ pub async fn apply(app: AppHandle) -> Result<(), String> {
 mod tests;
 
 /// 下到哪：Windows 落到临时目录（helper 从那里把自己覆盖过去）；macOS 下 `.app` zip 到临时
-/// 目录（解开后整体替换）；安卓落到应用私有目录下的 `updates/`（FileProvider 用的是
-/// `root-path`，覆盖得到）。
+/// 目录（解开后整体替换）；Linux 下 AppImage 到临时目录（脚本等进程退出后替换并重启）；
+/// 安卓落到应用私有目录下的 `updates/`（FileProvider 用的是 `root-path`，覆盖得到）。
 fn download_dest(version: &str) -> PathBuf {
     #[cfg(all(desktop, target_os = "macos"))]
     {
@@ -1307,7 +1316,15 @@ fn download_dest(version: &str) -> PathBuf {
             .join(format!("orbdrop-update-{version}"))
             .join("orbdrop-macos-universal.app.zip")
     }
-    #[cfg(all(desktop, not(target_os = "macos")))]
+    #[cfg(all(desktop, target_os = "linux"))]
+    {
+        // Linux 发布物是 AppImage；`verify_file` 校验的是清单里的 sha256 与 minisign sig，
+        // 文件扩展名只用于识别下载内容，落位时由 helper 覆盖 `$APPIMAGE`（或可写的当前 exe）。
+        std::env::temp_dir()
+            .join(format!("orbdrop-update-{version}"))
+            .join("orbdrop.AppImage")
+    }
+    #[cfg(all(desktop, not(any(target_os = "macos", target_os = "linux"))))]
     {
         std::env::temp_dir()
             .join(format!("orbdrop-update-{version}"))

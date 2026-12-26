@@ -1,4 +1,4 @@
-//! 用新 exe 覆盖当前 exe（单文件桌面包的自更新落地）。
+//! 用新包覆盖当前安装（桌面端自更新落地：Windows 单文件 exe、macOS .app、Linux AppImage）。
 //!
 //! # 为什么需要一个"helper 进程"
 //!
@@ -147,6 +147,156 @@ pub fn spawn_helper(new_package: &Path, target_exe: &Path) -> Result<(), String>
     Ok(())
 }
 
+/// Linux：等旧进程退出后，用普通 shell 脚本把新 AppImage 原子替换到目标路径并重新拉起。
+///
+/// AppImage 不能在运行时直接覆盖自己的文件；也不能像 Windows 那样让"新 exe 当 helper"
+/// （下载的是 AppImage 而不是裸二进制）。脚本很小，放在下载临时目录里，失败时保留并重启旧版。
+/// 注意：`.deb` 安装到 `/usr/bin` 的版本没有写权限，会在这里给出明确错误，引导用户下载新版
+/// `.deb` 重新安装；AppImage / 放在可写目录的绿色版可以自更新。
+#[cfg(target_os = "linux")]
+pub fn spawn_helper(new_package: &Path, target_exe: &Path) -> Result<(), String> {
+    if !new_package.is_file() {
+        return Err(format!("下载的更新包不在：{}", new_package.display()));
+    }
+    let target = linux_update_target(target_exe)?;
+    let new_package = new_package
+        .canonicalize()
+        .map_err(|e| format!("解析更新包路径失败（{}）：{e}", new_package.display()))?;
+    let work = new_package
+        .parent()
+        .ok_or_else(|| "更新包没有父目录".to_string())?;
+    let script = work.join("apply-linux.sh");
+    std::fs::write(&script, LINUX_APPLY_SCRIPT)
+        .map_err(|e| format!("写更新脚本失败（{}）：{e}", script.display()))?;
+    let log = crate::config::data_dir().join("logs").join("update.log");
+    if let Some(dir) = log.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg(&script)
+        .arg(std::process::id().to_string())
+        .arg(&target)
+        .arg(&new_package)
+        .arg(&log)
+        .current_dir(work)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn().map_err(|e| {
+        format!(
+            "拉不起 Linux 更新脚本：{e}（更新包已下好，在 {}）",
+            new_package.display()
+        )
+    })?;
+    Ok(())
+}
+
+/// 选 Linux 自更新的落点：优先 AppImage 文件本身，其次 current_exe（仅当父目录可写）。
+#[cfg(target_os = "linux")]
+fn linux_update_target(target_exe: &Path) -> Result<PathBuf, String> {
+    if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        let path = PathBuf::from(appimage);
+        let path = path.canonicalize().unwrap_or(path);
+        if path.is_file() {
+            if let Some(parent) = path.parent() {
+                if !dir_writable(parent) {
+                    return Err(format!(
+                        "AppImage 所在目录不可写（{}）：请把 OrbDrop 移到可写位置，或手动下载新版 AppImage",
+                        parent.display()
+                    ));
+                }
+            }
+            return Ok(path);
+        }
+    }
+    let path = target_exe
+        .canonicalize()
+        .unwrap_or_else(|_| target_exe.to_path_buf());
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("当前可执行文件没有父目录（{}）", path.display()))?;
+    if !dir_writable(parent) {
+        return Err(format!(
+            "Linux 自更新只支持 AppImage（或放在可写目录里的绿色版）：{} 所在目录不可写。\
+             通过 .deb 安装的版本请下载新版 .deb 重新安装",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+/// 目录是否可写：真正试创建一个临时文件再删掉，比看 mode 位可靠（ACL / 只读挂载）。
+#[cfg(target_os = "linux")]
+fn dir_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".orbdrop-update-probe-{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Linux 覆盖脚本。参数由 `spawn_helper` 以独立 argv 传入（路径里有空格也不用转义）：
+/// `$1` pid、`$2` 目标（AppImage/当前 exe）、`$3` 新 AppImage、`$4` 日志。
+///
+/// 先在目标同目录写 `.new`，再 `mv -f` 原子替换；启动进程前 `cd /` 并清掉临时下载目录，
+/// 避免新进程继承了即将被删除的工作目录。
+#[cfg(target_os = "linux")]
+const LINUX_APPLY_SCRIPT: &str = r#"#!/bin/sh
+set -u
+pid="$1"
+target="$2"
+new="$3"
+log="$4"
+say() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$log"; }
+cleanup_work() {
+  work=$(dirname "$new")
+  case "$work" in
+    */orbdrop-update-*) rm -rf "$work" ;;
+  esac
+}
+relaunch() {
+  cd /
+  nohup "$target" >/dev/null 2>&1 </dev/null &
+}
+say "Linux helper 开始：等 $pid 退出后替换 $target"
+i=0
+while kill -0 "$pid" 2>/dev/null; do
+  i=$((i + 1))
+  [ "$i" -ge 300 ] && break
+  sleep 0.2
+done
+staging="${target}.new"
+rm -f "$staging"
+if ! cp "$new" "$staging"; then
+  say "复制新版本失败；继续用旧版本"
+  rm -f "$staging"
+  relaunch
+  cleanup_work
+  exit 1
+fi
+chmod 755 "$staging" 2>/dev/null || true
+if mv -f "$staging" "$target"; then
+  say "新版本已就位，重新打开"
+  relaunch
+  say "完成"
+  cleanup_work
+  exit 0
+else
+  say "新版本落位失败，保留旧版本"
+  rm -f "$staging"
+  relaunch
+  cleanup_work
+  exit 1
+fi
+"#;
+
 /// 覆盖脚本。参数由 `spawn_helper` 以独立 argv 传入（路径里有空格也不用转义）：
 /// `$1` pid、`$2` 旧 .app、`$3` 新 .app、`$4` 日志。
 ///
@@ -239,6 +389,8 @@ fn find_app(dir: &Path) -> Option<PathBuf> {
 /// 启动**来收 —— 收在启动最早期，别让用户看见。
 pub fn cleanup_stale() {
     if let Ok(exe) = std::env::current_exe() {
+        #[cfg(target_os = "linux")]
+        let _ = &exe;
         #[cfg(windows)]
         {
             let backup = with_suffix(&exe, BACKUP_SUFFIX);

@@ -10,7 +10,7 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License"></a>
   <a href="https://app.177.plus/OrbDrop/"><img src="https://img.shields.io/badge/website-app.177.plus%2FOrbDrop-156FD3.svg" alt="Website"></a>
   <a href="https://github.com/x177plus/OrbDrop/releases/latest"><img src="https://img.shields.io/github/v/release/x177plus/OrbDrop?sort=semver&color=green" alt="Release"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-0078d4.svg" alt="Platform">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-0078d4.svg" alt="Platform">
   <img src="https://img.shields.io/badge/Tauri-2-24C8DB.svg?logo=tauri&logoColor=white" alt="Tauri">
   <img src="https://img.shields.io/badge/SvelteKit-2-FF3E00.svg?logo=svelte&logoColor=white" alt="SvelteKit">
 </p>
@@ -28,7 +28,7 @@ OrbDrop is a LAN file tool whose whole UI is an always-on-top floating orb. On S
 - **Upload into a share (real write)** — right-click a folder in a peer's shared tree (or drop local files onto it) to write them into that folder on the peer's real disk. When that share is broadcasting, this device is in its scope with write-back enabled, and the two devices have a live link, the files are written immediately with same-name files overwritten — no accept prompt; this is the same authority as the WebDAV surface Beyond Compare uses. The transfer reuses the file-message resumable block engine.
 - **Update history** — right-click a shared file or folder and ask the **sharing device** who changed it and when. The history is stored only on the device that owns the share (only it knows the writers: local edits, WebDAV/Beyond Compare writes and OrbDrop write-backs); other devices fetch it over their long-lived link. A file shows a local/peer summary plus a timeline; a folder lists the files that changed with each file's latest entry.
 - **Delete shared files/folders** — right-click a file or folder in either a local or peer shared tree and choose “Delete file / Delete folder” (red, in the first menu group): the confirmation really removes that item from the share — files directly, folders recursively (the dialog says “and everything inside it”); share roots are not offered. Local deletions hit the disk directly; peer deletions go through the sharing device's token-authenticated `DELETE /entry`. Both sides' **Update history** records a `deleted` entry with who deleted it and when.
-- **Open files directly** — double-click a file in either a local or peer shared tree to open it with the system default app (right-click has the same “Open”; peer files also have “Open containing folder”, which opens the folder of the local working copy; “Download to local” stays in the peer context menu); double-click a folder to expand it. If that row is already downloading, double-click pauses/resumes instead. Windows creates an on-demand placeholder (bytes are fetched only when the app reads them); macOS and Android keep a stable local working copy. Every remote item maps to the **same local path for its lifetime**: saves are written back automatically once the size/mtime has been stable for about 2 s, and peer changes refresh that same path in place (the file is updated in place — Windows updates the same CFAPI placeholder, macOS/Android write into the same file — so editors see a modification, not a delete/recreate) when you have no local edits (an editor that already has the file open may need to reload). If both sides changed, the app reports a conflict and never overwrites silently; “Force write back” uses the local copy. Requires the peer to be paired and linked. A single-file share root is writable too (the file itself is atomically replaced).
+- **Open files directly** — double-click a file in either a local or peer shared tree to open it with the system default app (right-click has the same “Open”; peer files also have “Open containing folder”, which opens the folder of the local working copy; “Download to local” stays in the peer context menu); double-click a folder to expand it. If that row is already downloading, double-click pauses/resumes instead. Windows creates an on-demand placeholder (bytes are fetched only when the app reads them); macOS, Linux and Android keep a stable local working copy. Every remote item maps to the **same local path for its lifetime**: saves are written back automatically once the size/mtime has been stable for about 2 s, and peer changes refresh that same path in place (the file is updated in place — Windows updates the same CFAPI placeholder, macOS/Linux/Android write into the same file — so editors see a modification, not a delete/recreate) when you have no local edits (an editor that already has the file open may need to reload). If both sides changed, the app reports a conflict and never overwrites silently; “Force write back” uses the local copy. Requires the peer to be paired and linked. A single-file share root is writable too (the file itself is atomically replaced).
 
 LAN only: no NAT traversal, no relay servers, no cloud, no accounts.
 
@@ -45,14 +45,17 @@ version (for example `0.4.1`). Release pages:
 | --- | --- | --- |
 | Windows desktop (x86_64) | `OrbDrop_<version>_windows_x64.exe` | Single portable exe, no installer |
 | macOS 11+ (universal) | `OrbDrop_<version>_macos_universal.dmg` | **Use this for first install**; unsigned builds need one right-click → **Open** |
+| Linux (x86_64) | `OrbDrop_<version>_linux_x86_64.AppImage` | Single-file AppImage with in-app update; requires WebKitGTK 4.1 (Ubuntu 22.04+). Also available as `.deb` |
 | Android (arm64) | `OrbDrop_<version>_android_arm64.apk` | Most phones; smaller and lighter |
 | Android (universal) | `OrbDrop_<version>_android_universal.apk` | Older devices/emulators; pick this if unsure |
 
-`OrbDrop_<version>_macos_universal.app.zip` and `update.json` are for **in-app auto-update** — you do
-not need to download them by hand; the app fetches them when an update is available. The Windows
-build is a single portable exe (no installer). The macOS build is a universal `.app` (Apple Silicon +
-Intel); self-update requires the app to live in a writable location (normally `/Applications`). See
-[`docs/macos.md`](./docs/macos.md) for the platform notes and the real-Mac verification checklist.
+`OrbDrop_<version>_macos_universal.app.zip`, `OrbDrop_<version>_linux_x86_64.AppImage` and `update.json`
+are for **in-app auto-update** — you do not need to download them by hand; the app fetches them when an
+update is available. The Windows build is a single portable exe (no installer). The macOS build is a
+universal `.app` (Apple Silicon + Intel); self-update requires the app to live in a writable location
+(normally `/Applications`). The Linux build targets x86_64 AppImage (self-update) and `.deb` (manual
+upgrade); X11/XWayland is recommended. See [`docs/macos.md`](./docs/macos.md) and
+[`docs/linux.md`](./docs/linux.md) for platform notes and usage details.
 
 If an APK refuses to install, pick by device: almost every phone is arm64
 (`OrbDrop_<version>_android_arm64.apk`, smaller and lighter); if unsure, use the universal build.
@@ -66,7 +69,7 @@ The manifest URL is a compile-time constant in the client, so this repository se
 - Gitee fallback: `update.json` at the repository root — `https://gitee.com/x177plus/OrbDrop/raw/master/update.json`
 
 Every artifact URL inside the manifest is pinned to a tag (`releases/download/vX.Y.Z/...`), so an old client
-never fetches the wrong build after a new release. Each artifact carries `size` and `sha256` (Windows builds
+never fetches the wrong build after a new release. Each artifact carries `size` and `sha256` (desktop builds
 additionally carry a Tauri update signature in `sig`), so a download can be checked by hand:
 `sha256sum OrbDrop_<version>_windows_x64.exe` or `shasum -a 256 OrbDrop_<version>_macos_universal.app.zip`.
 
@@ -77,7 +80,7 @@ additionally carry a Tauri update signature in `sig`), so a download can be chec
 - Always-on-top, frameless, in one of two shapes — a round orb or a rounded-rect card with per-device pages. It snaps to a screen edge (only a sliver stays visible and slides back on hover), highlights while you drag files over it, and the tray icon flashes with a red dot while something needs you. A second launch raises the running instance instead of starting a second copy. A **global shortcut** (``Alt + ` `` by default; ``Control + Option + ` `` on macOS) expands or collapses the panel from anywhere; when collapsed with something waiting, the first press lands on it exactly like a tray click (unread conversation, group invite, or notification bubbles), and the next press collapses. It can be changed or disabled in Settings.
 - Drop a folder onto the orb → it becomes a share (idempotent, deduped by path), visible by default to every paired peer currently holding a long-lived connection. Each share has its own broadcast switch, and a recursive watcher pushes change notifications so the remote tree refreshes itself. Click the “Shared with …” chip on the row (or right-click → **Share settings…**) to switch to **selected devices only** and set **Writable** and **Hidden files** per device (hidden files are off by default). These settings can be changed while broadcasting is off and apply the next time broadcasting is turned on.
 - Right-click a share whose broadcast switch is on → **Copy download link** gives a `http://<LAN-IP>:<port>/s/<id>/<file-name>` URL for any device on the LAN, no pairing or token needed. The browser starts downloading immediately, and the last URL segment carries the real file name (folders get `<name>.zip`) so even downloaders that ignore `Content-Disposition` name it correctly. Files stream as-is; folders are zipped **on the fly** (the folder name is kept as the ZIP root, no temp file). The main listener still rejects LAN plaintext for every other path; this public share-link path is the single exception, and the URL itself is the capability. The link is only available in “all devices” mode: turning the switch off, narrowing to selected devices, or removing the share makes the URL return 404 immediately; if hidden files are enabled for all devices, the link exposes them too (the settings dialog warns about this).
-- Drag any file or folder **out of the tree and into Explorer / Finder — or into any other application**. On Windows, remote items become a Windows Cloud Files placeholder locally (measured **0.22 ms and 0 bytes of disk** per item) and the bytes are pulled from the peer only when the target process actually reads them; macOS has no public equivalent, so remote items are staged to the mirror directory before the drag starts (see [`docs/macos.md`](./docs/macos.md)). Applications that only accept real paths (WeChat and friends) receive one on both platforms. On Windows there is no pre-download and nothing to wait for at drag start; on macOS only the staging wait applies.
+- Drag any file or folder **out of the tree and into Explorer / Finder / your Linux file manager — or into any other application**. On Windows, remote items become a Windows Cloud Files placeholder locally (measured **0.22 ms and 0 bytes of disk** per item) and the bytes are pulled from the peer only when the target process actually reads them; macOS and Linux have no public equivalent, so remote items are staged to the mirror directory before the drag starts (see [`docs/macos.md`](./docs/macos.md) and [`docs/linux.md`](./docs/linux.md)). Applications that only accept real paths (WeChat and friends) receive one on all platforms. On Windows there is no pre-download and nothing to wait for at drag start; on macOS and Linux only the staging wait applies.
 - Drop files onto an open conversation overlay and they are sent to that conversation immediately.
 
 ### 2. Beyond Compare, straight from the tree
@@ -144,7 +147,7 @@ Messaging is built in, and it is the single entry point for file transfer rather
 | Settings | Download folder and mode, per-sender subdirectory for file messages (the settings label still reads “per-sender subdirectory for pushes”), device name, port, autostart, **global show/hide shortcut** (``Alt + ` `` by default, ``Control + Option + ` `` on macOS; record a new combination or restore the default), relay switches, transfer concurrency and block size, optional **LocalSend v2.2 compatibility** (text and image batches are accepted automatically, image writes are budgeted per hour), and **interface language** (the system language is picked on first launch, falling back to English; switch between English and Simplified Chinese at any time). The choice takes effect immediately and also switches the tray menu and Android notifications. **Every change saves automatically** — switches and radios as soon as you toggle them, text fields on blur or Enter — with a status line showing saving / saved / failed; there is no Save button. Logs rotate daily …
 | LocalSend compatibility | Off by default. When enabled and online, OrbDrop joins the LocalSend UDP multicast group (`224.0.0.167:53317`), answers `register`, and can exchange messages and files with LocalSend devices on the same LAN. Text messages and all-image batches are accepted automatically and shown in the conversation (automatic image writes are budgeted per hour; once the budget is used up that batch asks first); ordinary files still need confirmation. LocalSend devices appear with a `LocalSend` badge and open a one-to-one conversation; they never join pairing, long-lived links, groups, share browsing or relaying. Switching to offline stops both protocols. The switch applies immediately; if 53317 is in use it falls back to the main HTTP port, shows the degraded state in Settings, and reclaims 53317 automatically once it is free. WebRTC / `web.localsend.org` is not included. |
 | Android | A foreground service keeps the app online in the background, file messages arrive with a notification (on a channel separate from the keepalive notification, so you can mute one without losing the other), files or **whole folders** can be sent from a conversation (the system directory picker hands over one tree, staged into the cache before sending, and the peer receives the same relative paths), an installed app's package can be sent too, received files open with a tap (`.apk` goes straight to the system installer), a received file can also be **saved to the phone** (copied into the gallery / Downloads so other apps can see and use it; no storage permission needed), the Files tab's **This device** section can register files/folders on the phone as share items (on-demand “All files access” on Android 11+; the permission only grants capability, the shared roots are still chosen item by item), after which PCs use the same broadcast / browse / download / WebDAV flow — an empty folder works as a drop box too; and the phone can act as a relay anchor as well. |
-| Self-update | The manifest's artifacts carry both `sha256` and a minisign signature; the desktop single-file exe replaces itself using the freshly downloaded exe as a helper (and rolls back on failure); downloads try GitHub then Gitee with speed-based failover and a 24-hour preferred-mirror memory. |
+| Self-update | The manifest's artifacts carry both `sha256` and a minisign signature; desktop packages update in place (Windows replaces its single-file exe using the freshly downloaded exe as a helper and rolls back on failure; Linux AppImage uses a shell helper to atomically replace the AppImage and relaunch; macOS replaces the `.app` via its helper); downloads try GitHub then Gitee with speed-based failover and a 24-hour preferred-mirror memory. |
 
 ## What it does not do
 
@@ -154,27 +157,28 @@ Conversation export is a manual, single-conversation export of locally kept mess
 
 ## Tech
 
-Rust core, shared verbatim by the desktop and Android builds: an axum HTTP/WebSocket server on a single port (the listener tells TLS from plaintext by the first byte), self-signed identities and fingerprint pinning via rustls/rcgen, mDNS via `mdns-sd`, WebSocket signalling via tokio-tungstenite, plus hand-written WebDAV, a Windows Cloud Filters (CFAPI) provider for drag-out, and a macOS `NSDraggingSession` / staging path. The shell is Tauri 2; the UI is Svelte 5 + Vite.
+Rust core, shared verbatim by the desktop and Android builds: an axum HTTP/WebSocket server on a single port (the listener tells TLS from plaintext by the first byte), self-signed identities and fingerprint pinning via rustls/rcgen, mDNS via `mdns-sd`, WebSocket signalling via tokio-tungstenite, plus hand-written WebDAV, a Windows Cloud Filters (CFAPI) provider for drag-out, and a macOS `NSDraggingSession` / Linux GTK / shared staging path. The shell is Tauri 2; the UI is Svelte 5 + Vite.
 
 ## Documentation
 
 Deep documentation lives in [`docs/`](./docs/README.md) (Simplified Chinese): start with the current
 [feature status](./docs/feature-status.md) (as-built state), then the original requirements baseline,
 the sticker-packs notes, the orb-form design proposal, the main implementation record (§1–§54),
-topic notes on the CFAPI drag-out mirror, Beyond Compare, LAN relay, self-update/release and macOS,
-the acceptance matrix (A-01…A-13) and resource baseline, plus the 2026-09-26 audit snapshot.
+topic notes on the CFAPI drag-out mirror, Beyond Compare, LAN relay, self-update/release, macOS and
+Linux, the acceptance matrix (A-01…A-13) and resource baseline, plus the 2026-09-26 audit snapshot.
 [`docs/README.md`](./docs/README.md) is the map — what each file is,
 what state it is in, and which code it belongs to.
 
 ## Build from source
 
-Requirements: Node.js, a Rust toolchain, and — for Android — the Android SDK/NDK.
+Requirements: Node.js and a Rust toolchain; for Linux desktop builds, WebKitGTK 4.1 and the Tauri Linux dependencies (see [`docs/linux.md`](./docs/linux.md)); for Android, the Android SDK/NDK.
 
 ```bash
 npm install          # install dependencies
 npm run dev          # desktop dev (vite + tauri)
 npm run mac:build    # macOS universal .app + .dmg (on macOS)
 npm run mac:artifact # macOS .app + DMG + updater zip (on macOS)
+npm run linux:artifact # Linux x86_64 AppImage + deb (on Linux; see docs/linux.md)
 npm run android:dev  # Android dev
 npm run check        # svelte-check type check
 npm test             # front-end pure-function tests (snapshot / search / export)
@@ -186,7 +190,7 @@ npm run android:build:arm64  # Android release APK for arm64 only
 
 Quality gates: `npm run check:i18n`, `npm run tokens:check`, `npm run legacy:check`, `npm run check:compat`, `npm run version:check`, `npm test`, `npm run test:smoke`, and Rust `cargo test -- --test-threads=1`; GitHub Actions runs them on Windows ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)).
 
-Packaging: `npm run build` (Windows standalone exe, no installer), `npm run mac:build` (macOS .app/.dmg), `npm run android:release` (arm64 APK, installed to the device), `npm run release` (build + publish to both release remotes; bump first with `npm run bump -- 0.4.0`, and add `--macos-zip` to include a macOS artifact). `npm run mirror` runs the local mirror harness used to test the updater.
+Packaging: `npm run build` (Windows standalone exe, no installer), `npm run mac:build` (macOS .app/.dmg), `npm run linux:artifact` (Linux AppImage + deb), `npm run android:release` (arm64 APK, installed to the device), `npm run release` (build + publish to both release remotes; bump first with `npm run bump -- 0.4.0`; pass `--macos-zip`/`--macos-dmg` and `--linux-appimage`/`--linux-deb` so every desktop platform ships). `npm run mirror` runs the local mirror harness used to test the updater.
 
 Running several instances on one machine (useful for testing against yourself) needs a distinct data directory and port per instance: set `ORBDROP_ALLOW_MULTI=1` and `ORBDROP_DATA_DIR` accordingly. In this mode mDNS is loopback-only by default, so the extra instances are invisible to other machines on the LAN (the release app on the same machine won't see them either). Set `ORBDROP_MDNS_SCOPE=lan` on an instance to expose it deliberately, or `off` to disable mDNS entirely (manual add still works).
 

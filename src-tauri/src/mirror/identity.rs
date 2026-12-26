@@ -178,10 +178,14 @@ mod tests {
 
     #[test]
     fn share_dir_is_id_based() {
-        let root = Path::new(r"C:\mirror");
+        let root = if cfg!(windows) {
+            Path::new(r"C:\mirror")
+        } else {
+            Path::new("/mirror")
+        };
         assert_eq!(
             share_dir(root, "peer-a", "share-1").unwrap(),
-            Path::new(r"C:\mirror\peer-a\share-1")
+            root.join("peer-a").join("share-1")
         );
     }
 

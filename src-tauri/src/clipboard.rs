@@ -31,9 +31,37 @@ pub enum ClipContent {
 #[cfg(desktop)]
 static DESKTOP_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
+/// Linux（X11 / Wayland）的剪贴板内容由**持有它的进程**提供：arboard 的 `Clipboard` 一旦被
+/// 丢弃，它那个负责应答选择请求的线程也会退出，刚写进去的内容随即从系统剪贴板消失。
+/// 所以桌面 Linux 必须长期保留同一个 `Clipboard` 实例（arboard 文档明确要求）；其它平台
+/// 剪贴板由系统持有，每次临时打开即可。此前每次读写都新建再丢弃，表现为“对端同步过来的
+/// 文本在本机剪贴板里读不出来”。
+#[cfg(target_os = "linux")]
+static LINUX_CLIPBOARD: parking_lot::Mutex<Option<arboard::Clipboard>> =
+    parking_lot::Mutex::new(None);
+
 #[cfg(desktop)]
-fn desktop_clipboard() -> Result<arboard::Clipboard, String> {
-    arboard::Clipboard::new().map_err(|e| format!("打开系统剪贴板失败：{e}"))
+fn with_desktop_clipboard<T>(
+    f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = DESKTOP_LOCK.lock();
+    #[cfg(target_os = "linux")]
+    {
+        let mut slot = LINUX_CLIPBOARD.lock();
+        if slot.is_none() {
+            *slot = Some(
+                arboard::Clipboard::new().map_err(|e| format!("打开系统剪贴板失败：{e}"))?,
+            );
+        }
+        let cb = slot.as_mut().expect("LINUX_CLIPBOARD 已初始化");
+        f(cb)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut cb =
+            arboard::Clipboard::new().map_err(|e| format!("打开系统剪贴板失败：{e}"))?;
+        f(&mut cb)
+    }
 }
 
 /// 读当前剪贴板（文本优先；没有文本时再尝试图片）。
@@ -43,23 +71,27 @@ fn desktop_clipboard() -> Result<arboard::Clipboard, String> {
 /// 避免无谓的解码开销。
 #[cfg(desktop)]
 pub fn read_now() -> Result<Option<ClipContent>, String> {
-    let _guard = DESKTOP_LOCK.lock();
-    let mut cb = desktop_clipboard()?;
-    if let Ok(text) = cb.get_text() {
-        if !text.is_empty() {
-            return Ok(Some(ClipContent::Text(text)));
+    with_desktop_clipboard(|cb| {
+        if let Ok(text) = cb.get_text() {
+            if !text.is_empty() {
+                return Ok(Some(ClipContent::Text(text)));
+            }
         }
-    }
-    match cb.get_image() {
-        Ok(img) if img.width > 0 && img.height > 0 && img.bytes.len() == img.width * img.height * 4 => {
-            Ok(Some(ClipContent::Image {
-                width: img.width as u32,
-                height: img.height as u32,
-                rgba: img.bytes.into_owned(),
-            }))
+        match cb.get_image() {
+            Ok(img)
+                if img.width > 0
+                    && img.height > 0
+                    && img.bytes.len() == img.width * img.height * 4 =>
+            {
+                Ok(Some(ClipContent::Image {
+                    width: img.width as u32,
+                    height: img.height as u32,
+                    rgba: img.bytes.into_owned(),
+                }))
+            }
+            _ => Ok(None),
         }
-        _ => Ok(None),
-    }
+    })
 }
 
 /// 读当前剪贴板（异步版；安卓不能同步等待原生插件回调，否则会把运行时线程堵死）。
@@ -83,9 +115,10 @@ pub async fn read_now_async() -> Result<Option<ClipContent>, String> {
 /// 写一段文字到系统剪贴板（不带任何历史）。
 #[cfg(desktop)]
 pub fn write_text(text: &str) -> Result<(), String> {
-    let _guard = DESKTOP_LOCK.lock();
-    let mut cb = desktop_clipboard()?;
-    cb.set_text(text.to_string()).map_err(|e| format!("写系统剪贴板失败：{e}"))
+    with_desktop_clipboard(|cb| {
+        cb.set_text(text.to_string())
+            .map_err(|e| format!("写系统剪贴板失败：{e}"))
+    })
 }
 
 /// 异步写文字（安卓等待原生 `writeSync` 完成，不阻塞 WS 会话任务）。
@@ -114,14 +147,14 @@ pub fn write_image_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<(), Stri
     if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
         return Err("图片像素数据不合法".into());
     }
-    let _guard = DESKTOP_LOCK.lock();
-    let mut cb = desktop_clipboard()?;
-    cb.set_image(arboard::ImageData {
-        width: width as usize,
-        height: height as usize,
-        bytes: Cow::Borrowed(rgba),
+    with_desktop_clipboard(|cb| {
+        cb.set_image(arboard::ImageData {
+            width: width as usize,
+            height: height as usize,
+            bytes: Cow::Borrowed(rgba),
+        })
+        .map_err(|e| format!("写系统剪贴板图片失败：{e}"))
     })
-    .map_err(|e| format!("写系统剪贴板图片失败：{e}"))
 }
 
 /// 异步写图片（安卓原生插件需要 await）。

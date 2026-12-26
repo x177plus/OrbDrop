@@ -59,10 +59,11 @@ pub mod writeback;
 
 #[cfg(windows)]
 mod win;
-/// macOS 没有 CFAPI 的公开等价物：对端项在**起拖之前**整份落到镜像目录，再按真实路径交给
-/// `NSDraggingSession`（见 `docs/macos.md`）。文件/目录的回收与 Windows 共用下面的 `sweep`。
-#[cfg(target_os = "macos")]
-mod mac;
+/// macOS / Linux 没有 CFAPI 的公开等价物：对端项在**起拖之前**整份落到镜像目录，再按真实路径
+/// 交给文件管理器（见 `docs/macos.md` / `docs/linux.md`）。文件/目录的回收与 Windows 共用下面
+/// 的 `sweep`。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod peer_stage;
 
 /// 镜像里一项在磁盘上留多久（兜底）。真正让回收及时的是"目标关句柄"那条路（见 [`note_closed`]）：
 /// 进程重启过、回调没收到的情况才靠这条按龄扫。
@@ -70,11 +71,11 @@ mod mac;
 /// 年龄必须按**本地放入镜像的时刻**算（[`Lifecycle::placed`]），不能用文件 mtime：占位符的
 /// mtime 是对端的修改时间（可能是几天前），拿它当"放了多久"会在 sweep 里删掉刚放好、
 /// 甚至正在被目标复制的那一项 —— 目标侧看到的就是"源文件已损坏或不可用"。
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const MIRROR_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// Windows 的占位符水合有「目标关句柄」那条及时回收；macOS 的暂存是普通文件，没有句柄回调，
-/// 只能靠 TTL，所以给足一天（用户把一份大目录拖到 Finder、过一夜再回来读也不该空）。
-#[cfg(not(target_os = "macos"))]
+/// Windows 的占位符水合有「目标关句柄」那条及时回收；macOS / Linux 的暂存是普通文件，没有句柄
+/// 回调，只能靠 TTL，所以给足一天（用户把一份大目录拖到文件管理器、过一夜再回来读也不该空）。
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const MIRROR_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// 目标关句柄之后多久可以回收。留一段余地：复制完再校验一遍、杀软顺手扫一眼都会重新打开，
@@ -192,16 +193,17 @@ async fn place_with_meta_inner(
         ensure_ready(state.clone());
         win::place_item(state, item, refresh, force_rebuild).await
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
+        let _ = force_rebuild;
         if refresh {
-            mac::open_item(state, item).await
+            peer_stage::open_item(state, item).await
         } else {
             let _ = refresh;
-            mac::place_item(state, item).await
+            peer_stage::place_item(state, item).await
         }
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (state, item, refresh);
         Err("当前平台没有对端项的拖出实现".into())
@@ -484,10 +486,20 @@ fn normalize(path: &str) -> String {
     #[cfg(windows)]
     {
         if let Some(key) = windows_long_key(path) {
-            return key;
+            key
+        } else {
+            path.to_ascii_lowercase()
         }
     }
-    path.to_ascii_lowercase()
+    // macOS 默认大小写不敏感；Linux 区分大小写，不能把 `/tmp/A` 与 `/tmp/a` 并成一项。
+    #[cfg(target_os = "macos")]
+    {
+        path.to_ascii_lowercase()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        path.to_string()
+    }
 }
 
 /// Windows 的同一路径可能以 8.3 短名（`RUNNER~1`）和长名（`runneradmin`）两种形式出现：
@@ -634,7 +646,12 @@ fn should_reclaim(path: &Path, life: &Lifecycle, now: Instant) -> bool {
         return false;
     }
     // 目录：只要有子项还开着，整棵树都不能删（sweep 扫的是顶层项）。
-    let prefix = format!("{key}\\");
+    let sep = std::path::MAIN_SEPARATOR;
+    let prefix = if key.ends_with(sep) {
+        key.clone()
+    } else {
+        format!("{key}{sep}")
+    };
     if life.open.keys().any(|open| open.starts_with(&prefix)) {
         return false;
     }
@@ -719,7 +736,11 @@ mod tests {
     /// 还开着的项（包括目录下某个子项还开着）一票否决，年龄再大也不许删。
     #[test]
     fn open_handles_veto_reclaim() {
-        let dir = Path::new(r"C:\mirror\p\s\dir");
+        let dir = if cfg!(windows) {
+            PathBuf::from(r"C:\mirror\p\s\dir")
+        } else {
+            PathBuf::from("/mirror/p/s/dir")
+        };
         let now = Instant::now();
         let mut life = Lifecycle::default();
         life.placed.insert(
@@ -727,27 +748,35 @@ mod tests {
             now - MIRROR_TTL - Duration::from_secs(1),
         );
         life.open.insert(normalize(&dir.to_string_lossy()), 1);
-        assert!(!should_reclaim(dir, &life, now));
+        assert!(!should_reclaim(&dir, &life, now));
 
         let mut life = Lifecycle::default();
         life.placed.insert(
             normalize(&dir.to_string_lossy()),
             now - MIRROR_TTL - Duration::from_secs(1),
         );
-        life.open
-            .insert(normalize(r"C:\mirror\p\s\dir\child.bin"), 1);
+        let child = dir.join("child.bin");
+        life.open.insert(normalize(&child.to_string_lossy()), 1);
         assert!(
-            !should_reclaim(dir, &life, now),
+            !should_reclaim(&dir, &life, now),
             "子项还开着，整棵树都不能删"
         );
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn paths_are_matched_case_insensitively() {
         assert_eq!(
             normalize(r"C:\Mirror\P\A.BIN"),
             normalize(r"c:\mirror\p\a.bin")
         );
+    }
+
+    /// Linux 区分大小写：`/tmp/A` 与 `/tmp/a` 是两个目录，镜像记账不能把它们并成一项。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn paths_are_case_sensitive_on_linux() {
+        assert_ne!(normalize("/tmp/Mirror/A.bin"), normalize("/tmp/mirror/a.bin"));
     }
 
     /// 同一路径反复回收失败只算"第一次"：WARN 只留一行，回收成功后重新计数。

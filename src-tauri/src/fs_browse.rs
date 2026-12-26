@@ -403,13 +403,26 @@ fn drives() -> Vec<FsDrive> {
 
 #[cfg(all(desktop, unix, not(target_os = "macos")))]
 fn drives() -> Vec<FsDrive> {
-    vec![FsDrive {
+    // Linux 没有盘符；「个人文件夹」放最前面（与 macOS 一致），再列根目录。外接盘/挂载点
+    // 仍可在根目录或手动输入路径里访问，避免扫 /proc/mounts 误把 proc/sys/run 也列出来。
+    let mut out = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        out.push(FsDrive {
+            name: "主目录".to_string(),
+            path: home.to_string_lossy().to_string(),
+            removable: false,
+            total: 0,
+            free: 0,
+        });
+    }
+    out.push(FsDrive {
         name: "/".to_string(),
         path: "/".to_string(),
         removable: false,
         total: 0,
         free: 0,
-    }]
+    });
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -462,9 +475,12 @@ mod tests {
         let last = listing.crumbs.last().unwrap();
         assert_eq!(last.path, dir.to_string_lossy());
         assert_eq!(last.name, dir.file_name().unwrap().to_string_lossy());
-        // 第一段是盘根：Windows 上显示成 `C:`（不带尾分隔符），路径仍带
+        // 第一段是盘根：Windows 上显示成 `C:`（不带尾分隔符），Unix 根就是 `/`。
         let first = &listing.crumbs[0];
+        #[cfg(windows)]
         assert!(!first.name.ends_with('\\') && !first.name.ends_with('/'));
+        #[cfg(not(windows))]
+        assert_eq!(first.name, "/", "Unix 根面包屑应显示 `/`");
         assert!(Path::new(&first.path).is_absolute());
         // 相邻两段的 path 必须真的构成父子关系，否则"点面包屑跳过去"会跳到别处
         for pair in listing.crumbs.windows(2) {

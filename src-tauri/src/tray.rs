@@ -709,10 +709,11 @@ fn write_clipboard_text(text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let mut last_err = String::from("未找到可用的剪贴板命令（wl-copy / xclip）");
-    let candidates: [(&str, &[&str]); 2] = [
+    let mut last_err = String::from("未找到可用的剪贴板命令（wl-copy / xclip / xsel）");
+    let candidates: [(&str, &[&str]); 3] = [
         ("wl-copy", &[]),
         ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
     ];
     for (program, args) in candidates {
         let mut child = match Command::new(program)

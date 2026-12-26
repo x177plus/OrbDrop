@@ -164,6 +164,21 @@ macOS 的更新单位是 `.app` 包（Info.plist、资源与签名都在里面�
 挡住（报错提示先拖进「应用程序」）。未签名/未公证的包首次运行需要右键「打开」。清单键是
 `macos-universal`（客户端先找本机架构键，再退通用包），细节见 [`macos.md`](./macos.md) §5。
 
+### 6.2 Linux：AppImage 原子替换 / deb 手动升级
+
+Linux 的更新产物是 `OrbDrop_<版本>_linux_x86_64.AppImage`（有 minisign 签名，进清单
+`desktop.linux-x86_64`）：
+
+1. 下载 AppImage 到 `$TMPDIR/orbdrop-update-<版本>/orbdrop.AppImage`，校验 sha256 + minisign；
+2. 写 `/bin/sh` helper（参数 `pid / 目标 / 新包 / 日志`），启动后父进程退出；
+3. helper 等旧 pid 退出 → `cp` 到 `${target}.new` → `chmod 755` → `mv -f` 原子替换 →
+   切到 `/` 后 `nohup` 拉起新版本 → 清理临时目录；
+4. 任一步失败都清理 `.new` 并重新拉起旧版本，日志写 `<数据目录>/logs/update.log`。
+
+目标优先级：`$APPIMAGE`（AppImage 运行时设置的原始文件路径）→ 可写的当前 exe。`.deb` 安装
+（`/usr/bin/orbdrop`）没有写权限，会把状态置为错误并提示下载新版 `.deb` 重新安装，不会尝试
+用 sudo 覆盖系统目录。细节见 [`linux.md`](./linux.md) §3。
+
 ## 7. 安卓端：下载 → 拉起系统安装器
 
 安卓这一段没有静默安装这条路（非系统应用不给），标准姿势是：
@@ -221,18 +236,22 @@ macOS 的更新单位是 `.app` 包（Info.plist、资源与签名都在里面�
 ```bash
 node scripts/release.mjs --version 0.2.0 --notes "…" \
   --macos-zip assets/v0.2.0/OrbDrop_0.2.0_macos_universal.app.zip \
-  --macos-dmg assets/v0.2.0/OrbDrop_0.2.0_macos_universal.dmg
+  --macos-dmg assets/v0.2.0/OrbDrop_0.2.0_macos_universal.dmg \
+  --linux-appimage assets/v0.2.0/OrbDrop_0.2.0_linux_x86_64.AppImage \
+  --linux-deb assets/v0.2.0/OrbDrop_0.2.0_linux_x86_64.deb
 # 本机演练：--local --skip-build（不联网、不 push），配套 `scripts/dev-mirror.mjs` 起镜像台
 ```
 
 更新说明只来自 `--notes`（或 `scripts/release.local.json` 的 `notes`），它会进 `update.json`、
 两个 Release 页面和 `CHANGELOG.md`。`CHANGELOG.md` 里的 `## 未发布` **不会自动改名**：把那段正文
 作为 `--notes` 传入并从文件里删掉，否则发布后会同时留下 `## 未发布` 和 `## vX` 两段。
-macOS 包用 `--macos-zip` / `--macos-dmg` 显式传入；**正式发布两者都必填**，缺任何一个
-`release.mjs` 会直接拒绝发布（`--local` 演练可省略）。别用 `--skip-build` 复用旧产物
-（APK 有内部版本校验，桌面 exe 没有）。每次发版都必须同时更新 `update.json` 里的
-`desktop.windows-x86_64`、`desktop.macos-universal`、`android.universal` 与
-`android.arm64-v8a`，发布后的回读校验也会核对这四个档位。
+macOS 包用 `--macos-zip` / `--macos-dmg` 显式传入，Linux 包用 `--linux-appimage` / `--linux-deb`
+显式传入；**正式发布这四项都必填**，缺任何一个 `release.mjs` 会直接拒绝发布（`--local` 演练可
+省略）。AppImage 进清单 `desktop.linux-x86_64` 并签名；deb 与 macOS DMG 一样只作为 Release 附件。
+别用 `--skip-build` 复用旧产物（APK 有内部版本校验，桌面 exe 没有）。每次发版都必须同时更新
+`update.json` 里的 `desktop.windows-x86_64`、`desktop.macos-universal`、`desktop.linux-x86_64`、
+`android.universal` 与 `android.arm64-v8a`；发布后的回读校验会核对这五个档位（0.4.2 及更早的
+历史版本回读时不强制要求 Linux 档位）。
 
 远端发布并回读校验通过后，`release.mjs` 会顺手把同一份清单里的版本号、发布日期与下载数据（文件名 /
 大小 / SHA-256 / GitHub 与 Gitee 链接）写进官网仓库的 `src/data/release.json`，只提交这一个文件并

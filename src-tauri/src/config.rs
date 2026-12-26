@@ -1638,19 +1638,39 @@ pub(crate) fn default_device_name() -> String {
             .or_else(|_| std::env::var("HOST"))
             .unwrap_or_else(|_| "OrbDrop-Mac".into())
     }
-    #[cfg(not(any(target_os = "android", target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        // 桌面环境通常不导出 `HOSTNAME`；`hostname` 与 `/etc/hostname` 是标准答案。
+        if let Some(name) = command_output("hostname", &[]) {
+            return name;
+        }
+        if let Ok(raw) = std::fs::read_to_string("/etc/hostname") {
+            if let Some(line) = raw.lines().map(str::trim).find(|l| !l.is_empty()) {
+                return line.to_string();
+            }
+        }
+        std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("HOST"))
+            .unwrap_or_else(|_| "OrbDrop-Linux".into())
+    }
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux"
+    )))]
     {
         std::env::var("HOSTNAME")
             .or_else(|_| std::env::var("HOST"))
-            .unwrap_or_else(|_| "OrbDrop-Mac".into())
+            .unwrap_or_else(|_| "OrbDrop-Desktop".into())
     }
 }
 
 /// 跑一条只读命令并取第一行非空输出；失败/空输出一律 `None`。
 ///
-/// 只给 `default_device_name` 用：`scutil` 与 `hostname` 都是系统自带、只读、毫秒级。
+/// 只给 `default_device_name` 用：`scutil` / `hostname` 都是系统自带、只读、毫秒级。
 /// 不引入 `libc`/`sysctl` 依赖，是因为这条路径只在**首次生成配置**时跑一次。
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
     let out = std::process::Command::new(program).args(args).output().ok()?;
     if !out.status.success() {
@@ -1758,7 +1778,11 @@ pub(crate) fn should_replace_auto_name(current: &str, fixed: &str) -> bool {
 #[cfg_attr(not(mobile), allow(dead_code))]
 fn auto_picked_names() -> Vec<String> {
     #[allow(unused_mut)]
-    let mut names = vec!["OrbDrop-Mac".to_string()];
+    let mut names = vec![
+        "OrbDrop-Mac".to_string(),
+        "OrbDrop-Linux".to_string(),
+        "OrbDrop-Desktop".to_string(),
+    ];
     #[cfg(target_os = "android")]
     {
         names.extend(
@@ -2270,6 +2294,9 @@ mod tests {
         let dir = crate::test_support::TestDir::new("cfg_dedupe");
         let inner = dir.join("inner");
         std::fs::create_dir_all(&inner).unwrap();
+        // Linux 的 `canonicalize`（realpath）要求路径上每一段都真实存在：给 `inner/child/..`
+        // 这条"绕一圈"的用例造出 `child`，否则它只能走字符串兜底、不会归一成 `inner`。
+        std::fs::create_dir_all(inner.join("child")).unwrap();
         let shares = vec![ShareItem {
             id: "s1".into(),
             name: "inner".into(),

@@ -1,9 +1,8 @@
 //! 拖拽下载：把共享项里的任意文件/目录**拖到资源管理器/Finder 里**，落在拖到的那个目录。
 //!
 //! 网页里的 HTML5 拖拽出不了 webview —— 目的地是另一个进程，只有 OS 的原生拖放能跨过去。
-//! 所以这里自己当 OLE 拖放源：`DoDragDrop`（见 `imp`）。
-//!
-//! 两种内容，都走 `CF_HDROP` **真实路径**：
+//! 所以这里自己当拖放源：Windows 走 OLE `DoDragDrop`，macOS 走 `NSDraggingSession`，
+//! Linux 走 GTK `text/uri-list`（三个平台都见 `imp`），交给目标的都是**真实路径**：
 //!
 //! - **本机共享项**：磁盘上本来就有这些文件，把真实路径交给资源管理器。只给 `DROPEFFECT_COPY`
 //!   （外加 `Preferred DropEffect` 这道保险）—— 同一块盘内拖拽的默认动作是"移动"，不写死复制
@@ -72,8 +71,8 @@ pub struct DragTicket {
 /// 拖出去的内容：**交给文件管理器的真实路径**。
 ///
 /// 本机共享项本来就是磁盘上的真文件；对端项在 Windows 上是 CFAPI 占位符（按需水合），
-/// 在 macOS 上是起拖前暂存的普通副本（`crate::mirror::mac`）—— 两者对
-/// `CF_HDROP` / `public.file-url` 来说都是路径，所以这里不再区分。
+/// 在 macOS / Linux 上是起拖前暂存的普通副本（`crate::mirror::peer_stage`）—— 它们对
+/// 目标文件管理器来说都是路径，所以这里不再区分。
 pub type Payload = Vec<PathBuf>;
 
 enum Staged {
@@ -216,6 +215,7 @@ pub async fn start(app: AppHandle, state: Arc<AppState>, ticket: String) -> Resu
         Ok(payload) => {
             let (tx, rx) = tokio::sync::oneshot::channel();
             let main_app = app.clone();
+            #[cfg(any(windows, target_os = "macos"))]
             let ticket_for_thread = ticket.clone();
             app.run_on_main_thread(move || {
                 // 起拖前把窗口带到前台（见 `orb_window::ensure_foreground`）：两种原生拖放都只在
@@ -296,11 +296,11 @@ fn local_share_path(
 // 对端共享项：只走元数据，内容等落下时再说
 // ---------------------------------------------------------------------------
 
-/// 对端项的准备：Windows 建占位符（不下载字节），macOS 整份暂存到镜像目录。
+/// 对端项的准备：Windows 建占位符（不下载字节），macOS / Linux 整份暂存到镜像目录。
 ///
 /// 两条路最终交给文件管理器的都是**真实路径** —— 只认路径的应用（微信这类）与认虚拟文件的
-/// 目标走同一条路。Windows 的字节等目标真去读的时候才从对端拉；macOS 没有这个公开机制，
-/// 见 `crate::mirror::mac` 的模块注释。
+/// 目标走同一条路。Windows 的字节等目标真去读的时候才从对端拉；macOS / Linux 没有这个
+/// 公开机制，见 `crate::mirror::peer_stage` 的模块注释。
 async fn prepare_peer_payload(
     state: &Arc<AppState>,
     req: &DragOutRequest,
@@ -904,20 +904,20 @@ mod imp {
 }
 
 // ---------------------------------------------------------------------------
-// 原生拖放源（macOS）
+/// 原生拖放源（macOS / Linux）
 // ---------------------------------------------------------------------------
 
-/// macOS：`NSDraggingSession` + `public.file-url`。
+/// macOS：`NSDraggingSession` + `public.file-url`；Linux：GTK `text/uri-list`。
 ///
-/// 交给 Finder 的仍然是**真实路径**：本机共享项是磁盘上的原文件；对端项在 `prepare` 阶段
-/// 已经暂存到镜像目录（见 `mirror::mac`）。macOS 没有 CFAPI 那种「占位符水合」的公开接口
-/// （File Provider 要独立扩展 target 与签名，不适合单文件应用），所以对端项在这里是
+/// 交给文件管理器的仍然是**真实路径**：本机共享项是磁盘上的原文件；对端项在 `prepare` 阶段
+/// 已经暂存到镜像目录（见 `mirror::peer_stage`）。macOS / Linux 没有 CFAPI 那种「占位符水合」
+/// 的公开接口（File Provider 要独立扩展 target 与签名，不适合单文件应用），所以对端项在这里是
 /// 「先落盘、再拖出」—— 起拖那一刻内容已经在盘上，代价是 `prepare` 阶段要等下载完；
 /// 磁盘上会有一份副本，回收规则与 Windows 镜像一致（`mirror::sweep`，按本地放入时刻算 TTL）。
 ///
-/// `drag` crate 负责 `NSDraggingItem` / `NSDraggingSource` 的 Objective-C 一侧；
-/// 只声明 `Copy`，与 Windows 那条「拖出不是搬走源文件」的语义一致。
-#[cfg(target_os = "macos")]
+/// `drag` crate 负责两边的平台协议（macOS 的 `NSDraggingItem` / `NSDraggingSource`，Linux 的
+/// GTK drag source）；只声明 `Copy`，与 Windows 那条「拖出不是搬走源文件」的语义一致。
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod imp {
     use std::path::PathBuf;
 
@@ -929,22 +929,37 @@ mod imp {
             .ok_or_else(|| "未找到 main 窗口，无法起拖".to_string())?;
         // 拖动预览用应用图标；`32x32.png` 是编译期嵌入的（与托盘同一张，运行时不需要文件）。
         let image = native_drag::Image::Raw(include_bytes!("../icons/32x32.png").to_vec());
-        native_drag::start_drag(
+        let options = native_drag::Options {
+            mode: native_drag::DragMode::Copy,
+            ..Default::default()
+        };
+        #[cfg(target_os = "macos")]
+        let result = native_drag::start_drag(
             &window,
             native_drag::DragItem::Files(paths.to_vec()),
             image,
             |_result, _cursor| {},
-            native_drag::Options {
-                mode: native_drag::DragMode::Copy,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| format!("起拖失败: {e}"))
+            options,
+        );
+        #[cfg(target_os = "linux")]
+        let result = {
+            let gtk_window = window
+                .gtk_window()
+                .map_err(|e| format!("无法获取 GTK 窗口: {e}"))?;
+            native_drag::start_drag(
+                &gtk_window,
+                native_drag::DragItem::Files(paths.to_vec()),
+                image,
+                |_result, _cursor| {},
+                options,
+            )
+        };
+        result.map_err(|e| format!("起拖失败: {e}"))
     }
 }
 
 /// 其余平台（含移动端）还没有原生拖放源。
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
     pub fn drag(_app: &tauri::AppHandle, _paths: &[std::path::PathBuf]) -> Result<(), String> {
         Err("当前平台暂不支持把文件拖出到文件管理器".into())

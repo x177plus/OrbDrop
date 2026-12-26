@@ -21,6 +21,15 @@
         "https://github.com/x177plus/OrbDrop/releases/download/v0.0.2/orbdrop-macos-universal.app.zip",
         "https://gitee.com/x177plus/OrbDrop/releases/download/v0.0.2/orbdrop-macos-universal.app.zip"
       ]
+    },
+    "linux-x86_64": {
+      "size": 85663744,
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkK",
+      "mirrors": [
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.0.2/OrbDrop_0.0.2_linux_x86_64.AppImage",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.0.2/OrbDrop_0.0.2_linux_x86_64.AppImage"
+      ]
     }
   },
   "android": {

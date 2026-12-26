@@ -175,9 +175,13 @@ windows = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# 原生拖出（F-46 的 Linux 版）：同一个 `drag` crate 的 GTK 实现用 `text/uri-list` 把真实路径
+# 交给文件管理器。GTK 3 与编译 Tauri 用的是同一份，Windows 的 OLE 数据对象在 `src/drag.rs` 里。
+native-drag = { package = "drag", version = "2.1.1" }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # 原生拖出（F-46 的 macOS 版）：`drag` 用 `NSDraggingSession` 把真实路径交给 Finder。
-# 只给 macOS 编：Windows 那份 OLE 数据对象在 `src/drag.rs` 里，两套互不相干。
 # 包名是 `drag`，但本仓自己的模块也叫 `drag`（`src/drag.rs`）：别名成 `native-drag`，
 # 免得 `drag::start_drag` 解析到本模块的异步起拖函数而不是这个 crate。
 native-drag = { package = "drag", version = "2.1.1" }

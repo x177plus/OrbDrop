@@ -212,6 +212,8 @@ export function assetNames(version) {
     arm64: `OrbDrop_${version}_android_arm64.apk`,
     macos: `OrbDrop_${version}_macos_universal.app.zip`,
     macosDmg: `OrbDrop_${version}_macos_universal.dmg`,
+    linux: `OrbDrop_${version}_linux_x86_64.AppImage`,
+    linuxDeb: `OrbDrop_${version}_linux_x86_64.deb`,
   };
 }
 

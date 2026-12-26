@@ -3677,8 +3677,8 @@ async fn download_from_peer(
 
 /// 把对端一项落成**稳定工作副本**（打开与自动刷新共用）。
 ///
-/// Windows/macOS 直接走 `mirror::place_with_meta`：同一个身份永远同一个路径；macOS 的
-/// `open_item` 自己按远端 rev 决定复用还是重下。Android/其它平台走
+/// Windows/macOS/Linux 直接走 `mirror::place_with_meta`：同一个身份永远同一个路径；macOS /
+/// Linux 的 `peer_stage::open_item` 自己按远端 rev 决定复用还是重下。Android/其它平台走
 /// `stage_peer_file_for_open` 的 `work/` 路径，`refresh = true` 时强制重新下载。
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn open_work_copy_for(
@@ -3692,7 +3692,7 @@ pub(crate) async fn open_work_copy_for(
     refresh: bool,
     force_dirty: bool,
 ) -> Result<crate::mirror::PlacedItem, String> {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
         let _ = (app, refresh);
         let item = crate::mirror::MirroredItem {
@@ -3702,10 +3702,10 @@ pub(crate) async fn open_work_copy_for(
             name: file_name.to_string(),
             is_dir,
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            // macOS 没有目录占位符：目录“打开”仍走拖出的整份暂存（独立槽），
-            // 返回 Finder 能打开的真实目录；写回面只登记文件。
+            // macOS / Linux 没有目录占位符：目录“打开”仍走拖出的整份暂存（独立槽），
+            // 返回文件管理器能打开的真实目录；写回面只登记文件。
             if is_dir {
                 return crate::mirror::place_with_meta(state, &item, false).await;
             }
@@ -3717,7 +3717,7 @@ pub(crate) async fn open_work_copy_for(
         }
     }
 
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let peer = state
             .get_peer(peer_id)
@@ -3809,8 +3809,9 @@ pub(crate) async fn refresh_opened_copy(
 ///
 /// - Windows：CFAPI 占位符（`mirror::place`）——起开零字节，目标读哪一段才从对端拉哪一段；
 ///   目录交给资源管理器按需枚举。占位符身份里带远端 `rev`，重新打开时据此判断是否需要刷新。
-/// - macOS：`mirror::open_item` 把整项落到 `<镜像根>/<peer>/<share>/work/<相对路径>`
-///   （没有 CFAPI 的公开等价物）；同一版本复用，版本变了原地替换。
+/// - macOS / Linux：`mirror::peer_stage::open_item` 把整项落到
+///   `<镜像根>/<peer>/<share>/work/<相对路径>`（没有 CFAPI 的公开等价物）；同一版本复用，
+///   版本变了原地替换。Linux 的拖出也走同一份暂存（起拖前整份落盘）。
 /// - Android / 其它：落到同一个 `work/` 路径，复用现有的流式下载与 `browse://download`
 ///   进度；同一版本再次打开直接复用。这些平台没有"目录占位符"的概念，目录要求先下载。
 ///
@@ -3936,13 +3937,13 @@ async fn open_peer_folder(
     Ok(parent.to_string_lossy().into_owned())
 }
 
-/// 非 Windows/macOS 的「打开」：把一项流式落成**稳定工作副本**
+/// 非 Windows/macOS/Linux 的「打开」：把一项流式落成**稳定工作副本**
 /// `<镜像根>/<peer>/<share>/work/<相对路径>`。
 ///
 /// 同一远端版本复用现成文件；远端变了（或 `refresh = true`）才重新下载。下载先写同目录的
 /// `.orbdrop-part`，校验长度后原子改名，失败不会在最终路径留下半截文件。`work` 子树由
 /// 写回登记保护，`mirror::sweep` 不会按 TTL 把它回收。
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 #[allow(clippy::too_many_arguments)]
 async fn stage_peer_file_for_open(
     state: &Arc<AppState>,
@@ -5791,18 +5792,19 @@ pub fn run() {
     });
 
     // macOS：悬浮球窗口没有标题栏，但 `⌘W` / 菜单里的「关闭窗口」仍然会走到这里。
+    // Linux：窗口管理器仍可能发来 CloseRequested（Alt+F4 / 任务栏关闭）。
     // 直接销毁窗口的话，托盘还在、`get_webview_window("main")` 却永远拿不到东西了 ——
     // 用户从此只能退出重开。所以关窗只隐藏，退出走托盘菜单 / `⌘Q`。
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let builder = builder.on_window_event(|window, event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
-            // 与纯托盘模式共用“主动隐藏”标记，否则看门狗每 2 秒会把刚用 ⌘W 隐藏的
+            // 与纯托盘模式共用“主动隐藏”标记，否则看门狗每 2 秒会把刚隐藏的
             // 窗口重新 raise 回来（macos.md §2 的“⌘W 只隐藏”就失效了）。
             crate::orb_window::mark_tray_hidden(true);
             if let Err(e) = window.hide() {
                 crate::orb_window::mark_tray_hidden(false);
-                warn!("macOS 关窗隐藏失败: {e}");
+                warn!("关闭窗口隐藏到托盘失败: {e}");
             }
         }
     });

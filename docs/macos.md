@@ -165,7 +165,7 @@ Application Firewall 首次还会问一次「是否允许 OrbDrop 接受传入�
 | `NSFilePromiseProvider` | Finder/邮件支持，很多第三方应用不认；目录承诺行为不统一。违背「交给目标真实路径」的硬约定 |
 | **起拖前整份暂存** | 到处都能用，目标拿到真实路径；代价是起拖要等下载、磁盘留副本 |
 
-当前实现（`src-tauri/src/mirror/mac.rs`）：
+当前实现（`src-tauri/src/mirror/peer_stage.rs`，Linux 共用）：
 
 1. `drag::prepare` 先问对端 `/stat`（老版本退回 `/tree`），确定文件/目录与大小；
 2. 下载到 `<数据目录>/mirror/<peer>/<share>/`，文件名清洗规则与 Windows 镜像同源；
@@ -337,7 +337,7 @@ src-tauri/target/universal-apple-darwin/release/bundle/dmg/OrbDrop_<版本>_univ
 | `src-tauri/src/orb_window.rs` | Accessory、NSWindow collection behavior、work_area、鼠标键状态 |
 | `src-tauri/src/autostart.rs` | LaunchAgent（`open -a` 拉起 .app） |
 | `src-tauri/src/drag.rs` | macOS `NSDraggingSession` 起拖 |
-| `src-tauri/src/mirror/mac.rs` | 对端项暂存下载 |
+| `src-tauri/src/mirror/peer_stage.rs` | 对端项暂存下载（macOS / Linux 共用） |
 | `src-tauri/src/bc.rs` | `.app` 探测、BC 配置目录、macOS 左侧槽 |
 | `src-tauri/src/update/apply.rs` | `.app` zip 替换 helper |
 | `src-tauri/src/update/mod.rs` | `macos-*` 清单键、zip 下载落点 |

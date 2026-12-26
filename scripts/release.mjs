@@ -74,6 +74,12 @@ const USAGE = `用法：node scripts/release.mjs [选项]
   --macos-dmg <文件>   macOS 安装 DMG（同一个 mac:artifact 产物）。
                        **正式发布必填**；只上传到 Release 与本地 assets/，**不写进 update.json**
                        —— 自更新只认 --macos-zip，DMG 是给用户首次安装用的。
+  --linux-appimage <文件>  Linux x86_64 AppImage（在 Linux 上用 npm run linux:artifact 生成）。
+                       **正式发布必填**：不给就不允许发布，清单里必须有 linux-x86_64，客户端
+                       用它做应用内自更新。
+  --linux-deb <文件>   Linux x86_64 .deb 安装包（同一个 linux:artifact 产物）。
+                       **正式发布必填**；只上传到 Release 与本地 assets/，**不写进 update.json**
+                       —— 自更新用 AppImage，deb 是给 Debian/Ubuntu 用户首次安装用的。
   --republish          同版本重发：复用已发布的 tag/Release，只把清单与各附件换成这次构建的
                        （给"版本号没变、但产物必须换掉"的补发用，比如发布后才发现的客户端缺陷）。
                        仓库里 tag 不动，所以 tag 指向的提交与 Release 附件会不一致 —— 见 docs/update.md
@@ -101,11 +107,11 @@ if (flag("--help") || flag("-h")) {
   log(USAGE);
   process.exit(0);
 }
-const KNOWN_FLAGS = ["--local", "--skip-build", "--verify-only", "--republish", "--help", "-h", "--version", "--notes", "--macos-zip", "--macos-dmg"];
+const KNOWN_FLAGS = ["--local", "--skip-build", "--verify-only", "--republish", "--help", "-h", "--version", "--notes", "--macos-zip", "--macos-dmg", "--linux-appimage", "--linux-deb"];
 // 跳过带值选项后面的那个值：更新说明/路径里以 `-` 开头也不该被当成未知参数
 // （只有这些选项真的出现时才登记下标，否则 indexOf 返回 -1，+1 会误把 argv[0] 排除）
 const valueIdx = new Set();
-for (const name of ["--version", "--notes", "--macos-zip", "--macos-dmg"]) {
+for (const name of ["--version", "--notes", "--macos-zip", "--macos-dmg", "--linux-appimage", "--linux-deb"]) {
   const i = argv.indexOf(name);
   if (i >= 0) valueIdx.add(i + 1);
 }
@@ -133,16 +139,22 @@ const REPUBLISH = flag("--republish");
 const MACOS_ZIP = opt("--macos-zip");
 /** 同一个 mac:artifact 产出的 DMG；正式发布必填，只随 Release 上传，不进 update.json。 */
 const MACOS_DMG = opt("--macos-dmg");
+/** 在 Linux 上构建好的 AppImage（见 `scripts/linux-artifact.mjs`）；正式发布必填，进清单。 */
+const LINUX_APPIMAGE = opt("--linux-appimage");
+/** 同一个 linux:artifact 产出的 .deb；正式发布必填，只随 Release 上传，不进 update.json。 */
+const LINUX_DEB = opt("--linux-deb");
 if (REPUBLISH && LOCAL) die("--republish 只在远端模式有意义", "本机演练直接覆盖本仓根目录的清单即可，不用它。");
-// 每次正式发版都必须带齐所有桌面端与移动端产物：macOS 不再允许缺席。
+// 每次正式发版都必须带齐所有桌面端与移动端产物：macOS / Linux 不再允许缺席。
 if (!LOCAL && !VERIFY_ONLY) {
   const missing = [];
   if (!MACOS_ZIP) missing.push("--macos-zip");
   if (!MACOS_DMG) missing.push("--macos-dmg");
+  if (!LINUX_APPIMAGE) missing.push("--linux-appimage");
+  if (!LINUX_DEB) missing.push("--linux-deb");
   if (missing.length) {
     die(
-      `正式发布必须包含 macOS 端产物：缺少 ${missing.join("、")}`,
-      "在 Mac 或 GitHub Actions 的 macos.yml 里跑 npm run mac:artifact，拿到 .app.zip 与 .dmg 后随发布传入；Windows / macOS / Android 每个端都要发。",
+      `正式发布必须包含全部桌面端产物：缺少 ${missing.join("、")}`,
+      "在 Mac 或 GitHub Actions 的 macos.yml 里跑 npm run mac:artifact，拿到 .app.zip 与 .dmg；在 Linux 或 linux.yml 里跑 npm run linux:artifact，拿到 AppImage 与 .deb，再随发布一起传入；Windows / macOS / Linux / Android 每个端都要发。",
     );
   }
 }
@@ -225,17 +237,34 @@ if (MACOS_ZIP) {
     name: NAMES.macos,
   });
 }
+if (LINUX_APPIMAGE) {
+  ARTIFACTS.push({
+    kind: "linux",
+    label: "Linux x86_64 AppImage",
+    src: path.resolve(ROOT, LINUX_APPIMAGE),
+    name: NAMES.linux,
+  });
+}
 /**
  * 只进 Release/本地缓存、不进 update.json 的附件。
  *
- * DMG 是给用户首次安装的；自更新只认 zip。客户端清单里没有 DMG，更新器也不会去下载它，
- * 所以它不参与 size/sha256/sig 清单，只跟着 Release 上传（Gitee 的附件配额也会算上它）。
+ * DMG / .deb 是给用户首次安装的；自更新只认 zip / AppImage。客户端清单里没有它们，更新器
+ * 也不会去下载，所以不参与 size/sha256/sig 清单，只跟着 Release 上传（Gitee 的附件配额也
+ * 会算上它们）。
  */
 const EXTRA_ASSETS = [];
 if (MACOS_DMG) {
   const src = path.resolve(ROOT, MACOS_DMG);
   // 传进来的本地文件可能还是旧名字；Release 附件统一用 `NAMES.macosDmg`。
   EXTRA_ASSETS.push({ kind: "macos-dmg", label: "macOS 安装 DMG", src, name: NAMES.macosDmg });
+}
+if (LINUX_DEB) {
+  EXTRA_ASSETS.push({
+    kind: "linux-deb",
+    label: "Linux x86_64 deb",
+    src: path.resolve(ROOT, LINUX_DEB),
+    name: NAMES.linuxDeb,
+  });
 }
 const UPLOAD_ARTIFACTS = [...ARTIFACTS, ...EXTRA_ASSETS];
 
@@ -295,8 +324,8 @@ for (const a of ARTIFACTS.filter((x) => x.kind === "universal" || x.kind === "ar
 
 /* ---------- 签名（桌面端产物；客户端用这个 sig 校验更新包） ---------- */
 
-step("签名桌面端产物（Windows exe / macOS app zip，tauri signer sign）");
-for (const a of ARTIFACTS.filter((x) => x.kind === "exe" || x.kind === "macos")) {
+step("签名桌面端产物（Windows exe / macOS app zip / Linux AppImage，tauri signer sign）");
+for (const a of ARTIFACTS.filter((x) => x.kind === "exe" || x.kind === "macos" || x.kind === "linux")) {
   a.sig = signFile(a.src, keyPath, cfg.signingKeyPassword);
   ok(`${a.label} 签名 OK：${a.sig.split("\n").length} 行 / ${a.sig.length} 字符（清单里内联）`);
 }
@@ -350,7 +379,11 @@ const desktop = {
 // macOS 只发通用包（Apple Silicon + Intel 都能跑）；客户端先找本机架构键，再退 `macos-universal`。
 if (byKind.macos) desktop["macos-universal"] = entry(byKind.macos, { sig: byKind.macos.sig });
 if (!LOCAL && !byKind.macos) {
-  die("正式发布清单缺少 macOS 产物（macos-universal）", "每次发版必须包含 Windows / macOS / Android 全部端产物。");
+  die("正式发布清单缺少 macOS 产物（macos-universal）", "每次发版必须包含 Windows / macOS / Linux / Android 全部端产物。");
+}
+if (byKind.linux) desktop["linux-x86_64"] = entry(byKind.linux, { sig: byKind.linux.sig });
+if (!LOCAL && !byKind.linux) {
+  die("正式发布清单缺少 Linux 产物（linux-x86_64）", "每次发版必须包含 Windows / macOS / Linux / Android 全部端产物。");
 }
 const manifest = {
   version: ver.raw,
@@ -592,6 +625,10 @@ function downloadGuide(ver, files) {
     );
   } else if (have.has(n.macos)) {
     lines.push(`- macOS：\`${n.macos}\`（应用内自动更新包）`);
+  }
+  if (have.has(n.linux)) {
+    const deb = have.has(n.linuxDeb) ? `；首次安装也可用 \`${n.linuxDeb}\`（Debian/Ubuntu，需手动升级）` : "";
+    lines.push(`- Linux x86_64：\`${n.linux}\`（AppImage，支持应用内自更新）${deb}`);
   }
   const android = [];
   if (have.has(n.arm64)) android.push(`\`${n.arm64}\`（绝大多数手机）`);
@@ -886,16 +923,23 @@ async function verifyRemote(cfg, ver) {
       );
     }
     // 清单必须包含每一次发版的全部平台档位；缺一个端都不能算发布完成。
-    for (const [table, key, label] of [
+    // 0.4.2 及更早版本早于 Linux 支持，回读旧版本时不强制要求 linux-x86_64。
+    const requiredPlatforms = [
       ["desktop", "windows-x86_64", "Windows 桌面端"],
       ["desktop", "macos-universal", "macOS 通用包"],
+    ];
+    if (!(ver.major === 0 && ver.minor === 4 && ver.patch <= 2)) {
+      requiredPlatforms.push(["desktop", "linux-x86_64", "Linux x86_64 产物"]);
+    }
+    requiredPlatforms.push(
       ["android", "universal", "Android 通用包"],
       ["android", "arm64-v8a", "Android arm64 包"],
-    ]) {
+    );
+    for (const [table, key, label] of requiredPlatforms) {
       if (!json[table]?.[key]) {
         die(
           `发布清单缺少 ${label}（${table}.${key}）：${url}`,
-          "每次发版必须包含 Windows / macOS / Android 全部端产物。",
+          "每次发版必须包含 Windows / macOS / Linux / Android 全部端产物。",
         );
       }
     }
