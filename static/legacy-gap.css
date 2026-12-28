@@ -110,6 +110,9 @@ html.lgap .ms-dev-status > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .ms-chips > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .ms-chip > * + * { margin-left: calc(3 * var(--u)); }
 html.lgap .ms-risk > * + * { margin-left: calc(8 * var(--u)); }
+html.lgap .ms-error > * + * { margin-top: calc(10 * var(--u)); }
+html.lgap .ms-name-line > * + * { margin-left: calc(5 * var(--u)); }
+html.lgap .ms-subline > * + * { margin-left: calc(4 * var(--u)); }
 html.lgap .opt > * + * { margin-left: calc(11 * var(--u)); }
 html.lgap .conn-help > * + * { margin-top: calc(8 * var(--u)); }
 html.lgap .conn-help-title > * + * { margin-left: calc(7 * var(--u)); }
@@ -185,9 +188,9 @@ html.lgap .ms-list-scoped { margin: 0 calc(-2 * var(--u)); }
  *   · 第 1728 行 `.sheet-body.convo-body` 下的 `.convo-body .pick-list` 自带 `margin: 0 calc(-4 * var(--u))`（设计值，下面会原样再声明一遍保住它）
  *   · 第 1760 行 `.ms-label`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
  *   · 第 1771 行 `.ms-list` 下的 `.ms-list-scoped` 自带 `margin: 0 calc(-2 * var(--u))`（设计值，下面会原样再声明一遍保住它）
- *   · 第 1802 行 `.ms-summary`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 1824 行 `.conn-help` 下的 `.conn-help-steps` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 1827 行 `.conn-help-head`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
- *   · 第 1847 行 `.mode-opt` 下的 `.mode-opt input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
- *   · 第 1905 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1803 行 `.ms-summary`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1837 行 `.conn-help` 下的 `.conn-help-steps` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1840 行 `.conn-help-head`：`justify-content: space-between` 已自带分离，**跳过**（不补 margin）
+ *   · 第 1860 行 `.mode-opt` 下的 `.mode-opt input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
+ *   · 第 1918 行 `.pick` 下的 `.pick input` 自带 `margin: 0`（重置，兜底表的间距照常生效）
  */

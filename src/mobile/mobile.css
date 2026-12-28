@@ -1783,6 +1783,7 @@ button.device-trigger:focus-visible { outline: 2px solid var(--accent-soft); out
 .ms-check input:checked + .ms-box { border-color: var(--accent); background: var(--accent); color: var(--surface); }
 .ms-check input:focus-visible + .ms-box { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ms-ico { flex: none; display: grid; place-items: center; color: var(--muted); }
+.ms-ico.dir { color: var(--warn); }
 .ms-ico .ic { width: calc(16 * var(--u)); height: calc(16 * var(--u)); }
 .ms-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: var(--lh-tight); }
 .ms-dev-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); font-weight: var(--fw-medium); }
@@ -1808,6 +1809,18 @@ button.device-trigger:focus-visible { outline: 2px solid var(--accent-soft); out
 .ms-risk-ico { flex: none; display: grid; place-items: center; width: calc(16 * var(--u)); height: calc(16 * var(--u)); margin-top: calc(1 * var(--u)); border-radius: 50%; background: var(--warn); color: var(--surface); font-size: var(--fs-badge); font-weight: var(--fw-bold); }
 .ms-risk-title { font-size: var(--fs-caption); font-weight: var(--fw-semibold); line-height: var(--lh-compact); }
 .ms-risk-desc { margin-top: calc(1 * var(--u)); font-size: var(--fs-micro); line-height: var(--lh-body); opacity: 0.9; }
+
+/* 设备页「共享权限」底板：与设备共享设置同一套列表/权限位，仅多出共享项的路径与范围标签。 */
+.ms-intro { margin: 0; color: var(--muted); font-size: var(--fs-micro); line-height: var(--lh-body); }
+.ms-error { display: flex; flex-direction: column; align-items: center; gap: calc(10 * var(--u)); padding: calc(18 * var(--u)) calc(8 * var(--u)); color: var(--warn-deep); font-size: var(--fs-caption); text-align: center; line-height: var(--lh-body); }
+.ms-name-line { display: flex; align-items: center; gap: calc(5 * var(--u)); min-width: 0; }
+.ms-name-line .ms-dev-name { min-width: 0; }
+.ms-scope-tag { flex: none; padding: 0 calc(5 * var(--u)); border-radius: 99px; background: var(--surface); color: var(--muted); font-size: var(--fs-micro); line-height: var(--lh-title); white-space: nowrap; }
+.ms-scope-tag.warn { background: var(--warn-soft); color: var(--warn-deep); }
+.ms-subline { display: flex; align-items: center; gap: calc(4 * var(--u)); min-width: 0; margin-top: calc(1 * var(--u)); color: var(--dim); font-size: var(--fs-micro); }
+.ms-subline .ms-share-path { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
+.ms-tag { flex: none; padding: 0 calc(5 * var(--u)); border-radius: 99px; background: var(--surface); color: var(--muted); font-size: var(--fs-micro); line-height: var(--lh-title); white-space: nowrap; }
+.ms-tag.warn { background: var(--warn-soft); color: var(--warn-deep); }
 
 .opt { display: flex; gap: calc(11 * var(--u)); padding: calc(12 * var(--u)); border: 1px solid var(--border); border-radius: calc(13 * var(--u)); text-align: left; }
 /* 只有真的能点的 `.opt` 才吃悬停底：等待/说明那一档是 `<div>`，别画成可按的。 */

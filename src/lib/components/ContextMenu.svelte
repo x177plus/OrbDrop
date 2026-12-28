@@ -46,6 +46,7 @@
     onCopy,
     onCopyUrl,
     onShareSettings,
+    onDeviceShareSettings,
     onRenameShare,
     shareBroadcast = false,
     shareBroadcastDisabled = false,
@@ -190,6 +191,8 @@
     onCopyUrl?: () => void;
     /** 本机共享项根：打开「共享设置」（范围 + 每台设备的写回 / 含隐藏）；不传 = 不画。 */
     onShareSettings?: () => void;
+    /** 设备菜单：打开「共享权限」（这台设备能看哪些本机共享项 + 写回 / 含隐藏）；不传 = 不画。 */
+    onDeviceShareSettings?: () => void;
     /** 本机共享项根：只改共享项显示名（不动磁盘文件名）；不传 = 不画。 */
     onRenameShare?: () => void;
     /** 本机共享项根：当前是否开启广播（行内开关的键盘/菜单等价入口）。 */
@@ -731,6 +734,16 @@
       {t('修改备注')}
       {#if deviceRemark}<span class="ctx-current">{deviceRemark}</span>{/if}
     </button>
+    {#if onDeviceShareSettings}
+      <button
+        class="ctx-item"
+        title={t('选择这台设备能查看的本机共享项，以及每项的写回与隐藏文件权限。')}
+        onclick={() => handleItem(onDeviceShareSettings)}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+        {t('共享权限…')}
+      </button>
+    {/if}
     <div class="ctx-sep"></div>
     {#if deviceState === 'unbound'}
       <!-- 未绑定：只做两件事 —— 配对，或开会话发消息（消息走"长连接优先 + HTTP 兜底"，

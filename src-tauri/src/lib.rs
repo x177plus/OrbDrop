@@ -246,6 +246,25 @@ pub struct SetShareAccessRequest {
     pub include_hidden: bool,
 }
 
+/// 设备视角下的一条共享项变更（`set_device_share_access` 的一项）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceShareAccessChange {
+    pub share_id: String,
+    pub visible: bool,
+    pub allow_write_back: bool,
+    pub include_hidden: bool,
+}
+
+/// 设备页「共享权限」一次提交：只列出真正改动的共享项，整批原子生效。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetDeviceShareAccessRequest {
+    pub peer_id: String,
+    #[serde(default)]
+    pub changes: Vec<DeviceShareAccessChange>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSettingsRequest {
@@ -708,6 +727,100 @@ fn set_share_access(
         write_back = req.allow_write_back,
         include_hidden = req.include_hidden,
         "share access updated"
+    );
+    Ok(())
+}
+
+/// 从设备视角批量修改共享项权限（设备页右键「共享权限…」/ 移动端设备操作表）。
+///
+/// - 只动请求里列出的共享项、每项只动这一台设备的授权；整批校验后一次落盘，失败回滚。
+/// - 某共享项当前是「所有设备」（`peer_access = None`）时，只有该设备的生效结果真的变化
+///   （取消可见，或写回/隐藏与共享项级默认不同）才把它材料化成「仅指定设备」：当前所有
+///   已配对 OrbDrop 设备沿用共享项级默认，目标设备用请求里的权限。与「所有设备」一致时
+///   不产生改动，保持 `None`。
+/// - 未广播的共享项照样可改，开启广播后才生效；广播开关本身不在这里改。
+#[tauri::command]
+fn set_device_share_access(
+    req: SetDeviceShareAccessRequest,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    set_device_share_access_impl(&state, req)
+}
+
+fn set_device_share_access_impl(
+    state: &Arc<AppState>,
+    req: SetDeviceShareAccessRequest,
+) -> Result<(), String> {
+    if !crate::ids::is_segment(&req.peer_id) {
+        return Err(format!("设备标识不合法: {}", req.peer_id));
+    }
+    // 与 `list_devices` 同一口径：已配对 = 地址簿/设备行标记 或 凭据库里有这台；
+    // 拉黑的设备不在设备页里，也不允许在这里被授予共享权限。
+    let runtime_peers = state.peers.lock().clone();
+    let credentials = crate::credential::load_credentials().ok();
+    let mut config = state.config.lock();
+    let blocked: HashSet<String> = config.blocked_peers.iter().map(|b| b.id.clone()).collect();
+    let mut paired_ids: Vec<String> = Vec::new();
+    let mut seen_peers: HashSet<String> = HashSet::new();
+    for peer in &runtime_peers {
+        if peer.id.is_empty() || !crate::ids::is_segment(&peer.id) || blocked.contains(&peer.id) {
+            continue;
+        }
+        let paired = match &credentials {
+            Some(map) => peer.paired || map.contains_key(&peer.id),
+            None => peer.paired,
+        };
+        if paired && seen_peers.insert(peer.id.clone()) {
+            paired_ids.push(peer.id.clone());
+        }
+    }
+    if !paired_ids.iter().any(|id| id == &req.peer_id) {
+        return Err(format!("设备未配对或不可见: {}", req.peer_id));
+    }
+    if req.changes.is_empty() {
+        return Ok(());
+    }
+    let mut seen_shares: HashSet<String> = HashSet::new();
+    for change in &req.changes {
+        if !seen_shares.insert(change.share_id.clone()) {
+            return Err(format!("重复的共享项: {}", change.share_id));
+        }
+        if !config.shares.iter().any(|share| share.id == change.share_id) {
+            return Err(format!("共享项不存在: {}", change.share_id));
+        }
+    }
+    let previous = config.shares.clone();
+    let mut changed = 0usize;
+    for change in &req.changes {
+        let share = config
+            .shares
+            .iter_mut()
+            .find(|share| share.id == change.share_id)
+            .expect("共享项已在上面校验存在");
+        if share.apply_device_access(
+            &req.peer_id,
+            change.visible,
+            change.allow_write_back,
+            change.include_hidden,
+            &paired_ids,
+        ) {
+            changed += 1;
+        }
+    }
+    if changed == 0 {
+        return Ok(());
+    }
+    if let Err(error) = config::save_config_at(&state.config_path, &config) {
+        config.shares = previous;
+        return Err(error.to_string());
+    }
+    drop(config);
+    notify_shares_changed(state);
+    info!(
+        peer_id = %req.peer_id,
+        changed,
+        "device share access updated"
     );
     Ok(())
 }
@@ -5825,6 +5938,7 @@ pub fn run() {
             reorder_shares,
             toggle_broadcast,
             set_share_access,
+            set_device_share_access,
             get_settings,
             firewall_status,
             firewall_allow,
@@ -6424,6 +6538,165 @@ mod tests {
         let row = state.get_peer("blocked-peer").expect("解除后补回一行");
         assert_eq!(row.name, "爱打扰的设备");
         assert!(!row.paired, "解除拉黑不会恢复旧配对关系");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 设备视角批量授权：`None` 材料化为当前所有已配对设备（目标用请求权限、其他沿用共享项默认），
+    /// `Some` 只追加/更新目标并保留既有授权；一次落盘后内存与磁盘一致。
+    #[test]
+    fn set_device_share_access_materializes_and_preserves_other_grants() {
+        let dir = crate::test_support::TestDir::new("device_share_access_cmd");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut share_all = ShareItem::new(dir.join("all"));
+        share_all.id = "share-all".into();
+        share_all.allow_write_back = true;
+        share_all.include_hidden = false;
+        let mut share_scoped = ShareItem::new(dir.join("scoped"));
+        share_scoped.id = "share-scoped".into();
+        share_scoped.peer_access = Some(vec![SharePeerGrant {
+            peer_id: "peer-b".into(),
+            allow_write_back: false,
+            include_hidden: true,
+        }]);
+        let config = crate::config::Config {
+            device_id: "own-device".into(),
+            shares: vec![share_all, share_scoped],
+            ..Default::default()
+        };
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+        for (id, paired) in [("peer-a", true), ("peer-b", true), ("peer-c", false)] {
+            state.add_peer_book(PeerDevice {
+                id: id.into(),
+                name: id.into(),
+                paired,
+                ..Default::default()
+            });
+        }
+        let req = SetDeviceShareAccessRequest {
+            peer_id: "peer-a".into(),
+            changes: vec![
+                DeviceShareAccessChange {
+                    share_id: "share-all".into(),
+                    visible: true,
+                    allow_write_back: false,
+                    include_hidden: true,
+                },
+                DeviceShareAccessChange {
+                    share_id: "share-scoped".into(),
+                    visible: true,
+                    allow_write_back: true,
+                    include_hidden: false,
+                },
+            ],
+        };
+        set_device_share_access_impl(&state, req).expect("apply device share access");
+
+        let saved = crate::config::load_config_at(&state.config_path);
+        let all = saved.shares.iter().find(|s| s.id == "share-all").unwrap();
+        let grants = all.peer_access.as_ref().expect("材料化为仅指定设备");
+        assert!(!grants.iter().any(|g| g.peer_id == "peer-c"), "未配对设备不进授权表");
+        let a = grants.iter().find(|g| g.peer_id == "peer-a").unwrap();
+        let b = grants.iter().find(|g| g.peer_id == "peer-b").unwrap();
+        assert!(!a.allow_write_back && a.include_hidden, "目标设备使用请求里的权限");
+        assert!(b.allow_write_back && !b.include_hidden, "其他已配对设备沿用共享项默认");
+
+        let scoped = saved.shares.iter().find(|s| s.id == "share-scoped").unwrap();
+        let grants = scoped.peer_access.as_ref().unwrap();
+        let b = grants.iter().find(|g| g.peer_id == "peer-b").unwrap();
+        let a = grants.iter().find(|g| g.peer_id == "peer-a").unwrap();
+        assert!(!b.allow_write_back && b.include_hidden, "其他设备的原有授权原样保留");
+        assert!(a.allow_write_back && !a.include_hidden);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 设备视角的命令校验与幂等：未配对/不可见设备拒绝；未知共享项整批不生效；与「所有设备」
+    /// 一致的提交保持 `None`，不悄悄改成指定设备；只有一台设备时取消可见得到 `Some([])`。
+    #[test]
+    fn set_device_share_access_rejects_invalid_and_is_idempotent() {
+        let dir = crate::test_support::TestDir::new("device_share_access_guards");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut share = ShareItem::new(dir.join("share"));
+        share.id = "share-1".into();
+        share.allow_write_back = true;
+        share.include_hidden = false;
+        let config = crate::config::Config {
+            device_id: "own-device".into(),
+            shares: vec![share],
+            ..Default::default()
+        };
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+        state.add_peer_book(PeerDevice {
+            id: "peer-a".into(),
+            name: "A".into(),
+            paired: true,
+            ..Default::default()
+        });
+        state.add_peer_book(PeerDevice {
+            id: "peer-unpaired".into(),
+            name: "U".into(),
+            paired: false,
+            ..Default::default()
+        });
+
+        let unpaired = SetDeviceShareAccessRequest {
+            peer_id: "peer-unpaired".into(),
+            changes: vec![DeviceShareAccessChange {
+                share_id: "share-1".into(),
+                visible: false,
+                allow_write_back: false,
+                include_hidden: false,
+            }],
+        };
+        assert!(set_device_share_access_impl(&state, unpaired).is_err());
+
+        let unknown = SetDeviceShareAccessRequest {
+            peer_id: "peer-a".into(),
+            changes: vec![
+                DeviceShareAccessChange {
+                    share_id: "share-1".into(),
+                    visible: false,
+                    allow_write_back: false,
+                    include_hidden: false,
+                },
+                DeviceShareAccessChange {
+                    share_id: "missing".into(),
+                    visible: false,
+                    allow_write_back: false,
+                    include_hidden: false,
+                },
+            ],
+        };
+        assert!(set_device_share_access_impl(&state, unknown).is_err());
+        assert_eq!(
+            state.config.lock().shares[0].peer_access, None,
+            "整批校验失败不能留下半截修改"
+        );
+
+        let noop = SetDeviceShareAccessRequest {
+            peer_id: "peer-a".into(),
+            changes: vec![DeviceShareAccessChange {
+                share_id: "share-1".into(),
+                visible: true,
+                allow_write_back: true,
+                include_hidden: false,
+            }],
+        };
+        set_device_share_access_impl(&state, noop).expect("noop");
+        assert_eq!(state.config.lock().shares[0].peer_access, None);
+
+        let hide_only = SetDeviceShareAccessRequest {
+            peer_id: "peer-a".into(),
+            changes: vec![DeviceShareAccessChange {
+                share_id: "share-1".into(),
+                visible: false,
+                allow_write_back: true,
+                include_hidden: false,
+            }],
+        };
+        set_device_share_access_impl(&state, hide_only).expect("hide");
+        assert_eq!(state.config.lock().shares[0].peer_access, Some(vec![]));
+        let saved = crate::config::load_config_at(&state.config_path);
+        assert_eq!(saved.shares[0].peer_access, Some(vec![]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

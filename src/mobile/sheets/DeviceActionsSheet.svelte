@@ -112,6 +112,18 @@
       </span>
     </button>
 
+    <!-- 设备页「共享权限」：只有已配对的 OrbDrop 设备有 `peer_access` 可配；LocalSend
+         不配对、未配对行还没进共享授权表，都不摆这一项。离线已配对也允许预配置。 -->
+    {#if d.paired && d.transport !== "localsend"}
+      <button class="opt" type="button" onclick={() => store.openSheet({ kind: "deviceShareSettings", peerId: d.id })}>
+        <span class="oi"><Icon name="folder" /></span>
+        <span class="om">
+          <span class="on">{t("共享权限")}</span>
+          <span class="od">{t("选择这台设备能查看的本机共享项，以及每项的写回与隐藏文件权限。")}</span>
+        </span>
+      </button>
+    {/if}
+
     {#if d.transport !== "localsend"}
     <!-- 长连接只给"在线 + 已配对 + 凭据还能用"这一档：剩下三档各拨不动 ——
          未配对（拨号要求 paired）、对端不在网上（只会开一个空转的拨号循环）、

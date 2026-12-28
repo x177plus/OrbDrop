@@ -1,5 +1,5 @@
 import type { ShareItem } from '$lib/types';
-import type { ShareAccessState } from '$lib/shareAccess';
+import type { ShareAccessState, DeviceShareChange } from '$lib/shareAccess';
 import * as api from '$lib/api';
 
 // Svelte 5 rune-based store: reactive at module level.
@@ -113,4 +113,14 @@ export async function setShareAccess(id: string, state: ShareAccessState): Promi
   } finally {
     if (accessQueues.get(id) === tail) accessQueues.delete(id);
   }
+}
+
+/**
+ * 从设备页保存这台设备能看的共享项与权限：后端按当前已配对设备原子提交（必要时把
+ * 「所有设备」材料化成「仅指定设备」），成功后重拉共享项，本机共享设置与设备页两处同步。
+ */
+export async function setDeviceShareAccess(peerId: string, changes: DeviceShareChange[]): Promise<void> {
+  if (changes.length === 0) return;
+  await api.setDeviceShareAccess(peerId, changes);
+  await loadShares();
 }

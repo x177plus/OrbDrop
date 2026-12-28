@@ -47,6 +47,7 @@
   import ConvoPanel from '$lib/components/ConvoPanel.svelte';
   import LocalTab from '$lib/components/LocalTab.svelte';
   import ShareSettingsDialog from '$lib/components/ShareSettingsDialog.svelte';
+  import DeviceShareSettingsDialog from '$lib/components/DeviceShareSettingsDialog.svelte';
   import ChatSearchDialog from '$lib/components/ChatSearchDialog.svelte';
   import DesktopConvosPage from '$lib/components/DesktopConvosPage.svelte';
   import DesktopInboxPage from '$lib/components/DesktopInboxPage.svelte';
@@ -193,6 +194,8 @@
   let ctxState = $state<CtxState | null>(null);
   /** 当前打开「共享设置」弹窗的共享项 id；null = 关闭。 */
   let shareSettingsId = $state<string | null>(null);
+  /** 当前打开「共享权限」弹窗的设备 id；null = 关闭。 */
+  let deviceShareSettingsPeerId = $state<string | null>(null);
   /** 当前打开「查找聊天记录」弹窗的会话键；`null` = 弹窗关闭（跨会话全局搜索在会话页行内展开）。 */
   let chatSearchKey = $state<string | null>(null);
   /** 会话页实例：Ctrl+K / Ctrl+F 需要切回会话页签后调用它的行内搜索入口。 */
@@ -2074,6 +2077,7 @@
     // 所有弹层都属于主面板：快捷键 / 点收起 / 点面板外收起时一并关掉，下次展开不残留。
     ctxState = null;
     shareSettingsId = null;
+    deviceShareSettingsPeerId = null;
     chatSearchKey = null;
     closeHistory();
     blockedDevicesOpen = false;
@@ -3912,6 +3916,13 @@
     ctxState?.kind === 'device' && ctxState.deviceId ? deviceById(ctxState.deviceId) : undefined,
   );
   const lsCtx = $derived(lsCtxDevice?.transport === 'localsend');
+  /** 设备页右键菜单的「共享权限」只给已配对的 OrbDrop 设备；折叠态卡片那一档不弹模态框。 */
+  const ctxDeviceShareSettingsTarget = $derived.by(() => {
+    const c = ctxState;
+    if (!c || c.kind !== 'device' || c.orb || !c.deviceId) return undefined;
+    const device = deviceById(c.deviceId);
+    return device && device.paired && device.transport !== 'localsend' ? device : undefined;
+  });
 
   /** LocalSend 设备菜单的「发送文件」：打开它与本机的一对一会话，再走「＋」那条推送路。 */
   function ctxLocalSendFiles() {
@@ -4325,7 +4336,19 @@
     const c = ctxState;
     hideCtx();
     if (!c?.shareId) return;
+    deviceShareSettingsPeerId = null;
     shareSettingsId = c.shareId;
+  }
+
+  /** 打开「共享权限」弹窗（设备页右键已配对的 OrbDrop 设备）：这台设备能看哪些本机共享项。 */
+  function ctxOpenDeviceShareSettings() {
+    const c = ctxState;
+    hideCtx();
+    if (!c?.deviceId) return;
+    const device = deviceById(c.deviceId);
+    if (!device || !device.paired || device.transport === 'localsend') return;
+    shareSettingsId = null;
+    deviceShareSettingsPeerId = device.id;
   }
 
   /** 本机共享项根右键「重命名…」：与移动端 `RenameShareSheet` 同一语义，只改显示名。 */
@@ -6099,6 +6122,14 @@
       />
     {/if}
 
+    {#if deviceShareSettingsPeerId}
+      <DeviceShareSettingsDialog
+        peerId={deviceShareSettingsPeerId}
+        onClose={() => (deviceShareSettingsPeerId = null)}
+        onToast={toast}
+      />
+    {/if}
+
     {#if chatSearchKey !== null}
       <ChatSearchDialog
         convoKey={chatSearchKey}
@@ -6265,6 +6296,7 @@
       onCopy={ctxCopy}
       onCopyUrl={ctxShareBroadcastOn ? ctxCopyUrl : undefined}
       onShareSettings={ctxState.kind === 'share' && !ctxState.orb ? ctxOpenShareSettings : undefined}
+      onDeviceShareSettings={ctxDeviceShareSettingsTarget ? ctxOpenDeviceShareSettings : undefined}
       onRenameShare={ctxState.kind === 'share' && !ctxState.path && !ctxState.orb ? ctxRenameShare : undefined}
       shareBroadcast={ctxShareRoot?.broadcastEnabled === true}
       shareBroadcastDisabled={!!ctxShareRoot && shareUnavailable(ctxShareRoot)}

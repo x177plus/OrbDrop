@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { ShareItem, SharePeerGrant, AppSettings, PeerDevice, PeerShareItem, TreeEntry, PushInvite, PushBatch, BcTarget, BcStatus, DragOutSource, DragTicket, FsDrive, FsListing, LocalPick, PickerFavorite, PickedFile, InstalledApp, ChatFileMsg, ChatQuote, ChatSnapshot, ChatExportResult, InboxEntry, InboxChild, SavedFile, RelayTraffic, UpdateState, KeepAliveState, OpenedPage, NotifyState, LocalSendStatus, ShortcutStatus, FirewallStatus, AndroidShareState, AndroidShareRoot, AndroidShareListing, ShareUpdateEntry, StickerItem, StickerSearch, StickerSync, StickerFetch, StickerAddInput, BlockedPeer } from './types';
 import type { ScreenMetrics, ScreenRect } from './orbLayout';
 import type { TrayCardPayload } from './traySummary';
+import type { DeviceShareChange } from './shareAccess';
 
 // Share management
 export function addShare(path: string): Promise<ShareItem> {
@@ -56,6 +57,16 @@ export function setShareAccess(
 ): Promise<void> {
   return invoke('set_share_access', {
     req: { shareId, peerAccess, allowWriteBack, includeHidden },
+  });
+}
+
+/**
+ * 从设备视角批量修改共享项权限（设备页「共享权限」）：只提交真正变化的共享项，
+ * 后端整批原子落盘；某共享项原本是「所有设备」时会按当前已配对设备材料化为「仅指定设备」。
+ */
+export function setDeviceShareAccess(peerId: string, changes: DeviceShareChange[]): Promise<void> {
+  return invoke('set_device_share_access', {
+    req: { peerId, changes },
   });
 }
 

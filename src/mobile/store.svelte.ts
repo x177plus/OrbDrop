@@ -1250,6 +1250,7 @@ export type Sheet =
   | { kind: "clipboardSync" }
   | { kind: "addDevice" }
   | { kind: "deviceActions"; peerId: string }
+  | { kind: "deviceShareSettings"; peerId: string }
   | { kind: "remarkDevice"; peerId: string }
   | { kind: "fileActions"; entry: InboxEntry }
   | { kind: "chatActions"; key: string }
