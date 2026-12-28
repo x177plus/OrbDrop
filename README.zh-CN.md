@@ -36,7 +36,7 @@ OrbDrop（中文名「遨桌」）是一个局域网文件工具，界面主体�
 
 ## 下载
 
-先选平台，再按“应该下载”那一列拿文件；`<版本>` 是 Release 的版本号（例如 `0.4.3`）。
+先选平台，再按“应该下载”那一列拿文件；`<版本>` 是 Release 的版本号（例如 `0.4.5`）。
 GitHub / Gitee 的下载页：[GitHub 最新版](https://github.com/x177plus/OrbDrop/releases/latest) ·
 [Gitee 最新版](https://gitee.com/x177plus/OrbDrop/releases) · [官网](https://app.177.plus/OrbDrop/)。
 
@@ -179,7 +179,7 @@ npm run android:build:arm64  # 只编 arm64 的安卓 release 包
 
 质量门禁：`npm run check:i18n`、`npm run tokens:check`、`npm run legacy:check`、`npm run check:compat`、`npm run version:check`、`npm test`、`npm run test:smoke`，以及 Rust 的 `cargo test -- --test-threads=1`；GitHub Actions 在 Windows 上跑这些检查（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）。
 
-打包：`npm run build`（Windows 桌面端单文件 exe，无安装包）、`npm run mac:build`（macOS .app/.dmg）、`npm run linux:artifact`（Linux AppImage + deb）、`npm run android:release`（arm64 APK 并安装到设备）、`npm run release`（构建 + 发布到两个发行仓；版本号先用 `npm run bump -- 0.4.3` 升，正式发布需同时传入 `--macos-zip`/`--macos-dmg` 与 `--linux-appimage`/`--linux-deb`，保证每个桌面端都有产物）。`npm run mirror` 启动本机镜像演练台，用来测更新链路。
+打包：`npm run build`（Windows 桌面端单文件 exe，无安装包）、`npm run mac:build`（macOS .app/.dmg）、`npm run linux:artifact`（Linux AppImage + deb）、`npm run android:release`（arm64 APK 并安装到设备）、`npm run release`（构建 + 发布到两个发行仓；版本号先用 `npm run bump -- 0.4.5` 升，正式发布需同时传入 `--macos-zip`/`--macos-dmg` 与 `--linux-appimage`/`--linux-deb`，保证每个桌面端都有产物）。`npm run mirror` 启动本机镜像演练台，用来测更新链路。
 
 在一台机器上开多份（拿自己当两台设备测）需要每份各自的数据目录与端口：设 `ORBDROP_ALLOW_MULTI=1` 与对应的 `ORBDROP_DATA_DIR`。这个模式下 mDNS 默认只走回环：局域网上其他机器（包括本机那份正式版）都看不见这些实例。确实需要让调试实例出现在局域网里时，单独给它设 `ORBDROP_MDNS_SCOPE=lan`；完全不广播则设 `off`（手动添加仍然可用）。
 

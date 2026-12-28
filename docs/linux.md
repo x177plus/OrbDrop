@@ -109,11 +109,11 @@ GitHub Actions 上新增了手动工作流 [`.github/workflows/linux.yml`](../.g
 本机构建）：
 
 ```bash
-node scripts/release.mjs --version 0.4.3 --notes "..." \
-  --macos-zip assets/v0.4.3/OrbDrop_0.4.3_macos_universal.app.zip \
-  --macos-dmg assets/v0.4.3/OrbDrop_0.4.3_macos_universal.dmg \
-  --linux-appimage assets/v0.4.3/OrbDrop_0.4.3_linux_x86_64.AppImage \
-  --linux-deb assets/v0.4.3/OrbDrop_0.4.3_linux_x86_64.deb
+node scripts/release.mjs --version 0.4.5 --notes "..." \
+  --macos-zip assets/v0.4.5/OrbDrop_0.4.5_macos_universal.app.zip \
+  --macos-dmg assets/v0.4.5/OrbDrop_0.4.5_macos_universal.dmg \
+  --linux-appimage assets/v0.4.5/OrbDrop_0.4.5_linux_x86_64.AppImage \
+  --linux-deb assets/v0.4.5/OrbDrop_0.4.5_linux_x86_64.deb
 ```
 
 - AppImage 会做 minisign 签名并写入 `update.json` 的 `desktop["linux-x86_64"]`；
