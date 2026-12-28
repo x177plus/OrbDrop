@@ -23,6 +23,8 @@
  *     draft/prerelease，否则 `latest` 别名不指它）。
  *  5. 本仓**不提交** assets/ —— 那是本机演练用的产物缓存，十几 MB × N 个版本进 git 会把仓库搞爆
  *     （本仓根 `.gitignore` 已经忽略 `/assets/`）。
+ *  6. **Gitee 只保留最新版本**：本次附件上传成功后自动删除 Gitee 上除本次 Release 以外的旧
+ *     Release（连同附件，释放 1 GB 配额）；GitHub 保留完整历史。
  *
  * 用法：
  *   node scripts/release.mjs --local --skip-build --version 0.0.1        # 本机演练（不联网）
@@ -133,6 +135,7 @@ const VERIFY_ONLY = flag("--verify-only");
  *    客户端读的是清单（GitHub 走 Release 附件、Gitee 走分支上的仓库文件），两边都是新的。
  *  - **Release 是复用的**：GitHub 先删掉旧附件再传（同名附件会 422）；Gitee 直接删掉整个
  *    Release 再建一个同 tag 的（它没有"删单个附件"这一步，而且这样也顺带释放配额）。
+ *    Gitee 上其他旧版本 Release 也会在本次上传成功后自动清理（只保留最新）。
  */
 const REPUBLISH = flag("--republish");
 /** 在 Mac 上构建好的 macOS 通用包 zip（见 `scripts/macos-artifact.mjs`）；正式发布必填。 */
@@ -739,7 +742,7 @@ function githubHeaders(token) {
 
 async function publishGitee(cfg, token, tag, notes, branch, files) {
   const gt = cfg.gitee;
-  step(`Gitee：${REPUBLISH ? `重建 Release ${tag}（旧的那个连同附件一起删掉）` : "建 Release 并上传附件"}`);
+  step(`Gitee：${REPUBLISH ? `重建 Release ${tag}（旧的那个连同附件一起删掉）` : "建 Release 并上传附件"}（成功后只保留最新版本）`);
 
   // 重发先删旧的：Gitee 没有"删单个附件"，而且建同 tag 的 Release 要先让位；
   // 先删也顺带把配额释放掉（下面的 checkGiteeQuota 才数得准）。
@@ -797,6 +800,65 @@ async function publishGitee(cfg, token, tag, notes, branch, files) {
     }
     const info = await up.json();
     ok(`${file.name} · ${humanSize(file.size)} → ${info.browser_download_url ?? "uploaded"}`);
+  }
+
+  await pruneOldGiteeReleases(gt, token, release.id, tag);
+}
+
+/**
+ * Gitee 只保留最新版本：本次 Release 上传成功后，删除 Gitee 上其他所有旧 Release（连同附件）。
+ *
+ * 清理失败只告警、不 die：此时新版本已经发布完成，旧版本删不掉不应该把整次发布判为失败；
+ * 但必须把手工清理提示打出来（配额可能仍然被旧版本占着）。
+ */
+async function pruneOldGiteeReleases(gt, token, keepId, keepTag) {
+  step(`Gitee：清理旧 Release（只保留 ${keepTag}）`);
+  const api = (u) => giteeApiUrl(gt, token, u);
+  const all = [];
+  try {
+    for (let page = 1; page <= 20; page++) {
+      const got = await fetchSoft(api(`releases?per_page=100&page=${page}`), { timeoutMs: 60_000 });
+      if (got.netError) {
+        warn(`列出 Gitee Release 失败（${got.netError}），跳过旧版本清理`);
+        return;
+      }
+      if (!got.res.ok) {
+        warn(`列出 Gitee Release 失败（HTTP ${got.res.status}），跳过旧版本清理`);
+        return;
+      }
+      const list = await got.res.json();
+      if (!Array.isArray(list) || list.length === 0) break;
+      all.push(...list);
+      if (list.length < 100) break;
+    }
+  } catch (e) {
+    warn(`列出 Gitee Release 失败（${e.message}），跳过旧版本清理`);
+    return;
+  }
+  const old = all.filter((rel) => rel?.id && rel.id !== keepId);
+  if (old.length === 0) {
+    note("Gitee 没有需要清理的旧 Release");
+    return;
+  }
+  let failed = 0;
+  for (const rel of old) {
+    const label = rel.tag_name || rel.name || String(rel.id);
+    const got = await fetchSoft(api(`releases/${rel.id}`), { method: "DELETE", timeoutMs: 120_000 });
+    if (got.netError) {
+      failed++;
+      warn(`删旧 Release #${rel.id}（${label}）失败：${got.netError}`);
+      continue;
+    }
+    const del = got.res;
+    if (del.status === 204 || del.status === 200 || del.status === 404) {
+      ok(`已删旧 Release #${rel.id}（${label}，连同附件）`);
+    } else {
+      failed++;
+      warn(`删旧 Release #${rel.id}（${label}）失败：HTTP ${del.status} ${await bodySnippet(del)}`);
+    }
+  }
+  if (failed > 0) {
+    warn(`有 ${failed} 个旧 Release 没删掉；请到 Gitee 发行版页面手工删除（Gitee 只保留最新版本）。`);
   }
 }
 
@@ -870,7 +932,7 @@ async function checkGiteeQuota(gt, token, files) {
   if (used + incoming > LIMIT_REPO) {
     die(
       `Gitee 仓库附件总量上限 1 GB：现有约 ${humanSize(used)} + 本次 ${humanSize(incoming)} 会超`,
-      "先在 Gitee 网页上删掉旧版本的附件（Release 编辑页里），再重跑发布。",
+      "Gitee 只保留最新版本：先在 Gitee 网页上删掉旧版本的 Release（连同附件），再重跑发布。",
     );
   }
 }

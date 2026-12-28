@@ -21,7 +21,7 @@
 | Android（arm64 / universal APK） | ✅ 已落地，真机项见 §5 | **普通应用 + 前台服务/系统通知**；不是原稿 F-80 的悬浮气泡方案 |
 | macOS 11+（universal .app / .dmg / 自更新 zip） | ✅ 代码与打包链路已落地，**真机功能待逐项验证** | 菜单栏图标、`NSDraggingSession`/镜像、`bcomp`、自更新、本地网络权限声明均已写进代码与 `Info.plist` |
 | Linux 桌面 x86_64（AppImage / deb） | ✅ 已支持（v0.4.3 起随正式版发布） | AppImage（自更新）+ deb；XDG 自启动、GTK 原生拖出、暂存工作副本；Ubuntu 22.04 构建与 WSL2 运行已实测；纯 Wayland / 托盘悬停卡片 / 全局热键有平台限制，见 [`docs/linux.md`](./linux.md) |
-| 发布 | ✅ | 自更新清单 GitHub → Gitee（含镜像记忆与签名校验）；Windows 绿色版 / macOS 通用包 / Linux AppImage+deb / Android 两个 APK。正式发布要求同时传入 macOS 与 Linux 产物 |
+| 发布 | ✅ | 自更新清单 GitHub → Gitee（含镜像记忆与签名校验）；Windows 绿色版 / macOS 通用包 / Linux AppImage+deb / Android 两个 APK。正式发布要求同时传入 macOS 与 Linux 产物；Gitee 只保留最新版本 Release（旧版本由发布脚本清理） |
 
 ## 2. 当前真实功能（按模块）
 
@@ -105,7 +105,7 @@
 ### 2.9 自更新与发布
 
 - 自更新（F-110）：更新清单 + sha256 + minisign 签名校验；GitHub/Gitee 自动测速切换与镜像记忆；桌面助手覆盖 exe 失败回滚；Android 拉起系统安装器。
-- 发布脚本一条命令：构建 → 签名 → `update.json` → GitHub/Gitee 双发布；桌面端明确使用 `--no-bundle`（无安装器）。
+- 发布脚本一条命令：构建 → 签名 → `update.json` → GitHub/Gitee 双发布；桌面端明确使用 `--no-bundle`（无安装器）。**Gitee 只保留最新版本**：本次附件上传成功后自动清理旧 Release 与附件，GitHub 保留完整历史。
 - **手机端下载二维码（v0.4.5）**：设置页「版本与更新」新增手机端下载入口，悬停或键盘聚焦在按钮上方显示静态二维码（8px 间距、箭头对齐按钮中心），点击打开官网 Android 下载区；官网 Android 页签同时展示扫码下载卡片，支持 `?platform=android` 自动选中页签，窄屏/手机端隐藏二维码。
 
 ## 3. 需求编号状态总表

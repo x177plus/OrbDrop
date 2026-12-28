@@ -289,10 +289,14 @@ README/发行版页的下载链接）；要让老客户端自己升上来，只�
 时通时不通（实测同一条命令上一秒 200、下一秒 connect timeout），Gitee raw 的 CDN 也可能被按 SNI
 重置——那说明这台机器此刻的网络不通，不是发布发错了。HTTP 层的问题（404、版本对不上）照旧硬失败。
 
-Gitee 侧有两道容量约束（官方帮助中心）：单附件 ≤ 100MB、仓库附件总量 ≤ 1GB。一次发布约 78MB
-（exe 13 + 通用包 51 + arm64 15），**所以攒到十来个版本就该去 Gitee 删旧发行版**；脚本每次发布都会
-打印三个附件的实际大小，但它**不自动删**任何东西（删发行版是不可逆操作，交给用户自己按；唯一例外是
-显式给了 `--republish` 的同版本重发，见上)。
+**Gitee 只保留最新版本**：GitHub 保留完整历史，Gitee 只保留最新版本的 Release 与附件。每次远端发布
+在本次附件全部上传成功后，`scripts/release.mjs` 会自动删除 Gitee 上除本次 Release 以外的所有旧
+Release（连同附件，顺带释放配额）；清理失败只告警并提示到 Gitee 网页手工删除，不影响本次发布结果。
+Gitee 的快照分支与 tag 仍按 §19 保留，用于 `raw/master/update.json` 兜底与源快照，不占附件配额。
+
+Gitee 侧有两道容量约束（官方帮助中心）：单附件 ≤ 100MB、仓库附件总量 ≤ 1GB。一次发布约 80–150MB
+（Windows exe + macOS zip/dmg + Linux AppImage/deb + 两个 Android APK），只保留最新一版时远低于上限；
+若因历史残留超限，先在 Gitee 网页删掉旧版本 Release（或通过 API 删除）再重跑发布。
 脚本反而会拦住几类"发错包"：产物不存在、产物是空的，以及 **APK 里烙的 versionCode/versionName 与清单要写的不一致**（最常见的事故就是忘了 bump）。产物 mtime 只当**提示**不当把关：增量构建在输入没变时本来就不会重写输出（cargo 判定 crate 无事可做、Gradle 判定打包任务 up-to-date，字节相同的产物连 mtime 都不动），拿它当失败条件会误伤 —— 实测撞过一次，那次两个 APK 确实是当前源码编出来的。
 
 Gitee 的公开仓需人工审核，审核期仓库"仅限成员访问"——所以首版发布前先把仓建好过审，GitHub 那条路
@@ -588,6 +592,8 @@ Gitee 的 `master` 不再承载逐条开发提交，只保留**每个发布版�
   `raw/master/update.json` 作为最后兜底仍由这条分支的树提供，所以发布分支必须继续是 `master`。
 - Gitee 的 `vX.Y.Z` tag 指向对应的快照提交（`C1`/`C2`/`C3`），Release 附件挂同名 tag；
   `src-vX.Y.Z` 只在 GitHub 保留。
+- **Gitee Release 与附件只保留最新版本**：发布脚本在本次附件上传成功后清理旧 Release（连同附件）；
+  快照链与历史 tag 仍保留，用于 `raw/master/update.json` 兜底与源快照，不占附件配额。
 - 发布脚本里 Gitee 侧改为：`rev-parse HEAD:` 取根树 → `commit-tree <tree> -p gitee-mirror` → 推
   `gitee-mirror:master` → 打镜像 tag `gitee-vX.Y.Z` 并推到 Gitee 的 `vX.Y.Z`。GitHub 侧完全不变。
   （不用 `HEAD^{tree}`：Windows 的发布脚本经 cmd 执行，`^` 会被当成转义符吃掉。）
