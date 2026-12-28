@@ -1,6 +1,6 @@
 # OrbDrop 当前功能与需求实现状态
 
-> 版本：v0.4.0（2026-12-24 对齐，含 Windows 防火墙 N-06、首次连接排查引导、统一行内搜索、文件递归搜索、未读定位、共享/设备页一致性调整与资源基线扩展）
+> 版本：v0.4.3（2026-12-28 对齐，新增 Linux 桌面端 x86_64 支持；其余功能基线同 v0.4.0：Windows 防火墙 N-06、首次连接排查引导、统一行内搜索、文件递归搜索、未读定位、共享/设备页一致性调整与资源基线扩展）
 > 状态：**现行** —— 以当前仓库代码、测试和界面为准。
 > 对照：[requirements.md](requirements.md) 是 2026-09-14 的 v0.5 **原始需求基线**，保留 F-xx / S-xx / N-xx 编号作为引用单位；原稿里有不少设想没有落地，也有不少后来追加的功能没有回写进原稿。判断“现在到底有什么”请看本文件。
 
@@ -20,7 +20,7 @@
 | Windows 10/11 x64 | ✅ 主力平台 | **单文件绿色 exe，没有安装器**（`tauri build --no-bundle`）；首次运行按程序路径引导放行 Windows 防火墙（N-06） |
 | Android（arm64 / universal APK） | ✅ 已落地，真机项见 §5 | **普通应用 + 前台服务/系统通知**；不是原稿 F-80 的悬浮气泡方案 |
 | macOS 11+（universal .app / .dmg / 自更新 zip） | ✅ 代码与打包链路已落地，**真机功能待逐项验证** | 菜单栏图标、`NSDraggingSession`/镜像、`bcomp`、自更新、本地网络权限声明均已写进代码与 `Info.plist` |
-| Linux 桌面 x86_64（AppImage / deb） | ✅ 已支持 | AppImage（自更新）+ deb；XDG 自启动、GTK 原生拖出、暂存工作副本；Ubuntu 22.04 构建与 WSL2 运行已实测；纯 Wayland / 托盘悬停卡片 / 全局热键有平台限制，见 [`docs/linux.md`](./linux.md) |
+| Linux 桌面 x86_64（AppImage / deb） | ✅ 已支持（v0.4.3 起随正式版发布） | AppImage（自更新）+ deb；XDG 自启动、GTK 原生拖出、暂存工作副本；Ubuntu 22.04 构建与 WSL2 运行已实测；纯 Wayland / 托盘悬停卡片 / 全局热键有平台限制，见 [`docs/linux.md`](./linux.md) |
 | 发布 | ✅ | 自更新清单 GitHub → Gitee（含镜像记忆与签名校验）；Windows 绿色版 / macOS 通用包 / Linux AppImage+deb / Android 两个 APK。正式发布要求同时传入 macOS 与 Linux 产物 |
 
 ## 2. 当前真实功能（按模块）
@@ -95,7 +95,7 @@
 
 - **Android 实际采用**：普通应用界面（非悬浮气泡）+ 前台服务保活 + 通知；文件页「收件 / 本机 / 浏览」；可作共享方（所有文件访问 + 真实路径选择器）；可发送文件/文件夹/应用；收件可打开/保存到手机；F-86 按现有能力收官：不提供 SAF 外部下载目录，收件通过「保存到手机」另存到 MediaStore 公共目录（Android 10+ 无需存储权限；Android 9- 走系统单文件“保存到”对话框）。
 - **macOS**：窗口外壳、托盘/快捷键、拖入/拖出/镜像暂存、BC profile、自更新、Info.plist 本地网络权限说明、`.app/.dmg` 打包脚本均已写；**真机逐项验证未完成**（见 §5 与 `acceptance-matrix.md`）。
-- **Linux（x86_64）**：AppImage + deb 打包/发布、XDG 自启动、`hostname` 默认名、GTK 原生拖出与 `mirror::peer_stage` 暂存/打开/写回、AppImage 自更新 helper、`linux-x86_64` 更新清单键均已落地；Ubuntu 22.04 构建（glibc 2.35）与 Ubuntu 24.04 WSL2 + Xvfb 的构建、安装、启动、界面、全局快捷键、XDG 自启动、剪贴板同步及与 Windows 双向互传已实测；GNOME/KDE 托盘、纯 Wayland、真实文件管理器拖放与联网自更新等桌面环境差异见 [`linux.md`](./linux.md) §3。
+- **Linux（x86_64）**：AppImage + deb 打包/发布、XDG 自启动、`hostname` 默认名、GTK 原生拖出与 `mirror::peer_stage` 暂存/打开/写回、AppImage 自更新 helper、`linux-x86_64` 更新清单键均已落地，v0.4.3 起随 Windows / macOS / Android 一起正式发布（AppImage 支持应用内自更新，`.deb` 手动重装升级）；Ubuntu 22.04 构建（glibc 2.35）与 Ubuntu 24.04 WSL2 + Xvfb 的构建、安装、启动、界面、全局快捷键、XDG 自启动、剪贴板同步及与 Windows 双向互传已实测；GNOME/KDE 托盘、纯 Wayland、真实文件管理器拖放与联网自更新等桌面环境差异见 [`linux.md`](./linux.md) §3。
 
 ### 2.9 自更新与发布
 

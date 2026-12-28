@@ -41,7 +41,7 @@ function artifact(label, entry, name) {
 }
 
 /** 由 update.json 生成官网使用的精简发布数据。 */
-export function buildWebsiteRelease(manifest, macosDmg = null) {
+export function buildWebsiteRelease(manifest, macosDmg = null, linuxDeb = null) {
   if (!isObject(manifest)) throw new Error("update.json 顶层不是对象");
   const version = typeof manifest.version === "string" ? manifest.version.trim() : "";
   if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
@@ -56,6 +56,7 @@ export function buildWebsiteRelease(manifest, macosDmg = null) {
   const desktop = isObject(manifest.desktop) ? manifest.desktop : {};
   const android = isObject(manifest.android) ? manifest.android : {};
   const macosEntry = desktop["macos-universal"];
+  const linuxEntry = desktop["linux-x86_64"];
 
   return {
     version,
@@ -66,12 +67,14 @@ export function buildWebsiteRelease(manifest, macosDmg = null) {
       androidUniversal: artifact("Android universal", android.universal, names.universal),
       macosDmg: isObject(macosDmg) ? macosDmg : null,
       macosUniversal: macosEntry ? artifact("macOS universal", macosEntry, names.macos) : null,
+      linuxAppImage: linuxEntry ? artifact("Linux AppImage", linuxEntry, names.linux) : null,
+      linuxDeb: isObject(linuxDeb) ? linuxDeb : null,
     },
   };
 }
 
-export function renderWebsiteRelease(manifest, macosDmg = null) {
-  return `${JSON.stringify(buildWebsiteRelease(manifest, macosDmg), null, 2)}\n`;
+export function renderWebsiteRelease(manifest, macosDmg = null, linuxDeb = null) {
+  return `${JSON.stringify(buildWebsiteRelease(manifest, macosDmg, linuxDeb), null, 2)}\n`;
 }
 
 export function resolveWebsiteDir(cfg, override) {
@@ -142,7 +145,27 @@ export async function syncWebsiteRelease(manifest, cfg, options = {}) {
       // 旧文件损坏时忽略，按本次可用数据重建。
     }
   }
-  const next = renderWebsiteRelease(manifest, macosDmg);
+  const debPath = path.join(ROOT, "assets", tagOf(cfg, version), names.linuxDeb);
+  let linuxDeb = null;
+  if (fs.existsSync(debPath)) {
+    const linuxEntry = manifest?.desktop?.["linux-x86_64"];
+    const mirrors = Array.isArray(linuxEntry?.mirrors)
+      ? linuxEntry.mirrors.filter((u) => typeof u === "string")
+      : [];
+    const swapMirror = (u) => u.replace(/\.AppImage(?=$|\?)/, ".deb");
+    const github = mirrors.find((u) => /^https?:\/\/(?:www\.)?github\.com\//i.test(u));
+    const gitee = mirrors.find((u) => /^https?:\/\/(?:www\.)?gitee\.com\//i.test(u));
+    if (github && gitee) {
+      linuxDeb = {
+        name: names.linuxDeb,
+        size: fs.statSync(debPath).size,
+        sha256: (await sha256File(debPath)).toLowerCase(),
+        github: swapMirror(github),
+        gitee: swapMirror(gitee),
+      };
+    }
+  }
+  const next = renderWebsiteRelease(manifest, macosDmg, linuxDeb);
   const data = JSON.parse(next);
   if (previous === next) {
     return {

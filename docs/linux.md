@@ -1,6 +1,6 @@
 # Linux 桌面端（x86_64）
 
-> 状态：**已支持 Linux 桌面端（x86_64）**。AppImage / deb 打包与发布链路已落地；Ubuntu 22.04
+> 状态：**已支持 Linux 桌面端（x86_64），v0.4.3 起随正式版本发布**。AppImage / deb 打包与发布链路已落地；Ubuntu 22.04
 > 构建（glibc 2.35）、Ubuntu 24.04 WSL2 下的构建/安装/基础运行以及 Windows ↔ Linux 互传已实测。
 > GNOME/KDE AppIndicator 托盘、纯 Wayland、真实文件管理器拖放与应用内联网自更新的桌面环境差异
 > 见 §3。

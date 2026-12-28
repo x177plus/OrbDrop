@@ -251,7 +251,8 @@ macOS 包用 `--macos-zip` / `--macos-dmg` 显式传入，Linux 包用 `--linux-
 别用 `--skip-build` 复用旧产物（APK 有内部版本校验，桌面 exe 没有）。每次发版都必须同时更新
 `update.json` 里的 `desktop.windows-x86_64`、`desktop.macos-universal`、`desktop.linux-x86_64`、
 `android.universal` 与 `android.arm64-v8a`；发布后的回读校验会核对这五个档位（0.4.2 及更早的
-历史版本回读时不强制要求 Linux 档位）。
+历史版本回读时不强制要求 Linux 档位）。v0.4.3 起 Linux x86_64 随版正式发布：AppImage 进清单
+并同步官网 `linuxAppImage`，`.deb` 作为 Release 附件并同步官网 `linuxDeb`。
 
 远端发布并回读校验通过后，`release.mjs` 会顺手把同一份清单里的版本号、发布日期与下载数据（文件名 /
 大小 / SHA-256 / GitHub 与 Gitee 链接）写进官网仓库的 `src/data/release.json`，只提交这一个文件并
