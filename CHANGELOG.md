@@ -1,5 +1,12 @@
 # 更新日志
 
+## v0.4.5 — 2026-12-28
+
+新增：**实况照片（Live Photo）**。桌面端与 Android 端输入区支持识别 Android 实况照片（Google Motion Photo v1/v2、OPPO MPF、JPEG 追加 MP4 等常见形态）；每张 Live 图片芯片上显示可点击的同心圆 Live 图标，可按单张切换发送原文件实况或仅静态主图（关闭时显示斜线，非 Live 图片不显示）。大图查看器支持按住原图位置播放追加视频、松手暂停回到静态封面，不显示额外视频框与控制条；缩略图与显示预览改走静态主图与原生缩放解码，首次加载显著加速。接收端保存到相册时按设备自动转换为 Google Motion Photo V2（Pixel/类原生、小米 HyperOS），其他品牌或转换异常回退原文件；静态照片保存到相册时显式写入 EXIF DATE_TAKEN，保持原拍摄时间线。
+新增：**设备页共享权限入口**。桌面端已配对 OrbDrop 设备右键「共享权限…」与移动端设备操作表「共享权限」可反向设置该设备可见的本机共享项及可写/含隐藏权限，与共享项一侧的「共享设置」读写同一份配置并保持同步；「所有设备」范围仅在权限实际变化时材料化为已配对设备列表，空授权保持为空而不收敛回所有设备，保存经 set_device_share_access 原子落盘并刷新共享树。
+新增：**手机端下载二维码**。设置页「版本与更新」增加手机端下载入口，悬停或键盘聚焦在按钮上方紧贴显示静态二维码（8px 间距、箭头对齐按钮中心），点击打开官网 Android 下载区；官网 Android 页签同时展示手机扫码下载卡片，支持 ?platform=android 自动选中 Android 页签，窄屏/手机端自动隐藏二维码。
+优化：**静态照片保存时间线与图片预览**。图片保存到相册时显式写入 EXIF DATE_TAKEN（优先 DateTimeOriginal + OffsetTimeOriginal，回退 DateTime + OffsetTime），跨品牌相册按原拍摄时间归档；图片缩略图与显示预览新增缓存与原生缩放解码，Live 图不再把整份大文件反复 base64 传入界面；Windows/Android 版本号升至 0.4.5（versionCode 4005）。
+
 ## v0.4.3 — 2026-12-28
 
 新增：**Linux 桌面端（x86_64）**。v0.4.3 起 OrbDrop 同时发布 Windows、macOS、Linux 与 Android：Linux 提供 `OrbDrop_0.4.3_linux_x86_64.AppImage`（单文件绿色版，支持应用内自更新）与 `OrbDrop_0.4.3_linux_x86_64.deb`（Debian / Ubuntu 首次安装，需手动重装升级）；产物基于 Ubuntu 22.04 / glibc 2.35 构建，需要系统已安装 WebKitGTK 4.1（Ubuntu 22.04+）。Linux 桌面端提供透明置顶悬浮窗/面板、AppIndicator 托盘、XDG 开机自启、X11 全局显隐快捷键、GTK 原生拖出、对端文件稳定工作副本与自动写回、剪贴板同步，并与 Windows / macOS / Android 共用同一套 Rust 核心与协议。
