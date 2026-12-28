@@ -10,19 +10,26 @@
   import { undeliverableText, type PendingGroup, type Undeliverable } from '$lib/types';
   import {
     adoptDomImages,
-    applyComposer,
     captureCaret,
+    composerIsComposing,
+    composerTargetAlive,
+    createAdoptionGate,
+    type ComposerTarget,
+    type CompositionInputLike,
     IMAGE_EXTENSIONS,
     imageFiles,
     insertImagePicks,
     insertImages,
-    isImageName,
+    isImageFileMsg,
+    isStaleCompositionInput,
     noteComposition,
     paintWhenNotComposing,
+    resetComposition,
     restoreCaret,
-    serializeComposer,
     setCaretEnd,
+    toggleLiveSendChip,
   } from '$lib/composer';
+  import { createComposerDraftController } from '$lib/composerDraft';
   import { pathPicks } from '$lib/api';
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import ImagePreview from '$lib/components/ImagePreview.svelte';
@@ -213,6 +220,8 @@
   let trackedTail = '';
   let pinnedThread = '';
   let inputEl = $state<HTMLDivElement | null>(null);
+  /** 输入区代际：会话切换 / 浮层重开 / 元素更换时递增，旧发送回调与旧输入事件不得碰新会话 DOM。 */
+  let composerEpoch = 0;
   /** 输入行右侧那颗「＋」展开的发送方式菜单。 */
   let attachOpen = $state(false);
   /** 「表情」底板（收藏 + 添加 + 管理）是否开着；它与「＋」菜单互斥。 */
@@ -253,9 +262,25 @@
 
   /**
    * 正在认领浏览器塞进输入区的图（见 `composer.adoptDomImages`）：认领会改 DOM、而改 DOM 又会
-   * 走进来的那次 `input`，用这个闸门挡住重入。
+   * 走进来的那次 `input`，用这个闸门挡住重入。闸门按「会话键 + 输入元素 + 代际」绑定，
+   * 跨会话并发 `input` 互不阻塞（A 认领中切到 B，B 的输入照常同步草稿）。
    */
-  let adopting = false;
+  const adoptGate = createAdoptionGate();
+  const draftCtl = createComposerDraftController({
+    store: {
+      versionOf: (key) => chat.draftVersionOf(key),
+      segsOf: (key) => chat.draftSegsOf(key),
+      restoreOf: (key) => chat.draftRestoreOf(key),
+      setSegs: (key, segs) => chat.setDraftSegs(key, segs),
+    },
+    currentKey: () => threadKey,
+    currentEl: () => inputEl,
+    currentEpoch: () => composerEpoch,
+    isComposing: (target) => composing || composerIsComposing(target.el, target),
+    isBusy: (target) => adoptGate.isBusy(target),
+    markEmpty: () => markEmpty(),
+    restoreCaret: (el) => restoreComposerCaret(el),
+  });
 
   /**
    * 用户此刻是不是贴着底（阈值 2px 给像素取整留余量）。
@@ -638,11 +663,17 @@
     const key = threadKey;
     if (!el || !key) return;
     untrack(() => {
-      applyComposer(el, chat.draftSegsOf(key));
-      markEmpty();
+      draftCtl.paintCurrent();
     });
     el.focus();
     if (open) setCaretEnd(el);
+  }
+
+  /** 外部草稿合入后把光标送回输入区（仅在焦点本来就在输入区时抢回，避免打扰其它控件）。 */
+  function restoreComposerCaret(el: HTMLElement) {
+    const active = document.activeElement;
+    if (active === el || (active !== null && el.contains(active))) el.focus();
+    setCaretEnd(el);
   }
 
   /**
@@ -661,6 +692,8 @@
     const key = threadKey;
     void open; // 收起 / 再展开也要重画一次（原来读 `thread` 时顺带依赖了它）
     if (!el || !key) return;
+    resetComposition(el);
+    composerEpoch += 1;
     // 换会话 / 关掉浮层：大图跟着收掉（它不是"第二个窗口"，只是这一条会话里的一次摊开）。
     viewing = null;
     jumpId = '';
@@ -674,8 +707,20 @@
     stickerTextActive = false;
     stickerPreview = null;
     composing = false;
+    draftCtl.resetTarget();
     // 组合期间不动输入区：那一下会把预编辑串固化成普通文本（见 `paintWhenNotComposing`）。
-    paintWhenNotComposing(el, paintComposer);
+    // 目标已换代，旧组合上下文已失效，新会话的绘制不会被旧 IME 状态延迟。
+    paintWhenNotComposing(el, paintComposer, { key, el, epoch: composerEpoch });
+  });
+
+  // 草稿外部变更（发送失败恢复等）按会话键版本通知：同会话活跃输入区消费并同步 DOM，
+  // 组合/认领/插图期间延迟；UI 自己的输入不递增版本，因此常规输入不会被重画/丢光标。
+  $effect(() => {
+    const el = inputEl;
+    const key = threadKey;
+    const ver = key ? chat.draftVersionOf(key) : 0;
+    if (!el || !key) return;
+    untrack(() => draftCtl.applyExternalDraft({ key, el, epoch: composerEpoch }, ver));
   });
 
   // 开关 / 底板 / 「＋」菜单 / 组合状态一变就重新安排联想：关掉或盖住时立刻清空（不发请求）。
@@ -734,20 +779,23 @@
     if (el && th) el.dataset.empty = chat.draftHasContent(th.key) ? '0' : '1';
   }
 
-  /** 把输入区里此刻的样子存成草稿（每次 `input` 之后、认领完图之后都要叫一次）。 */
-  function syncDraft() {
-    const el = inputEl;
-    const th = thread;
-    if (!el || !th) return;
-    chat.setDraftSegs(th.key, serializeComposer(el));
-    markEmpty();
-  }
-
   /** 输入法组合开始 / 结束：组合期间不许重画输入区（见 `composer.noteComposition`）。 */
   function onComposition(start: boolean) {
-    composing = start;
-    if (inputEl) noteComposition(inputEl, start);
-    if (!start) scheduleStickerSuggest();
+    const el = inputEl;
+    const target: ComposerTarget | null = el ? { key: threadKey, el, epoch: composerEpoch } : null;
+    if (!el || !target) {
+      composing = false;
+      return;
+    }
+    const applies = noteComposition(el, start, target);
+    if (start) {
+      if (applies) composing = true;
+      return;
+    }
+    if (applies) {
+      composing = false;
+      scheduleStickerSuggest();
+    }
   }
 
   /**
@@ -776,30 +824,74 @@
    * 插进来的多半是一个 `<img>`（`data:` / `blob:` / `content://`）—— 先认领（落成暂存文件、
    * 换成我们自己那张有路径的图），再同步草稿。桌面端 `paste` 事件那条路见 `onPaste`。
    */
-  async function onInput() {
+  async function onInput(ev?: Event) {
     endStickerHover();
     if (attachOpen) closeAttach();
     const el = inputEl;
-    if (!el || adopting) return;
-    adopting = true;
-    try {
-      await adoptDomImages(el, onToast);
-    } finally {
-      adopting = false;
+    const key = threadKey;
+    if (!el || !key) return;
+    const target: ComposerTarget = { key, el, epoch: composerEpoch };
+    if (isStaleCompositionInput(el, target, ev as CompositionInputLike | undefined)) {
+      // 旧会话组合尾部的 input：拒绝写入新会话 DOM/草稿；当前目标未被占用时按草稿重画恢复。
+      if (composerTargetAlive(target, threadKey, inputEl, composerEpoch) && !adoptGate.isBusy(target)) {
+        paintWhenNotComposing(el, paintComposer, target);
+      }
+      return;
     }
-    syncDraft();
+    if (!adoptGate.begin(target)) {
+      adoptGate.noteInput(target); // 同一输入区认领中：记为待重扫，当前认领结束后循环认领
+      return;
+    }
+    try {
+      await adoptDomImages(
+        el,
+        onToast,
+        () => composerTargetAlive(target, threadKey, inputEl, composerEpoch),
+        { takePendingInput: () => adoptGate.takePendingInput(target) },
+      );
+    } finally {
+      adoptGate.end(target);
+    }
+    if (!composerTargetAlive(target, threadKey, inputEl, composerEpoch)) return;
+    draftCtl.finishAfterWork(target);
     scheduleStickerSuggest();
+  }
+
+  /** 点图片芯片上的 LIVE 徽标：只切换这一张是否发送实况，并把最新分段同步回草稿。 */
+  function onComposerClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    const btn = target?.closest?.('.cx-live');
+    const el = inputEl;
+    const key = threadKey;
+    if (!btn || !el || !el.contains(btn)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (toggleLiveSendChip(btn) === null) return;
+    if (key) draftCtl.syncDraft({ key, el, epoch: composerEpoch });
   }
 
   function onPaste(e: ClipboardEvent) {
     const el = inputEl;
-    if (!el) return;
+    const key = threadKey;
+    if (!el || !key) return;
     const files = imageFiles(e.clipboardData);
     if (!files.length) return; // 纯文字：交给默认粘贴，`input` 事件会把草稿同步过去
+    const target: ComposerTarget = { key, el, epoch: composerEpoch };
     e.preventDefault();
-    void insertImages(el, files, onToast).then((ok) => {
-      if (ok) syncDraft();
-    });
+    adoptGate.beginWork(target);
+    void (async () => {
+      try {
+        await insertImages(el, files, onToast, {
+          alive: () => composerTargetAlive(target, threadKey, inputEl, composerEpoch),
+        });
+      } catch (e) {
+        if (composerTargetAlive(target, threadKey, inputEl, composerEpoch)) onToast(String(e));
+      } finally {
+        adoptGate.endWork(target);
+      }
+      if (!composerTargetAlive(target, threadKey, inputEl, composerEpoch)) return;
+      draftCtl.finishAfterWork(target);
+    })();
   }
 
   /** 收起「＋」菜单；`restoreFocus` 只给键盘 Esc 用（点外面关掉时不抢焦点）。 */
@@ -958,6 +1050,7 @@
    */
   async function pickAttachImages(): Promise<void> {
     const key = threadKey;
+    const epoch = composerEpoch;
     const range = savedAttachRange;
     savedAttachRange = null;
     attachOpen = false;
@@ -974,17 +1067,33 @@
     }
     const paths = picked == null ? [] : Array.isArray(picked) ? picked : [picked];
     if (paths.length === 0) return;
-    // 系统框是模态的，正常回不来；真换了会话就把这批图丢掉，别插进另一条会话。
-    if (key !== threadKey) return;
+    // 系统框是模态的，正常回不来；真换了会话/输入区换代就把这批图丢掉，别插进另一条会话。
+    if (key !== threadKey || epoch !== composerEpoch) return;
     try {
       const metas = await pathPicks(paths);
+      // 不再按扩展名过滤：每个非目录文件交给 insertImagePicks 内容探测（.jfif/无扩展名 Live 可识别）。
       const picks = metas
-        .filter((p) => !p.isDir && isImageName(p.name))
+        .filter((p) => !p.isDir)
         .map((p) => ({ path: p.path, name: p.name, size: p.size }));
       const el = inputEl;
       if (!el || picks.length === 0) return;
-      restoreCaret(el, range);
-      if (await insertImagePicks(el, picks, onToast)) syncDraft();
+      const target: ComposerTarget = { key, el, epoch };
+      const alive = () => composerTargetAlive(target, threadKey, inputEl, composerEpoch);
+      if (!alive()) return;
+      // 探测/预览先异步全部准备；恢复光标与写入 DOM 只在 alive 校验通过后同步发生，
+      // 期间切走会话则丢弃准备结果并回收预览 URL，绝不写进另一条会话的输入框。
+      adoptGate.beginWork(target);
+      try {
+        await insertImagePicks(el, picks, onToast, {
+          alive,
+          beforeInsert: () => restoreCaret(el, range),
+        });
+      } catch (e) {
+        if (alive()) onToast(String(e));
+      } finally {
+        adoptGate.endWork(target);
+      }
+      if (alive()) draftCtl.finishAfterWork(target);
     } catch (e) {
       onToast(String(e));
     }
@@ -1083,7 +1192,7 @@
    * 同一份名单）。文件夹当然不是；认不出来的扩展名也不是（那样的气泡还是老样式）。
    */
   function isImageMsg(item: ChatItem): boolean {
-    return item.kind === 'file' && !item.isDir && isImageName(item.name);
+    return isImageFileMsg(item);
   }
 
   /** 一条消息的显示名：文件消息与图片消息都有 `name`，都没有时写「图片」。 */
@@ -1135,19 +1244,37 @@
   async function sendNow() {
     const th = thread;
     if (!th) return;
-    const res = await (localSendThread
-      ? chat.sendLocalSendComposer(th.key)
-      : chat.sendComposer(th.key)
-    ).catch((e) => {
+    const key = th.key;
+    const el = inputEl;
+    const target: ComposerTarget | null = el ? { key, el, epoch: composerEpoch } : null;
+    const before = chat.draftSegsOf(key);
+    const sendTask = localSendThread
+      ? chat.sendLocalSendComposer(key)
+      : chat.sendComposer(key);
+    // sendComposer 同步把本次分段/引用从草稿移出（提交分离）：立即重画输入区（清空或保留
+    // 期间新输入），发送期间用户照常输入并写入新草稿。
+    const committed = chat.draftSegsOf(key) !== before;
+    if (
+      committed &&
+      target &&
+      composerTargetAlive(target, threadKey, inputEl, composerEpoch)
+    ) {
+      draftCtl.paintCurrent();
+      target.el.focus();
+      setCaretEnd(target.el);
+    }
+    const res = await sendTask.catch((e) => {
       onToast(String(e));
       return null;
     });
-    const el = inputEl;
-    if (el) {
-      applyComposer(el, chat.draftSegsOf(th.key));
-      markEmpty();
-      el.focus();
-      setCaretEnd(el);
+    // 只有仍停在本会话、同一代输入区时才触发失败恢复合入；切换会话后旧回调不碰新 DOM
+    // （用户切回原会话时由草稿外部版本通知 + 会话切换重画加载最新草稿）。
+    if (
+      res?.failed &&
+      target &&
+      composerTargetAlive(target, threadKey, inputEl, composerEpoch)
+    ) {
+      draftCtl.applyExternalDraft(target, chat.draftVersionOf(key));
     }
     if (!res || res.failed) {
       if (res?.failed) {
@@ -1223,7 +1350,7 @@
 {#snippet fileRow(item: ChatItem & { kind: 'file' }, status = '')}
   <span class="f-icon"><FileIcon name={item.name} isDir={item.isDir} size={18} /></span>
   <span class="ic-main">
-    <span class="ic-name">{item.name}</span>
+    <span class="ic-name">{#if item.live}<span class="live-badge" title={t('实况照片')}><Icon name="livephoto" /></span>{/if}{item.name}</span>
     <span class="ic-size">{item.size}</span>
     {#if status}<span class="ic-status">{status}</span>{/if}
   </span>
@@ -1235,7 +1362,7 @@
 {#snippet fileBubbleBody(item: ChatItem & { kind: 'file' }, status: string)}
   <span class="cf-ico"><FileIcon name={item.name} isDir={item.isDir} size={16} /></span>
   <span class="cf-main">
-    <span class="cf-name">{item.name}</span>
+    <span class="cf-name">{#if item.live}<span class="live-badge" title={t('实况照片')}><Icon name="livephoto" /></span>{/if}{item.name}</span>
     <span class="cf-size">{item.size}</span>
     {#if status}<span class="cf-status">{status}</span>{/if}
   </span>
@@ -1475,6 +1602,7 @@
               {/if}
               {#if quote}
                 {@const quoteImg = chat.quoteImagePath(quote, items)}
+                {@const quoteLive = chat.quoteImageLive(quote, items)}
                 <!-- 引用与消息是两个独立气泡；设备名在引用框左侧外面，不占引用框高度。 -->
                 <div class="chat-quote">
                   <span
@@ -1495,7 +1623,7 @@
                       <!-- 引用的是图片消息：框里直接摊开那张图，尺寸与消息里那张图同一档
                            （`ImagePreview` 默认最大 168px；读不出来/被裁剪时退回文字快照）。
                            点图仍是「跳到原消息」—— 整块本来就是一个按钮，不另起嵌套按钮。 -->
-                      <ImagePreview path={quoteImg} label={quote.text} onlayout={onImageLayout}>
+                      <ImagePreview path={quoteImg} label={quote.text} live={quoteLive} onlayout={onImageLayout}>
                         <span class="cq-text">{quote.text}</span>
                       </ImagePreview>
                     {:else}
@@ -1558,14 +1686,28 @@
                 {@const status = chat.fileStatusText(item)}
                 <div class="invite-card">
                   {#if item.path && isImageMsg(item)}
-                    <!-- 收到的是一张图：气泡里摊开看它一眼（点开是大图）。读不出来就退回文件行。 -->
+                    <!-- 收到的是一张图：气泡里摊开看它一眼（点开是大图）。读不出来就退回文件行。
+                         实况照片走静态主图通道，避免整文件 >12MB 时缩略图/大图读不出来；静态
+                         缩略图也失败时，Live 项仍提供进入应用内查看器（可播放追加 MP4）的入口。 -->
                     <ImagePreview
                       path={item.path}
                       label={item.name}
+                      live={item.kind === 'file' && item.live}
                       onopen={() => (viewing = item)}
                       onlayout={onImageLayout}
                     >
-                      <div class="ic-row">{@render fileRow(item, status)}</div>
+                      {#if item.kind === 'file' && item.live}
+                        <div class="ic-row">
+                          <button
+                            class="ic-open"
+                            type="button"
+                            title={t('看大图：{label}', { label: item.name })}
+                            onclick={() => (viewing = item)}
+                          >{@render fileRow(item, status)}</button>
+                        </div>
+                      {:else}
+                        <div class="ic-row">{@render fileRow(item, status)}</div>
+                      {/if}
                     </ImagePreview>
                   {:else}
                     <div class="ic-row">
@@ -1606,10 +1748,12 @@
                 >
                   {#if item.path && isImageMsg(item)}
                     <!-- 自己发出去的一张图：同样在气泡里摊开（点开是大图）。源文件就在这台机器上，
-                         读不出来时退回"点一下用系统程序打开"那颗按钮。 -->
+                         读不出来时退回文件行；非 Live 用系统程序打开，Live 一律进应用内查看器
+                         （静态主图失败时仍可尝试播放追加 MP4）。实况照片走静态主图通道。 -->
                     <ImagePreview
                       path={item.path}
                       label={item.name}
+                      live={item.kind === 'file' && item.live}
                       flush
                       onopen={() => (viewing = item)}
                       onlayout={onImageLayout}
@@ -1617,8 +1761,13 @@
                       <button
                         class="cf-open"
                         type="button"
-                        title={t('打开本机的「{name}」', { name: item.name })}
-                        onclick={() => onOpenFile(item)}
+                        title={item.kind === 'file' && item.live
+                          ? t('看大图：{label}', { label: item.name })
+                          : t('打开本机的「{name}」', { name: item.name })}
+                        onclick={() => {
+                          if (item.kind === 'file' && item.live) viewing = item;
+                          else onOpenFile(item);
+                        }}
                       >{@render fileBubbleBody(item, fState)}</button>
                     </ImagePreview>
                   {:else if item.path}
@@ -1713,6 +1862,7 @@
           {@const draftAuthor = chat.quoteDraftAuthorOf(draftQuote)}
           {@const draftName = chat.shortQuoteName(draftAuthor)}
           {@const draftImg = chat.quoteImagePath(draftQuote, items)}
+          {@const draftLive = chat.quoteImageLive(draftQuote, items)}
           <!-- 输入行上方的引用预览：设备名在灰度框左侧外面，与消息里的两个气泡同一套排法。 -->
           <div class="chat-quote-draft" role="note">
             <span
@@ -1723,7 +1873,7 @@
             >{draftName.text}</span>
             <div class="cqd-box" class:cq-image={draftImg}>
               {#if draftImg}
-                <ImagePreview path={draftImg} label={draftQuote.text} onlayout={onImageLayout}>
+                <ImagePreview path={draftImg} label={draftQuote.text} live={draftLive} onlayout={onImageLayout}>
                   <span class="cqd-text">{draftQuote.text}</span>
                 </ImagePreview>
               {:else}
@@ -1754,6 +1904,7 @@
              图片消息发出去；图片也可以从右侧「＋」菜单选进来，文件/文件夹走同一个菜单的推送项。 -->
         <div
           class="chat-input cx"
+          class:ls={localSendThread}
           bind:this={inputEl}
           contenteditable="true"
           role="textbox"
@@ -1770,7 +1921,11 @@
           title={thread.mode === 'group'
             ? t('群里说的话，名册上的成员都会看到；图片也可以直接粘进来')
             : t('图片可以直接粘进来（{shortcut}），前后还能继续写文字', { shortcut: pasteShortcut() })}
-          oninput={() => void onInput()}
+          oninput={(e) => void onInput(e)}
+          onclick={onComposerClick}
+          onmousedown={(e) => {
+            if ((e.target as HTMLElement | null)?.closest?.('.cx-live')) e.preventDefault();
+          }}
           oncompositionstart={() => onComposition(true)}
           oncompositionend={() => onComposition(false)}
           onpaste={onPaste}
@@ -1912,6 +2067,7 @@
     <ImageViewer
       path={viewing.path}
       name={msgName(viewing)}
+      live={viewing.kind === 'file' && viewing.live}
       onclose={() => (viewing = null)}
       onopenfile={() => {
         if (viewing) onOpenFile(viewing);

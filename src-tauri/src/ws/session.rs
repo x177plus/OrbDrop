@@ -244,6 +244,9 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
             files,
             caps,
             at,
+            live,
+            group_id,
+            quote,
         } => {
             // 身份以**这条会话**为准，不用载荷里自称的那个：长连接是 token 换来的，
             // 而载荷里的 sender.id 只是对端自己填的字符串。
@@ -258,6 +261,11 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
             let paired = state.is_paired(peer_id);
             let auto_accept_paired = state.config.lock().auto_accept_paired;
             let auto = paired && (state.ws.has_connection(peer_id) || auto_accept_paired);
+            // 身份以**这条会话**为准（长连接是 token 换来的），已确认；
+            // 再校验群存在、本机仍在群里、发送方是当前名册成员。校验不通过一律降级为普通
+            // 设备会话（清空 groupId 并清除群引用），不把邀请/文件写进群聊天线。
+            let (group_id, quote) =
+                crate::transfer::trusted_group_scope(state, &group_id, peer_id, true, quote);
             let display_name = known
                 .as_ref()
                 .map(|p| p.name.clone())
@@ -283,6 +291,9 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
                 size,
                 is_dir,
                 count,
+                live,
+                group_id: group_id.clone(),
+                quote: quote.clone(),
                 files,
                 caps,
                 // 上传只走 HTTP 的新路由（`/push/upload/invite`），WS 邀请永远是普通推送。
@@ -339,6 +350,9 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
                     "isDir": is_dir,
                     "count": count,
                     "auto": auto,
+                    "live": live,
+                    "groupId": group_id,
+                    "quote": quote,
                     // 这条文件消息在会话时间线上的位置（发送方点的，见 `WsEvent::PushInvite::at`）。
                     "at": at,
                 }),
@@ -1027,5 +1041,118 @@ mod tests {
             Some(&quote),
             "长连接那条路也要把引用带到会话里"
         );
+    }
+
+    /// P1-N01：WS 推送邀请的 groupId 与群引用只在本机群名册校验通过时保留（群存在、本机仍在群、
+    /// 发送方是成员）；否则降级为普通设备会话（groupId 与群引用清空），文件仍按普通推送收下。
+    #[tokio::test]
+    async fn push_invite_group_id_is_validated_against_local_group_state() {
+        let st = state("push_group");
+        let own_id = st.config.lock().device_id.clone();
+        let member = |id: &str| crate::group::Member {
+            id: id.to_string(),
+            name: id.to_string(),
+            pubkey: String::new(),
+        };
+        let gid = st.groups.create(
+            member(&own_id),
+            vec![member("peer-member"), member("peer-other")],
+            "测试群",
+        );
+        let quote = || {
+            Some(crate::chat::ChatQuote {
+                id: "g-msg".into(),
+                text: "群消息".into(),
+                from_me: false,
+                from_name: "Sender".into(),
+            })
+        };
+        let invite = |id: &str, sender: &str, group: &str, quote: Option<crate::chat::ChatQuote>| {
+            WsEvent::PushInvite {
+                invite_id: id.to_string(),
+                sender: PeerInfo {
+                    id: sender.to_string(),
+                    name: "Sender".to_string(),
+                },
+                name: "a.bin".to_string(),
+                size: 1,
+                is_dir: false,
+                count: 1,
+                files: Vec::new(),
+                caps: Vec::new(),
+                at: 0,
+                live: false,
+                group_id: group.to_string(),
+                quote,
+            }
+        };
+
+        // 合法成员：保留 groupId 与群引用。
+        let _ = handle_inbound(
+            &st,
+            "peer-member",
+            invite("inv-ok", "peer-member", &gid, quote()),
+        )
+        .await;
+        let stored = st.push.take_pending_invite("inv-ok").expect("邀请入表");
+        assert_eq!(stored.group_id, gid, "合法成员应保留群归属");
+        assert_eq!(stored.quote, quote(), "合法成员应保留群引用");
+
+        // 发送方非成员：清空 groupId 与群引用。
+        let _ = handle_inbound(
+            &st,
+            "peer-stranger",
+            invite("inv-stranger", "peer-stranger", &gid, quote()),
+        )
+        .await;
+        let stored = st
+            .push
+            .take_pending_invite("inv-stranger")
+            .expect("非成员邀请仍按普通设备会话收下");
+        assert!(stored.group_id.is_empty(), "非成员不能进入群聊天线");
+        assert!(stored.quote.is_none(), "非成员降级清空群引用");
+
+        // 群不存在：清空 groupId 与群引用。
+        let _ = handle_inbound(
+            &st,
+            "peer-member",
+            invite("inv-missing", "peer-member", "no-such-group", quote()),
+        )
+        .await;
+        let stored = st
+            .push
+            .take_pending_invite("inv-missing")
+            .expect("群不存在的邀请仍收下");
+        assert!(stored.group_id.is_empty());
+        assert!(stored.quote.is_none());
+
+        // 本机退群：即使发送方曾是成员也清空。
+        st.groups.leave(&gid, &own_id);
+        let _ = handle_inbound(
+            &st,
+            "peer-member",
+            invite("inv-left", "peer-member", &gid, quote()),
+        )
+        .await;
+        let stored = st
+            .push
+            .take_pending_invite("inv-left")
+            .expect("退群后的邀请仍收下");
+        assert!(stored.group_id.is_empty(), "本机已退群不能归入群聊天线");
+        assert!(stored.quote.is_none(), "本机已退群清空群引用");
+
+        // 普通 1:1 邀请（groupId 空）的合法引用保留。
+        let _ = handle_inbound(
+            &st,
+            "peer-member",
+            invite("inv-direct", "peer-member", "", quote()),
+        )
+        .await;
+        let stored = st
+            .push
+            .take_pending_invite("inv-direct")
+            .expect("普通直连邀请仍收下");
+        assert!(stored.group_id.is_empty());
+        assert_eq!(stored.quote, quote(), "1:1 文件引用保留");
     }
 }

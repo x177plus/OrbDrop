@@ -2141,6 +2141,14 @@ input { font: inherit; }
 }
 .chat-quote-draft .cqd-x:hover { background: rgba(127, 127, 127, 0.18); color: var(--fg); }
 .chat-quote-draft .cqd-x svg { width: 12px; height: 12px; }
+/* 实况照片（Live Photo）：消息气泡/文件行用同心圆 Live 图标徽标（输入框里每张 Live 图另有可点的图标开关） */
+.live-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none; width: 16px; height: 16px; vertical-align: -3px; margin-right: 4px;
+  border-radius: 50%; background: var(--accent); color: var(--surface);
+  line-height: 0;
+}
+.live-badge .ic { width: 12px; height: 12px; stroke-width: 2; }
 .chat-plus, .chat-send { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; transition: background 0.15s ease, color 0.15s ease, transform 0.06s ease, opacity 0.15s ease; }
 .chat-plus { background: var(--fg-soft); color: var(--muted); }
 .chat-plus:hover { background: rgba(14, 18, 23, 0.10); color: var(--fg); }
@@ -2251,6 +2259,27 @@ input { font: inherit; }
 /* 框里那张图：既要是"能看见的一张小图"，又要是**一个原子**（一次退格删掉一整张、光标跳得过去）
    —— 原子性由 `contenteditable="false"` 给（见 `lib/composer.ts`），这里只管长相。 */
 .cx-img { display: inline-block; vertical-align: middle; max-width: 96px; max-height: 72px; margin: 2px 3px; border-radius: 6px; border: 1px solid var(--border); object-fit: contain; background: var(--fg-soft); }
+/* 输入框里的实况图片芯片：图片 + 左上角可点的 Live 图标开关；开启蓝色，关闭白底灰色图标带斜线。 */
+.cx-chip { position: relative; display: inline-flex; vertical-align: middle; margin: 2px 3px; border-radius: 6px; line-height: 0; }
+.cx-chip .cx-img { display: block; margin: 0; }
+/* 20px/12px 在 100%～200% 的常见系统缩放下都是整数物理像素，留白 4px，图标不会偏半像素。 */
+.cx-chip .cx-live {
+  position: absolute; top: 4px; left: 4px; width: 20px; height: 20px; padding: 0;
+  border: 0; border-radius: 50%; background: var(--accent); color: #fff;
+  line-height: 0; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+.cx-chip .cx-live .ic { width: 12px; height: 12px; stroke-width: 2; }
+.cx-chip .cx-live.off {
+  background: rgba(255, 255, 255, 0.88); color: rgba(14, 18, 23, 0.62);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+.cx-chip .cx-live.off::after {
+  content: ""; position: absolute; left: 4px; right: 4px; top: 50%; height: 1.5px;
+  border-radius: 1px; background: currentColor; transform: translateY(-50%) rotate(-28deg);
+}
+.chat-input.cx.ls .cx-live { display: none; }
 
 /* 会话头部：只留不随消息流滚的邀请条与提示条；模式徽标和成员已合并进下方 `.recip` 一行。 */
 .conv-headgroup { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }

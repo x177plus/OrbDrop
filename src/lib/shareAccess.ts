@@ -121,3 +121,97 @@ export function shareBroadcastRecipients(share: ShareItem, devices: PeerDevice[]
       (!Array.isArray(grants) || grants.some((grant) => grant.peerId === device.id)),
   );
 }
+
+/** 设备页「共享权限」草稿里一项共享项对这台设备的生效状态。 */
+export interface DeviceShareAccess {
+  visible: boolean;
+  allowWriteBack: boolean;
+  includeHidden: boolean;
+}
+
+/** 设备页「共享权限」提交给 `set_device_share_access` 的一项（只提交真正变化的共享项）。 */
+export interface DeviceShareChange extends DeviceShareAccess {
+  shareId: string;
+}
+
+/**
+ * 这台设备此刻对该共享项的生效状态（草稿初值 / 差异比较的基准）。
+ *
+ * - 「所有设备」(peerAccess = null)：可见，权限取共享项级字段；
+ * - 「仅指定设备」：有授权条目才可见，权限取该条目；不可见时给新勾选时的默认权限。
+ */
+export function deviceShareAccessFor(share: ShareItem, peerId: string): DeviceShareAccess {
+  if (!isShareScoped(share)) {
+    return {
+      visible: true,
+      allowWriteBack: shareWriteAllowed(share),
+      includeHidden: share.includeHidden === true,
+    };
+  }
+  const grant = shareGrantFor(share, peerId);
+  if (!grant) {
+    return {
+      visible: false,
+      allowWriteBack: shareWriteAllowed(share),
+      includeHidden: false,
+    };
+  }
+  return {
+    visible: true,
+    allowWriteBack: grant.allowWriteBack,
+    includeHidden: grant.includeHidden,
+  };
+}
+
+/** 不可见时两项权限不影响生效结果，比较/提交时忽略。 */
+function sameDeviceShareAccess(a: DeviceShareAccess, b: DeviceShareAccess): boolean {
+  if (a.visible !== b.visible) return false;
+  if (!a.visible) return true;
+  return a.allowWriteBack === b.allowWriteBack && a.includeHidden === b.includeHidden;
+}
+
+/**
+ * 这台设备对该共享项的一条变更；与当前生效结果一致时返回 `null`。
+ *
+ * 「所有设备」模式下取消勾选后又重新勾选（权限恢复一致）返回 `null`，不会把共享项悄悄
+ * 改成「仅指定设备」；真正变化时由后端按当前已配对设备材料化。
+ */
+export function deviceShareChangeFor(
+  share: ShareItem,
+  peerId: string,
+  draft: DeviceShareAccess,
+): DeviceShareChange | null {
+  const original = deviceShareAccessFor(share, peerId);
+  if (sameDeviceShareAccess(original, draft)) return null;
+  return {
+    shareId: share.id,
+    visible: draft.visible,
+    allowWriteBack: draft.visible ? draft.allowWriteBack : original.allowWriteBack,
+    includeHidden: draft.visible ? draft.includeHidden : false,
+  };
+}
+
+/** 保存后是否会把该共享项从「所有设备（含未来配对）」缩成「仅指定设备」。 */
+export function deviceShareWillConvertAll(
+  share: ShareItem,
+  peerId: string,
+  draft: DeviceShareAccess,
+): boolean {
+  return !isShareScoped(share) && deviceShareChangeFor(share, peerId, draft) !== null;
+}
+
+/** 汇总本次设备页草稿里真正需要提交的共享项变更。 */
+export function planDeviceShareChanges(
+  shares: ShareItem[],
+  draft: Record<string, DeviceShareAccess>,
+  peerId: string,
+): DeviceShareChange[] {
+  const changes: DeviceShareChange[] = [];
+  for (const share of shares) {
+    const item = draft[share.id];
+    if (!item) continue;
+    const change = deviceShareChangeFor(share, peerId, item);
+    if (change) changes.push(change);
+  }
+  return changes;
+}

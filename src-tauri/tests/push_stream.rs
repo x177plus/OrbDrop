@@ -263,6 +263,8 @@ async fn push_one(state: &Arc<AppState>, src: &std::path::Path, peer: &str) -> S
         vec![peer.into()],
         None,
         None,
+        false,
+        false,
     )
     .await
     .expect("邀请应该发得出去")
@@ -1101,6 +1103,8 @@ async fn a_renamed_source_lands_under_the_override_name() {
         vec![id_b.clone()],
         Some(vec![shown.to_string()]),
         None,
+        false,
+        false,
     )
     .await
     .expect("邀请应该发得出去");

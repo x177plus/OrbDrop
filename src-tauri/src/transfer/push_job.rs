@@ -89,6 +89,15 @@ pub struct PushJob {
     pub items: Vec<(PathBuf, Option<String>)>,
     /// 这批文件在会话时间线上的位置（排队后重发邀请时原样带过去）。
     pub at: u64,
+    /// 这批是不是实况照片（Live Photo）；随邀请/排队/快照一路带到接收端与会话记录。
+    pub live: bool,
+    /// 静态独占发送（关闭实况时发送非图片原路径普通文件）：实际发送/重投前必须重新
+    /// 按内容确认源文件仍明确不是图片。
+    pub static_only: bool,
+    /// 这批文件属于哪个群聊（空 = 非群文件推送）；随邀请/排队/快照一路带过去。
+    pub group_id: String,
+    /// 这批文件的引用回复快照；随邀请/排队/快照一路带过去。
+    pub quote: Option<crate::chat::ChatQuote>,
 }
 
 impl PushJob {
@@ -107,6 +116,10 @@ impl PushJob {
         items: Vec<(PathBuf, Option<String>)>,
         at: u64,
         queued: bool,
+        live: bool,
+        static_only: bool,
+        group_id: String,
+        quote: Option<crate::chat::ChatQuote>,
     ) -> Self {
         Self {
             id,
@@ -124,6 +137,10 @@ impl PushJob {
             manifest,
             items,
             at,
+            live,
+            static_only,
+            group_id,
+            quote,
         }
     }
 }
@@ -137,6 +154,12 @@ pub struct InboundInvite {
     pub is_dir: bool,
     /// 发送方这次选了几项（>1 = 多选合并成的一条推送；通知文案用它）。
     pub count: usize,
+    /// 这条邀请是不是实况照片（Live Photo）；老对端不带 → false。
+    pub live: bool,
+    /// 这批文件属于哪个群聊（空 = 非群文件推送）；老对端不带 → 空串。
+    pub group_id: String,
+    /// 这批文件的引用回复快照；老对端不带 → None。
+    pub quote: Option<crate::chat::ChatQuote>,
     pub files: Vec<FileEntry>,
     /// 发送方声明支持的能力位（见 `WsEvent::PushInvite::caps`）。
     pub caps: Vec<String>,
@@ -289,6 +312,9 @@ impl InboundInvite {
             size: self.size,
             is_dir: self.is_dir,
             count: self.count as u32,
+            live: self.live,
+            group_id: self.group_id.clone(),
+            quote: self.quote.clone(),
             files: self
                 .files
                 .iter()
@@ -327,6 +353,9 @@ impl super::resume::PendingInbound {
             size: self.size,
             is_dir: self.is_dir,
             count: self.count as usize,
+            live: self.live,
+            group_id: self.group_id.clone(),
+            quote: self.quote.clone(),
             files: self
                 .files
                 .iter()
@@ -366,6 +395,8 @@ pub enum DownloadTarget {
         peer_id: String,
         /// 这条 job 的作废标志（`remove_job` 置位）：流式读取按帧看它，见 `CancelAwareReader`。
         cancel: Arc<AtomicBool>,
+        /// 静态独占发送：打开读取前必须重新按内容确认源文件明确不是图片。
+        static_only: bool,
     },
 }
 
@@ -475,12 +506,20 @@ pub struct PushBatch {
     pub count: usize,
     /// 清单里被跳过的项数（链接 / 读不到的项）：>0 时卡片上必须说出来（见 `PushSource`）。
     pub skipped: usize,
+    /// 这一批是不是实况照片（Live Photo）。
+    pub live: bool,
     /// 每台的字节总量（各台都是同一份清单）。
     pub per_target_total: u64,
     /// 上传到共享项的目标（`Some` = 这一批是上传，不是普通推送）。
     pub dest: Option<UploadDest>,
     /// 用户这次选择的源路径（仅本机内存/界面用；用于「仅重试失败设备」）。
     pub roots: Vec<String>,
+    /// 与 `roots` 逐位对齐的覆盖名（空串 = 不改名）；重试失败目标时复用。
+    pub root_names: Vec<String>,
+    /// 这批文件属于哪个群聊（空 = 非群文件推送）；重试时复用。
+    pub group_id: String,
+    /// 这批文件的引用回复快照；重试时复用。
+    pub quote: Option<crate::chat::ChatQuote>,
     pub targets: Vec<BatchTarget>,
     /// 上次发快照的时刻：纯进度更新按 `REPORT_INTERVAL` 合并，
     /// 状态跃迁（成功/失败/取消）不受它约束（见 `batch_set`）。
@@ -496,6 +535,8 @@ pub struct BatchView {
     pub count: usize,
     /// 清单里被跳过的项数（链接 / 读不到的项）：卡片上那句"已跳过 N 项"就是它。
     pub skipped: usize,
+    /// 这一批是不是实况照片（Live Photo）：界面据此保留/展示 LIVE 标记。
+    pub live: bool,
     /// 成功 / 等待（含传输中）/ 失败（含被拒、被取消）—— 界面那行「成功 x · 等待 y」就是它。
     pub done: usize,
     pub waiting: usize,
@@ -510,6 +551,15 @@ pub struct BatchView {
     /// 重试失败目标时复用的源路径（空 = 不支持重试）。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub source_paths: Vec<String>,
+    /// 与 `source_paths` 逐位对齐的覆盖名（空串 = 不改名）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub source_names: Vec<String>,
+    /// 这批文件属于哪个群聊（空 = 非群文件推送）。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub group_id: String,
+    /// 这批文件的引用回复快照。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote: Option<crate::chat::ChatQuote>,
     pub targets: Vec<BatchTargetView>,
 }
 
@@ -551,6 +601,7 @@ fn snapshot(batch: &PushBatch) -> BatchView {
         name: batch.name.clone(),
         count: batch.count,
         skipped: batch.skipped,
+        live: batch.live,
         done,
         waiting,
         failed,
@@ -558,6 +609,9 @@ fn snapshot(batch: &PushBatch) -> BatchView {
         total,
         dest: batch.dest.clone(),
         source_paths: batch.roots.clone(),
+        source_names: batch.root_names.clone(),
+        group_id: batch.group_id.clone(),
+        quote: batch.quote.clone(),
         targets: batch
             .targets
             .iter()
@@ -874,6 +928,7 @@ impl PushStore {
                 peer_paired: job.peer_paired,
                 peer_id: job.peer_id.clone(),
                 cancel: job.cancel.clone(),
+                static_only: job.static_only,
             },
             None => DownloadTarget::NotInManifest,
         }
@@ -1346,6 +1401,10 @@ pub fn out_job_of(job: &PushJob, accepted: bool) -> super::push_out::OutJob {
             })
             .collect(),
         at: job.at,
+        live: job.live,
+        static_only: job.static_only,
+        group_id: job.group_id.clone(),
+        quote: job.quote.clone(),
     }
 }
 
@@ -1357,6 +1416,7 @@ pub fn out_batch_of(batch: &PushBatch, roots: &[std::path::PathBuf]) -> super::p
         name: batch.name.clone(),
         count: batch.count,
         skipped: batch.skipped,
+        live: batch.live,
         per_target_total: batch.per_target_total,
         dest: batch.dest.clone(),
         targets: batch
@@ -1379,6 +1439,9 @@ pub fn out_batch_of(batch: &PushBatch, roots: &[std::path::PathBuf]) -> super::p
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
+        source_names: batch.root_names.clone(),
+        group_id: batch.group_id.clone(),
+        quote: batch.quote.clone(),
     }
 }
 
@@ -1439,9 +1502,13 @@ pub fn restore_outbound(state: &Arc<AppState>) -> usize {
             name: rec.name,
             count: rec.count,
             skipped: rec.skipped,
+            live: rec.live,
             per_target_total: rec.per_target_total,
             dest: rec.dest,
             roots: rec.roots.clone(),
+            root_names: rec.source_names.clone(),
+            group_id: rec.group_id.clone(),
+            quote: rec.quote.clone(),
             targets,
             last_emit: Instant::now(),
         };
@@ -1501,6 +1568,10 @@ pub fn restore_outbound(state: &Arc<AppState>) -> usize {
                 .map(|it| (std::path::PathBuf::from(it.path), it.rename))
                 .collect(),
             at: rec.at,
+            live: rec.live,
+            static_only: rec.static_only,
+            group_id: rec.group_id.clone(),
+            quote: rec.quote.clone(),
         };
         // 走 `insert_job`（**不碰盘**）：恢复不是"新建一次推送"，别把盘上那份的 `accepted`
         // 又写回 false（那会把"恢复成卡片"这件事弄丢）。
@@ -2458,9 +2529,13 @@ mod tests {
             name: "报告".into(),
             count: 2,
             skipped: 0,
+            live: false,
             per_target_total: 10 * 1024 * 1024,
             dest: None,
             roots: Vec::new(),
+            root_names: Vec::new(),
+            group_id: String::new(),
+            quote: None,
             targets,
             last_emit: Instant::now(),
         }
@@ -2538,6 +2613,8 @@ mod tests {
                 "count": 2,
                 // 清单里被跳过几项（链接/读不到）：卡片上那句"已跳过 N 项"读的就是它。
                 "skipped": 0,
+                // 实况照片标记（普通推送 false）。
+                "live": false,
                 // 成功 1 · 等待 1 · 失败 1 —— 卡片上那两个实时数字就是它们。
                 "done": 1,
                 "waiting": 1,
@@ -2573,6 +2650,7 @@ mod tests {
             Some(3),
             "跳过的项数得原样带到卡片上 —— 数字对不上用户就不知道清单少了什么"
         );
+        assert_eq!(value["live"], false, "普通批次 live=false");
         assert_eq!(
             (
                 value["done"].as_u64(),
@@ -2584,6 +2662,47 @@ mod tests {
             (Some(0), Some(2), Some(1), Some(0), Some(20 * 1024 * 1024)),
             "取消的那台不算在路上：等待 2 台，进度分母也只有它俩"
         );
+    }
+
+    /// live 标记要随批次快照与 `push_out.json` 落盘恢复；老文件没有该键 → false。
+    /// 群归属 / 引用 / 逐项覆盖名同样要随快照与落盘保留，供重试原样复用。
+    #[test]
+    fn live_flag_survives_snapshot_and_outbound_persistence() {
+        let mut b = batch(vec![target("PC-A", "i1", TargetState::Invited, 0)]);
+        b.live = true;
+        b.group_id = "grp-9".into();
+        b.root_names = vec!["封面.jpg".into(), String::new()];
+        b.quote = Some(crate::chat::ChatQuote {
+            id: "q1".into(),
+            text: "原消息".into(),
+            from_me: true,
+            from_name: String::new(),
+        });
+        let view = snapshot(&b);
+        assert_eq!(view.live, true);
+        assert_eq!(view.group_id, "grp-9");
+        assert_eq!(view.source_names, vec!["封面.jpg", ""]);
+        assert_eq!(view.quote.as_ref().map(|q| q.id.as_str()), Some("q1"));
+        let out = out_batch_of(&b, &[]);
+        assert!(out.live);
+        assert_eq!(out.group_id, "grp-9");
+        assert_eq!(out.source_names, vec!["封面.jpg", ""]);
+        let json = serde_json::to_string(&out).unwrap();
+        let back: super::super::push_out::OutBatch = serde_json::from_str(&json).unwrap();
+        assert!(back.live);
+        assert_eq!(back.group_id, "grp-9");
+        assert_eq!(back.source_names, vec!["封面.jpg", ""]);
+        assert_eq!(back.quote.as_ref().map(|q| q.id.as_str()), Some("q1"));
+        let mut old = serde_json::to_value(&back).unwrap();
+        old.as_object_mut().unwrap().remove("live");
+        old.as_object_mut().unwrap().remove("groupId");
+        old.as_object_mut().unwrap().remove("sourceNames");
+        old.as_object_mut().unwrap().remove("quote");
+        let old: super::super::push_out::OutBatch = serde_json::from_value(old).unwrap();
+        assert!(!old.live, "老 push_out.json 缺 live → false");
+        assert!(old.group_id.is_empty());
+        assert!(old.source_names.is_empty());
+        assert!(old.quote.is_none());
     }
 }
 
@@ -2611,6 +2730,9 @@ mod reconcile_tests {
             size: 10,
             is_dir: false,
             count: 1,
+            live: false,
+            group_id: String::new(),
+            quote: None,
             files: vec![],
             caps: Vec::new(),
             dest: None,
@@ -2947,9 +3069,13 @@ mod reconcile_tests {
             name: "a.txt".into(),
             count: 1,
             skipped: 0,
+            live: false,
             per_target_total: 10,
             dest: None,
             roots: Vec::new(),
+            root_names: Vec::new(),
+            group_id: String::new(),
+            quote: None,
             targets: vec![
                 t("pc", "w1", TargetState::Invited),
                 t("pc", "w2", TargetState::Sending),

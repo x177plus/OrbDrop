@@ -133,9 +133,13 @@ mod tests {
             name: "src".into(),
             count: 1,
             skipped: 0,
+            live: false,
             per_target_total: 3,
             dest: None,
             roots: Vec::new(),
+            root_names: Vec::new(),
+            group_id: String::new(),
+            quote: None,
             targets: vec![BatchTarget {
                 peer_id: "p1".into(),
                 peer_name: "p1".into(),
@@ -162,6 +166,10 @@ mod tests {
             Vec::new(),
             0,
             false,
+            false,
+            false,
+            String::new(),
+            None,
         ));
 
         watch_sources(&state, "b1", &[src.pathbuf()]);
@@ -201,9 +209,13 @@ mod tests {
             name: "src".into(),
             count: 1,
             skipped: 0,
+            live: false,
             per_target_total: 3,
             dest: None,
             roots: Vec::new(),
+            root_names: Vec::new(),
+            group_id: String::new(),
+            quote: None,
             targets: vec![BatchTarget {
                 peer_id: "p1".into(),
                 peer_name: "p1".into(),
@@ -239,9 +251,13 @@ mod tests {
             name: "src".into(),
             count: 1,
             skipped: 0,
+            live: false,
             per_target_total: 3,
             dest: None,
             roots: Vec::new(),
+            root_names: Vec::new(),
+            group_id: String::new(),
+            quote: None,
             targets: vec![BatchTarget {
                 peer_id: "p1".into(),
                 peer_name: "p1".into(),
@@ -268,6 +284,10 @@ mod tests {
             Vec::new(),
             0,
             true,
+            false,
+            false,
+            String::new(),
+            None,
         ));
 
         watch_sources(&state, "b3", &[src.pathbuf()]);

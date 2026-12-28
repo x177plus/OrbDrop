@@ -20,6 +20,8 @@
     <string name="export_missing">"The file is gone: %1$s"</string>
     <string name="export_is_directory">"This is a folder: Save to phone handles one file at a time"</string>
     <string name="export_no_output">"The system didn't provide a place to write this file"</string>
+    <string name="export_publish_failed">"Couldn't finish saving the file to the gallery"</string>
+    <string name="export_unknown_state">"Couldn't clean up the gallery placeholder; save state is unknown: %1$s"</string>
     <string name="export_open_failed">"Cannot open the system “Save to” dialog"</string>
 
     <string name="pick_open_failed">"Cannot open the system picker"</string>

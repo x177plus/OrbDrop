@@ -15,6 +15,7 @@
 //! （job 进 `Accepted`）与每次**状态跃迁**；删点 = 终态（`remove_job` / `drop_batch` 各一处）。
 //! 落盘失败只记一行日志 —— 它是"重启后还能接着传"的优化，不该反过来把传输打断。
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -77,6 +78,19 @@ pub struct OutJob {
     /// 这批文件在会话时间线上的位置（排队后重发邀请时原样带过去）。
     #[serde(default)]
     pub at: u64,
+    /// 这批是不是实况照片（Live Photo）；排队/重启后重发邀请不能丢。
+    #[serde(default)]
+    pub live: bool,
+    /// 静态独占发送（关闭实况时发送原路径普通文件）：重启恢复/离线重投前仍要按内容
+    /// 重新确认源文件明确不是图片，图片候选/无法确认一律不发送。
+    #[serde(default)]
+    pub static_only: bool,
+    /// 这批文件属于哪个群聊（空 = 不是群文件推送）；排队/重启后重发邀请不能丢。
+    #[serde(default)]
+    pub group_id: String,
+    /// 这批文件的引用回复快照；排队/重启后重发邀请不能丢。
+    #[serde(default)]
+    pub quote: Option<crate::chat::ChatQuote>,
 }
 
 /// 一条排队推送的源项：本机路径 + 只给对端看的覆盖名（空 = 不改名）。
@@ -96,6 +110,8 @@ pub struct OutBatch {
     pub name: String,
     pub count: usize,
     pub skipped: usize,
+    #[serde(default)]
+    pub live: bool,
     pub per_target_total: u64,
     /// 上传到共享项的目标（`None` = 普通推送）。
     #[serde(default)]
@@ -108,6 +124,15 @@ pub struct OutBatch {
     /// 少了它，用户改了源之后对面再点头，收到的是一批逐条失败的记录，而不是"这次推送被撤回"。
     #[serde(default)]
     pub roots: Vec<String>,
+    /// 与 `roots` 逐位对齐的覆盖名（空串 = 不改名）；仅重试失败目标时复用。
+    #[serde(default)]
+    pub source_names: Vec<String>,
+    /// 这批文件属于哪个群聊（空 = 非群文件推送）；重试时复用。
+    #[serde(default)]
+    pub group_id: String,
+    /// 这批文件的引用回复快照；重试时复用。
+    #[serde(default)]
+    pub quote: Option<crate::chat::ChatQuote>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,12 +232,31 @@ impl PushOutStore {
                 } else {
                     batch.roots.clone()
                 };
+                let source_names = if batch.source_names.is_empty() {
+                    slot.source_names.clone()
+                } else {
+                    batch.source_names.clone()
+                };
+                let group_id = if batch.group_id.is_empty() {
+                    slot.group_id.clone()
+                } else {
+                    batch.group_id.clone()
+                };
+                let quote = if batch.quote.is_none() {
+                    slot.quote.clone()
+                } else {
+                    batch.quote.clone()
+                };
                 state_changed = slot.name != batch.name
                     || slot.count != batch.count
                     || slot.skipped != batch.skipped
+                    || slot.live != batch.live
                     || slot.per_target_total != batch.per_target_total
                     || slot.dest != batch.dest
                     || slot.roots != roots
+                    || slot.source_names != source_names
+                    || slot.group_id != group_id
+                    || slot.quote != quote
                     || slot.targets.len() != batch.targets.len()
                     || slot.targets.iter().zip(&batch.targets).any(|(old, new)| {
                         old.peer_id != new.peer_id
@@ -222,7 +266,13 @@ impl PushOutStore {
                             || old.state != new.state
                             || old.error != new.error
                     });
-                *slot = OutBatch { roots, ..batch };
+                *slot = OutBatch {
+                    roots,
+                    source_names,
+                    group_id,
+                    quote,
+                    ..batch
+                };
             }
             None => guard.file.batches.push(batch),
         }
@@ -267,6 +317,36 @@ impl PushOutStore {
     pub fn snapshot(&self) -> (Vec<OutJob>, Vec<OutBatch>) {
         let guard = self.inner.lock();
         (guard.file.jobs.clone(), guard.file.batches.clone())
+    }
+
+    /// 还没走完的发送任务引用到的本机路径（`sources` 白名单 + `items` 源 + 批次 `roots`）。
+    ///
+    /// 启动清理粘贴暂存目录时用它保护：离线排队的目标永远不会按 TTL 过期，实际 Live 静态
+    /// 提取产物可能比 7 天更久；队列完成/取消后 `drop_job`/`drop_batch` 会从盘上抹掉引用，
+    /// 下一次启动清理就会按正常龄限回收。
+    pub fn referenced_paths(&self) -> HashSet<PathBuf> {
+        let guard = self.inner.lock();
+        let mut out = HashSet::new();
+        for job in &guard.file.jobs {
+            for (_, abs) in &job.sources {
+                if !abs.is_empty() {
+                    out.insert(PathBuf::from(abs));
+                }
+            }
+            for item in &job.items {
+                if !item.path.is_empty() {
+                    out.insert(PathBuf::from(&item.path));
+                }
+            }
+        }
+        for batch in &guard.file.batches {
+            for root in &batch.roots {
+                if !root.is_empty() {
+                    out.insert(PathBuf::from(root));
+                }
+            }
+        }
+        out
     }
 
     /// 过期的那些**邀请 id**（含它们的批次 id，调用方按"整批收尾"用）。
@@ -356,6 +436,10 @@ mod tests {
             manifest: Vec::new(),
             items: Vec::new(),
             at: 0,
+            live: false,
+            static_only: false,
+            group_id: String::new(),
+            quote: None,
         }
     }
 
@@ -365,6 +449,7 @@ mod tests {
             name: "报告".into(),
             count: 2,
             skipped: 0,
+            live: false,
             per_target_total: 4096,
             dest: None,
             targets: vec![OutTarget {
@@ -377,6 +462,9 @@ mod tests {
                 error: None,
             }],
             roots: vec!["D:/src/报告".into()],
+            source_names: Vec::new(),
+            group_id: String::new(),
+            quote: None,
         }
     }
 
@@ -526,5 +614,35 @@ mod tests {
         s.save_batch(b);
         assert!(s.expired(now).is_empty(), "排队项不按 TTL 过期");
         let _ = std::fs::remove_file(path);
+    }
+
+    /// 未完成队列引用到的源路径（items/sources/roots）在重启后仍被收集用来保护暂存文件；
+    /// 队列收尾删掉 job/batch 后引用消失，文件可被正常回收。
+    #[test]
+    fn referenced_paths_cover_pending_jobs_and_disappear_after_drop() {
+        let (s, _path) = store("referenced_paths");
+        let mut j = job("inv-live", "b1", false, now_secs());
+        j.items = vec![OutItem {
+            path: "C:/tmp/orbdrop-paste/图片-1.jpg".into(),
+            rename: None,
+        }];
+        s.save_job(j);
+        let referenced = s.referenced_paths();
+        assert!(referenced.contains(&PathBuf::from("D:/src/a.bin")));
+        assert!(referenced.contains(&PathBuf::from("D:/src/空.txt")));
+        assert!(referenced.contains(&PathBuf::from(
+            "C:/tmp/orbdrop-paste/图片-1.jpg"
+        )));
+
+        let mut b = batch("b1");
+        b.roots = vec!["C:/tmp/orbdrop-paste/图片-1.jpg".into()];
+        s.save_batch(b);
+        assert!(s
+            .referenced_paths()
+            .contains(&PathBuf::from("C:/tmp/orbdrop-paste/图片-1.jpg")));
+
+        s.drop_job("inv-live");
+        s.drop_batch("b1");
+        assert!(s.referenced_paths().is_empty(), "队列收尾后引用必须清空");
     }
 }

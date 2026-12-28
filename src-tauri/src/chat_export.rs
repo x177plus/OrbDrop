@@ -1585,6 +1585,8 @@ mod tests {
             bytes: 20,
             path: path.into(),
             count: 1,
+            live: false,
+            quote: None,
         }
     }
 

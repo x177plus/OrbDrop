@@ -1797,6 +1797,8 @@ mod tests {
             vec![peer_id],
             None,
             None,
+            false,
+            false,
         )
         .await
         .expect("push_paths");

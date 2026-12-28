@@ -147,6 +147,9 @@ const MAX_QUOTE_CHARS: usize = 500;
 /// 引用块里 `from_name` 的上限（设备名通常只有几十个字符）。
 const MAX_QUOTE_NAME_CHARS: usize = 120;
 
+/// 引用块里被引用消息 id 的字节上限（正常消息 id 很短；超长 id 视为坏引用丢弃）。
+const MAX_QUOTE_ID_BYTES: usize = 256;
+
 /// 按字符截断（不切坏 UTF-8），超出时补一个省略号。
 fn clip_chars(value: &str, max: usize) -> String {
     let mut out = String::new();
@@ -169,7 +172,8 @@ pub fn clean_quote(quote: Option<ChatQuote>) -> Option<ChatQuote> {
     quote.id = quote.id.trim().to_string();
     quote.text = quote.text.trim().to_string();
     quote.from_name = quote.from_name.trim().to_string();
-    if quote.id.is_empty() || quote.text.is_empty() {
+    // 坏引用按没有引用收下：空 id/正文或超长 id 都直接丢弃，不让一条消息因为引用块而放大落盘。
+    if quote.id.is_empty() || quote.text.is_empty() || quote.id.len() > MAX_QUOTE_ID_BYTES {
         return None;
     }
     quote.text = clip_chars(&quote.text, MAX_QUOTE_CHARS);
@@ -299,6 +303,12 @@ pub struct ChatFileMsg {
     /// 接收侧：发送方这次选了几项（>1 = 多选合并成的一条推送）。
     #[serde(default)]
     pub count: u32,
+    /// 这条文件消息是不是**实况照片**（Live Photo）。老 chat.dat 里没有这个键 = false。
+    #[serde(default)]
+    pub live: bool,
+    /// 文件消息的引用回复快照（Live / 文件消息引用）。老记录没有这个键 = 不是引用回复。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<ChatQuote>,
 }
 
 /// 文件消息里的一台目标设备（`ChatFileMsg.per_targets` 的一行）。
@@ -1262,7 +1272,9 @@ impl ChatStore {
                 dropped.extend(convo.localsend_messages.drain(..));
                 // 文件消息也是这台设备的会话记录：清一半的话，列表里"最近一条"还会挂着
                 // 一条已经不该在的记录（前端 `dropLocalFiles` 清的是同一件事的另一半）。
-                convo.files.clear();
+                // **只清一对一（group_id 为空）的记录**：群文件记录按设备散落在各会话里、
+                // 属于群聊天记录，清空单聊不能把它们删掉（清群由 clear_group_files 负责）。
+                convo.files.retain(|f| !f.group_id.is_empty());
                 convo.read_at = 0;
                 convo.localsend_read_at = 0;
                 let after = convo_bytes(convo);
@@ -1320,7 +1332,15 @@ impl ChatStore {
             let before = guard.convos.get(peer_id).map(convo_bytes).unwrap_or(0);
             let after = {
                 let convo = guard.convos.entry(peer_id.to_string()).or_default();
-                convo.files = files;
+                // 与协议入口同一套 `clean_quote` 收口（落盘前截断/丢弃坏引用），
+                // 本地持久化与传输契约保持一致。
+                convo.files = files
+                    .into_iter()
+                    .map(|mut file| {
+                        file.quote = clean_quote(file.quote);
+                        file
+                    })
+                    .collect();
                 prune(convo, &self.blobs_root);
                 convo_bytes(convo)
             };
@@ -1364,6 +1384,21 @@ impl ChatStore {
             .map(|m| m.id.clone())
             .collect()
     }
+
+    /// 已持久化文件消息（`ChatFileMsg.path`）仍引用到的本机绝对路径。
+    ///
+    /// 关闭「发送实况照片」时普通静态图也会生成暂存副本并写进聊天文件消息；启动清理按
+    /// 7 天龄限回收暂存目录时必须跳过这些仍被历史气泡预览/打开/重发引用的路径。
+    pub fn referenced_paths(&self) -> std::collections::HashSet<PathBuf> {
+        self.inner
+            .lock()
+            .convos
+            .values()
+            .flat_map(|c| c.files.iter())
+            .filter(|f| !f.path.is_empty())
+            .map(|f| PathBuf::from(&f.path))
+            .collect()
+    }
 }
 
 impl Default for ChatStore {
@@ -1395,10 +1430,13 @@ fn unread_of(convo: &PeerConvo) -> u32 {
     (orb + localsend) as u32
 }
 
+/// 引用块在预算里的近似字节数（文本消息与文件消息共用同一口径）。
+fn quote_bytes(quote: Option<&ChatQuote>) -> usize {
+    quote.map_or(0, |q| q.id.len() + q.text.len() + q.from_name.len() + 32)
+}
+
 fn message_bytes(m: &ChatMessage) -> usize {
-    let quote = m.quote.as_ref().map_or(0, |q| {
-        q.id.len() + q.text.len() + q.from_name.len() + 32
-    });
+    let quote = quote_bytes(m.quote.as_ref());
     let targets: usize = m.targets.iter().map(|t| t.len() + 3).sum();
     m.id.len()
         + m.from_name.len()
@@ -1426,6 +1464,7 @@ fn file_message_bytes(f: &ChatFileMsg) -> usize {
         + f.invite_state.len()
         + f.path.len()
         + per_targets
+        + quote_bytes(f.quote.as_ref())
         + 96
 }
 
@@ -2888,6 +2927,8 @@ mod tests {
             bytes: 0,
             path: "C:/tmp/报告.pdf".to_string(),
             count: 0,
+            live: false,
+            quote: None,
         }
     }
 
@@ -2921,6 +2962,44 @@ mod tests {
             "键名是 camelCase"
         );
         let _ = std::fs::remove_file(path);
+    }
+
+    /// live 标记随文件消息落盘恢复；老 chat.dat 没有这个键 → 解成 false。
+    #[test]
+    fn live_flag_survives_restart_and_old_records_default_false() {
+        let dir = crate::test_support::TestDir::new("chat_files_live");
+        let path = dir.join("chat.dat");
+        let s = ChatStore::with_path(path.clone());
+        let mut f = sending_file("f-live", 100);
+        f.live = true;
+        s.set_files("a", vec![f]);
+
+        let reopened = ChatStore::with_path(path.clone());
+        let convo = reopened
+            .snapshot()
+            .convos
+            .into_iter()
+            .find(|c| c.peer_id == "a")
+            .unwrap();
+        assert!(convo.files[0].live, "live 随文件消息落盘恢复");
+        let json = serde_json::to_value(reopened.snapshot()).unwrap();
+        assert_eq!(json["convos"][0]["files"][0]["live"], true);
+
+        let old_path = dir.join("old.dat");
+        std::fs::write(
+            &old_path,
+            r#"{"convos":{"a":{"files":[{"id":"f-old","name":"old.jpg"}]}}}"#,
+        )
+        .unwrap();
+        let old = ChatStore::with_path(old_path);
+        let convo = old
+            .snapshot()
+            .convos
+            .into_iter()
+            .find(|c| c.peer_id == "a")
+            .unwrap();
+        assert_eq!(convo.files.len(), 1);
+        assert!(!convo.files[0].live, "老 chat.dat 缺 live → false");
     }
 
     /// 断在传输中间的文件消息：重启扫尾落成终态（推送不做离线排队）—— 不落的话界面会永远
@@ -2973,6 +3052,34 @@ mod tests {
         let snap = s.clear_peer("a");
         let convo = snap.convos.into_iter().find(|c| c.peer_id == "a").unwrap();
         assert!(convo.messages.is_empty() && convo.files.is_empty());
+    }
+
+    /// 清空单聊只清一对一/群发文件记录，**保留 group_id 非空的群文件记录**；
+    /// 清空群聊时再按 group_id 精确摘除，单聊文件不受影响（P1-N02）。
+    #[test]
+    fn clearing_a_peer_keeps_group_files_while_direct_files_are_dropped() {
+        let s = store("group_file_clear_peer");
+        s.record_inbound("a", "PC-A", "m1", "在吗", 100);
+        s.set_files(
+            "a",
+            vec![
+                grouped_file("group-a", "g1", "", "/tmp/a"),
+                grouped_file("direct-a", "", "", "/tmp/b"),
+                grouped_file("batch-a", "", "batch1", "/tmp/c"),
+            ],
+        );
+
+        let snap = s.clear_peer("a");
+        let convo = snap.convos.iter().find(|c| c.peer_id == "a").unwrap();
+        assert!(convo.messages.is_empty(), "单聊消息要清空");
+        assert_eq!(convo.files.len(), 1, "只保留群文件记录");
+        assert_eq!(convo.files[0].id, "group-a");
+        assert_eq!(convo.files[0].group_id, "g1");
+
+        // 清空群聊只摘 g1 的群文件记录；单聊文件仍由 clear_peer 清理（不串作用域）。
+        let snap = s.clear_group_files("g1");
+        let convo = snap.convos.iter().find(|c| c.peer_id == "a").unwrap();
+        assert!(convo.files.is_empty(), "g1 的群文件记录清空");
     }
 
     fn grouped_file(id: &str, group_id: &str, chat_batch_id: &str, path: &str) -> ChatFileMsg {
@@ -3099,7 +3206,9 @@ mod tests {
             "received": 0,
             "bytes": 0,
             "path": "C:/tmp/报告.pdf",
-            "count": 3
+            "count": 3,
+            "live": true,
+            "quote": { "id": "m9", "text": "被引用的消息", "fromMe": false, "fromName": "PC-B" }
         }]);
         let files: Vec<ChatFileMsg> =
             serde_json::from_value(payload).expect("前端那份形状要能解析");
@@ -3116,6 +3225,12 @@ mod tests {
         assert_eq!(f.chat_batch_id, "bc1");
         assert_eq!(f.path, "C:/tmp/报告.pdf");
         assert_eq!(f.count, 3);
+        assert!(f.live);
+        let quote = f.quote.as_ref().expect("文件消息的引用要能解析");
+        assert_eq!(quote.id, "m9");
+        assert_eq!(quote.text, "被引用的消息");
+        assert!(!quote.from_me);
+        assert_eq!(quote.from_name, "PC-B");
         assert_eq!(f.per_targets.len(), 2);
         assert_eq!(f.per_targets[0].peer_id, "a");
         assert_eq!(f.per_targets[0].invite_id, "i-a");
@@ -3473,6 +3588,132 @@ mod tests {
         assert_eq!(convo.read_at, 150);
         let _ = std::fs::remove_file(journal_path(&s.path));
         let _ = std::fs::remove_file(&s.path);
+    }
+
+    /// 引用块 id 有字节上限（超长坏引用整块丢弃）；文件消息的引用也计入统一容量预算，
+    /// 参与 64 MiB 裁剪扣减（P1-N04）。
+    #[test]
+    fn file_quotes_are_counted_in_budget_and_overlong_quote_ids_are_rejected() {
+        let quote = ChatQuote {
+            id: "m-quote".into(),
+            text: "引用内容".repeat(40),
+            from_me: false,
+            from_name: "PC-B".into(),
+        };
+        let clean = clean_quote(Some(quote.clone())).expect("合法引用保留");
+        assert_eq!(clean.id, "m-quote");
+
+        let overlong = ChatQuote {
+            id: "x".repeat(MAX_QUOTE_ID_BYTES + 1),
+            text: "文字".into(),
+            from_me: false,
+            from_name: String::new(),
+        };
+        assert!(
+            clean_quote(Some(overlong)).is_none(),
+            "超长引用 id 必须拒绝（坏引用按没有引用收下）"
+        );
+        let boundary = ChatQuote {
+            id: "x".repeat(MAX_QUOTE_ID_BYTES),
+            text: "文字".into(),
+            from_me: false,
+            from_name: String::new(),
+        };
+        assert!(clean_quote(Some(boundary)).is_some(), "上限内 id 保留");
+
+        let mut with_quote = sending_file("f-quote", 100);
+        with_quote.quote = Some(clean.clone());
+        let mut without_quote = with_quote.clone();
+        without_quote.quote = None;
+        assert_eq!(
+            file_message_bytes(&with_quote) - file_message_bytes(&without_quote),
+            quote_bytes(Some(&clean)),
+            "文件消息预算必须计入引用字节"
+        );
+        assert!(quote_bytes(Some(&clean)) > 32);
+
+        // 64 MiB 裁剪：文件记录带引用时按含引用的字节数扣减，裁剪后恰好回到预算内。
+        let dir = crate::test_support::TestDir::new("chat_file_quote_budget");
+        let mut old = with_quote;
+        old.at = 100;
+        let mut new = without_quote;
+        new.id = "f-plain".into();
+        new.at = 200;
+        let mut convo = PeerConvo::default();
+        convo.files.push(old);
+        convo.files.push(new);
+        let removed = file_message_bytes(&convo.files[0]);
+        let mut file = ChatFile::default();
+        file.convos.insert("a".into(), convo);
+        file.total_bytes = MAX_TOTAL_BYTES + removed;
+        trim_to_budget(&mut file, &dir);
+        assert_eq!(
+            file.total_bytes, MAX_TOTAL_BYTES,
+            "裁剪扣减必须包含文件引用字节"
+        );
+        let remaining = &file.convos["a"].files;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "f-plain", "被裁掉的是更老的那条");
+    }
+
+    /// P1-N04：`chat_files_set` → `ChatStore::set_files` 落盘前对每条文件引用执行与协议
+    /// 入口相同的 `clean_quote`（超长 id 丢弃、超长正文截断、空白裁剪）；重载后一致，
+    /// 容量按收口后的引用计算。
+    #[test]
+    fn set_files_cleans_quotes_before_persisting() {
+        let dir = crate::test_support::TestDir::new("chat_files_quote_clean");
+        let path = dir.join("chat.dat");
+        let store = ChatStore::with_path(path.clone());
+        let mut overlong_id = sending_file("f-overlong", 100);
+        overlong_id.quote = Some(ChatQuote {
+            id: "x".repeat(MAX_QUOTE_ID_BYTES + 1),
+            text: "坏引用".into(),
+            from_me: false,
+            from_name: String::new(),
+        });
+        let mut long_text = sending_file("f-long", 200);
+        long_text.quote = Some(ChatQuote {
+            id: "m-2".into(),
+            text: "长".repeat(MAX_QUOTE_CHARS + 20),
+            from_me: false,
+            from_name: "  PC-B  ".into(),
+        });
+
+        let snap = store.set_files("a", vec![overlong_id, long_text]);
+        let convo = snap.convos.iter().find(|c| c.peer_id == "a").unwrap();
+        assert!(
+            convo.files[0].quote.is_none(),
+            "超长引用 id 必须在落盘前清除"
+        );
+        let cleaned = convo.files[1]
+            .quote
+            .clone()
+            .expect("合法引用 id 保留并清洗");
+        assert_eq!(cleaned.id, "m-2");
+        assert_eq!(cleaned.from_name, "PC-B", "引用字段去空白");
+        assert_eq!(
+            cleaned.text.chars().count(),
+            MAX_QUOTE_CHARS + 1,
+            "超长正文截断到上限并补省略号"
+        );
+
+        // 容量按收口后的引用计算（与两条都不带引用相比只多出 cleaned 的 quote_bytes）。
+        let mut baseline = PeerConvo::default();
+        let mut a = sending_file("f-overlong", 100);
+        a.quote = None;
+        let mut b = sending_file("f-long", 200);
+        b.quote = None;
+        baseline.files.extend([a, b]);
+        let expected = convo_bytes(&baseline) + quote_bytes(Some(&cleaned));
+        assert_eq!(store.inner.lock().total_bytes, expected);
+
+        // 重载后仍是清洗后的形状。
+        let reopened = ChatStore::with_path(path.clone());
+        let snap = reopened.snapshot();
+        let convo = snap.convos.iter().find(|c| c.peer_id == "a").unwrap();
+        assert!(convo.files[0].quote.is_none());
+        assert_eq!(convo.files[1].quote.as_ref(), Some(&cleaned));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

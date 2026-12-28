@@ -183,11 +183,25 @@ pub fn is_mirror_path(path: &Path, mirror: &Path) -> bool {
     is_equal_or_under(path, mirror)
 }
 
+/// Windows 扩展长度路径前缀折叠：`\\?\C:\…` → `C:\…`、`\\?\UNC\server\share` →
+/// `\\server\share`，让 `canonicalize` 产出的路径能与配置里的普通写法比较。
+#[cfg(windows)]
+fn strip_windows_verbatim(path: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        std::borrow::Cow::Owned(format!(r"\\{rest}"))
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    }
+}
+
 /// `path` 等于 `root`，或者落在 `root` 下面。
 ///
 /// 词法比较（不 `canonicalize`）：调用方拿到的 `root` 可能是**还不存在**的目录，而
 /// `%LOCALAPPDATA%` 被组策略重定向、`mirror` 是 junction 时，解析后的真实路径会与配置里的
-/// 写法不一致 —— 那种"解析失败/对不上"不该被当成越界。
+/// 写法不一致 —— 那种"解析失败/对不上"不该被当成越界。Windows 上额外折叠 `\\?\` /
+/// `\\?\UNC\` 扩展前缀，使 `canonicalize` 产出与普通写法可比较。
 pub(crate) fn is_equal_or_under(path: &Path, root: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -195,6 +209,8 @@ pub(crate) fn is_equal_or_under(path: &Path, root: &Path) -> bool {
         // 否则 `…\mirror-x` 会被误判成在 `…\mirror` 下面。
         let p = path.to_string_lossy();
         let r = root.to_string_lossy();
+        let p = strip_windows_verbatim(&p);
+        let r = strip_windows_verbatim(&r);
         let r = r.trim_end_matches(['\\', '/']);
         p.get(..r.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(r))
@@ -209,8 +225,9 @@ pub(crate) fn is_equal_or_under(path: &Path, root: &Path) -> bool {
 /// Windows 的路径大小写不敏感：用户从 `c:\users\…` 那一侧进来时，逐字节比较认不出来。
 #[cfg(windows)]
 fn same_path(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy()
-        .eq_ignore_ascii_case(&b.to_string_lossy())
+    let a = a.to_string_lossy();
+    let b = b.to_string_lossy();
+    strip_windows_verbatim(&a).eq_ignore_ascii_case(&strip_windows_verbatim(&b))
 }
 
 #[cfg(not(windows))]
@@ -417,6 +434,32 @@ mod tests {
         assert!(is_mirror_path(
             Path::new(r"c:\data\mirror\p\s\a.bin"),
             mirror
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_verbatim_prefix_is_folded_for_containment() {
+        let root = Path::new(r"C:\Data\OrbDrop");
+        assert!(is_own_data_path(
+            Path::new(r"\\?\C:\Data\OrbDrop\credentials.dat"),
+            root
+        ));
+        assert!(is_own_data_path(
+            Path::new(r"\\?\c:\data\orbdrop\logs\a.log"),
+            root
+        ));
+        assert!(is_equal_or_under(
+            Path::new(r"C:\Data\OrbDrop\x"),
+            Path::new(r"\\?\C:\Data\OrbDrop")
+        ));
+        assert!(is_equal_or_under(
+            Path::new(r"\\?\UNC\server\share\dir\a.bin"),
+            Path::new(r"\\server\share\dir")
+        ));
+        assert!(!is_equal_or_under(
+            Path::new(r"\\?\C:\Data\OrbDrop-x\a"),
+            root
         ));
     }
 }

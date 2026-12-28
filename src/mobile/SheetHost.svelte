@@ -21,6 +21,7 @@
   import SharePathSheet from "./sheets/SharePathSheet.svelte";
   import ShareActionsSheet from "./sheets/ShareActionsSheet.svelte";
   import ShareSettingsSheet from "./sheets/ShareSettingsSheet.svelte";
+  import DeviceShareSettingsSheet from "./sheets/DeviceShareSettingsSheet.svelte";
   import ShareEntryActionsSheet from "./sheets/ShareEntryActionsSheet.svelte";
   import ShareHistorySheet from "./sheets/ShareHistorySheet.svelte";
   import BrowseEntryActionsSheet from "./sheets/BrowseEntryActionsSheet.svelte";
@@ -46,8 +47,10 @@
   <ClipboardSyncSheet {onClose} />
 {:else if sheet.kind === "addDevice"}
   <AddDeviceSheet {onClose} />
-{:else if sheet.kind === "deviceActions"}
-  <DeviceActionsSheet peerId={sheet.peerId} {onClose} />
+ {:else if sheet.kind === "deviceActions"}
+   <DeviceActionsSheet peerId={sheet.peerId} {onClose} />
+{:else if sheet.kind === "deviceShareSettings"}
+  <DeviceShareSettingsSheet peerId={sheet.peerId} {onClose} />
 {:else if sheet.kind === "remarkDevice"}
   <RemarkDeviceSheet peerId={sheet.peerId} {onClose} />
 {:else if sheet.kind === "fileActions"}

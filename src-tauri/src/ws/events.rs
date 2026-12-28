@@ -73,6 +73,17 @@ pub enum WsEvent {
         /// 接收侧退回"收到的那一刻"。
         #[serde(default)]
         at: u64,
+        /// 这批文件是不是**实况照片**（Live Photo）：原始 JPEG+MP4 经文件通道原样发送，
+        /// 双端文件消息气泡据此显示 LIVE 徽标。老对端不带 → false。
+        #[serde(default)]
+        live: bool,
+        /// 这批文件属于哪个群聊（群聊里发 Live / 大文件时携带）：接收端据此把文件消息
+        /// 归入群聊天记录。老对端不带 → 空串。
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        group_id: String,
+        /// 这批文件的引用回复快照（Live / 文件消息引用）。老对端不带 → None。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quote: Option<crate::chat::ChatQuote>,
     },
     /// Receiver → Sender: accept / reject an invitation.
     ///

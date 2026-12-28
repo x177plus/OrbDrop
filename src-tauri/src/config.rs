@@ -2180,6 +2180,108 @@ impl ShareItem {
     pub fn scoped_to_devices(&self) -> bool {
         self.peer_access.is_some()
     }
+
+    /// 从「设备视角」应用这台设备对共享项的可见性 / 权限变更，返回是否真的改动了条目。
+    ///
+    /// - `peer_access == None`（所有设备，含以后新配对的）：只有目标设备真的被取消可见或
+    ///   权限与共享项级默认不同时才材料化成 `Some(已配对设备列表)`——其他设备沿用共享项级
+    ///   默认；「可见且权限与默认完全一致」不产生任何改动，保持 `None`。
+    /// - `peer_access == Some(list)`：只增删改目标设备这一条，其他设备（含已解绑残留）原样保留。
+    ///
+    /// 这里不读配置、不判设备配对是否有效；调用方负责校验并传入当前已配对设备列表。
+    pub fn apply_device_access(
+        &mut self,
+        peer_id: &str,
+        visible: bool,
+        allow_write_back: bool,
+        include_hidden: bool,
+        paired_peer_ids: &[String],
+    ) -> bool {
+        match &mut self.peer_access {
+            None => {
+                // 与「所有设备」的生效结果一致：什么都不改，也不把范围悄悄缩成指定设备。
+                if visible
+                    && allow_write_back == self.allow_write_back
+                    && include_hidden == self.include_hidden
+                {
+                    return false;
+                }
+                let default_write = self.allow_write_back;
+                let default_hidden = self.include_hidden;
+                let mut grants: Vec<SharePeerGrant> = Vec::new();
+                let mut seen: HashSet<String> = HashSet::new();
+                let mut inserted_target = false;
+                for id in paired_peer_ids {
+                    if !seen.insert(id.clone()) {
+                        continue;
+                    }
+                    if id == peer_id {
+                        inserted_target = true;
+                        if visible {
+                            grants.push(SharePeerGrant {
+                                peer_id: id.clone(),
+                                allow_write_back,
+                                include_hidden,
+                            });
+                        }
+                    } else {
+                        grants.push(SharePeerGrant {
+                            peer_id: id.clone(),
+                            allow_write_back: default_write,
+                            include_hidden: default_hidden,
+                        });
+                    }
+                }
+                if visible && !inserted_target {
+                    grants.push(SharePeerGrant {
+                        peer_id: peer_id.to_string(),
+                        allow_write_back,
+                        include_hidden,
+                    });
+                }
+                self.peer_access = Some(grants);
+                true
+            }
+            Some(grants) => {
+                if !visible {
+                    let before = grants.len();
+                    grants.retain(|grant| grant.peer_id != peer_id);
+                    return grants.len() != before;
+                }
+                if let Some(index) = grants.iter().position(|grant| grant.peer_id == peer_id) {
+                    let mut changed = false;
+                    if grants[index].allow_write_back != allow_write_back
+                        || grants[index].include_hidden != include_hidden
+                    {
+                        grants[index].allow_write_back = allow_write_back;
+                        grants[index].include_hidden = include_hidden;
+                        changed = true;
+                    }
+                    // 手改配置留下的重复授权顺带规整为一条，保证这份变更的结果确定。
+                    let before = grants.len();
+                    let mut seen = false;
+                    grants.retain(|grant| {
+                        if grant.peer_id != peer_id {
+                            return true;
+                        }
+                        if seen {
+                            return false;
+                        }
+                        seen = true;
+                        true
+                    });
+                    changed || grants.len() != before
+                } else {
+                    grants.push(SharePeerGrant {
+                        peer_id: peer_id.to_string(),
+                        allow_write_back,
+                        include_hidden,
+                    });
+                    true
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2192,6 +2294,50 @@ mod tests {
     fn toggle_shortcut_defaults_when_missing() {
         let config: Config = toml::from_str("deviceId = \"device-1\"\n").unwrap();
         assert_eq!(config.toggle_shortcut, default_toggle_shortcut());
+    }
+
+    /// 设备视角修改共享项：`None` 只在与「所有设备」生效结果不同时材料化，其他设备沿用默认；
+    /// `Some` 只动目标设备并保留其他授权（含已解绑残留），不把 `Some([])` 自动收回 `None`。
+    #[test]
+    fn device_access_materializes_all_devices_and_preserves_other_grants() {
+        let paired = vec!["peer-a".to_string(), "peer-b".to_string()];
+        let mut share = ShareItem::new(PathBuf::from("C:/share"));
+        share.allow_write_back = true;
+        share.include_hidden = false;
+
+        assert!(!share.apply_device_access("peer-a", true, true, false, &paired));
+        assert_eq!(share.peer_access, None, "与所有设备生效结果一致时保持 None");
+
+        assert!(share.apply_device_access("peer-a", true, false, true, &paired));
+        let grants = share.peer_access.as_ref().expect("材料化为仅指定设备");
+        assert_eq!(grants.len(), 2);
+        let a = grants.iter().find(|g| g.peer_id == "peer-a").unwrap();
+        let b = grants.iter().find(|g| g.peer_id == "peer-b").unwrap();
+        assert!(!a.allow_write_back && a.include_hidden);
+        assert!(b.allow_write_back && !b.include_hidden, "其他设备沿用共享项级默认");
+
+        assert!(!share.apply_device_access("peer-a", true, false, true, &paired));
+        assert!(!share.apply_device_access("peer-c", false, true, false, &paired));
+        assert!(share.apply_device_access("peer-c", true, true, false, &paired));
+        assert_eq!(
+            share.peer_access.as_ref().unwrap().iter().filter(|g| g.peer_id == "peer-c").count(),
+            1,
+            "未授权设备只追加一条"
+        );
+        assert!(share.apply_device_access("peer-b", false, true, false, &paired));
+        assert!(share.apply_device_access("peer-a", false, true, false, &paired));
+        assert!(share.apply_device_access("peer-c", false, true, false, &paired));
+        assert_eq!(share.peer_access, Some(vec![]), "删空仍是仅指定设备，不回到所有设备");
+
+        share.peer_access = Some(vec![SharePeerGrant {
+            peer_id: "orphan".into(),
+            allow_write_back: false,
+            include_hidden: true,
+        }]);
+        assert!(share.apply_device_access("peer-a", true, true, false, &paired));
+        let grants = share.peer_access.as_ref().unwrap();
+        assert!(grants.iter().any(|g| g.peer_id == "orphan"), "已解绑残留授权不静默丢失");
+        assert!(grants.iter().any(|g| g.peer_id == "peer-a"));
     }
 
     /// 指定设备范围与权限：旧配置缺省为 `None`（所有设备）；`Some` 列表逐台落盘并原样读回。

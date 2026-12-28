@@ -800,6 +800,8 @@ function mockBootstrap(data) {
     list_picker_favorites: () => [],
     set_picker_favorites: (args) => args?.items ?? [],
     read_image_data_url: () => data.imageDataUrl,
+    image_thumb_data_url: () => ({ url: data.imageDataUrl, live: false }),
+    image_preview_data_url: () => data.imageDataUrl,
     sticker_bqb_sync: () => ({ synced: true, total: 0 }),
     sticker_search_local: () => ({ items: [], warnings: [] }),
     chat_mark_read: (args) => {

@@ -7,11 +7,13 @@
  * - 这个文件只补两件共享层还没有的事：移动端自己的导航/分段状态，以及收件目录、对端浏览
  *   这类"移动端才有的视图"，后者的数据来自后端命令。
  */
-import * as api from "$lib/api";
-import type { AndroidShareState, ChatFileMsg, InboxEntry, InstalledApp, LocalPick, PeerShareItem, PickedFile, PushBatch } from "$lib/types";
+ import * as api from "$lib/api";
+import type { LiveProbeState } from "$lib/api";
+import type { AndroidShareState, ChatFileMsg, ChatQuote, InboxEntry, InstalledApp, LocalPick, PeerShareItem, PickedFile, PushBatch } from "$lib/types";
 import * as chat from "$lib/stores/chat.svelte";
 import * as devices from "$lib/stores/devices.svelte";
  import { canSendAsImageMessage } from "$lib/composer";
+ import { allowStaticOnlyBatch, planSendFile, probePaths } from "$lib/liveSend";
  import { invalidatePeerTree } from "$lib/treeCache";
  import { t } from "$lib/i18n.svelte";
 import type { IconName } from "$lib/icons";
@@ -429,6 +431,8 @@ export function takePendingImages(key: string): PickedFile[] | null {
 export async function pickAttach(kind: "image" | "file" | "folder"): Promise<void> {
   const thread = chat.activeThread();
   if (!thread) return;
+  // 入口在第一次 await（系统选择器）之前捕获开关：选图/选文件期间切换不影响本批策略。
+  const sendLive = chat.liveSendEnabled();
   let files: PickedFile[];
   const folder = kind === "folder";
   if (folder) setBusy(t("正在准备文件夹…"));
@@ -454,7 +458,8 @@ export async function pickAttach(kind: "image" | "file" | "folder"): Promise<voi
   }
   await sendFilesToConvo(
     thread,
-    files.map((f) => ({ path: f.path, name: f.name, size: f.size, isDir: f.isDir })),
+    files.map((f) => ({ path: f.path, name: f.name, size: f.size, isDir: f.isDir, mime: f.mime })),
+    sendLive,
   );
 }
 
@@ -477,6 +482,10 @@ interface PushItem {
    * `应用名_versionName(versionCode)_包名.apk`（见 `transfer::manifest_for_named_paths`）。
    */
   rename?: boolean;
+  /** 系统声明的 MIME（只透传，探测/发送一律按内容与开关策略）。 */
+  mime?: string;
+  /** 重发旧记录时保留原引用回复。 */
+  quote?: ChatQuote | null;
 }
 
 /**
@@ -488,6 +497,8 @@ interface PushItem {
 export async function resendFileMessage(item: ChatFileMsg): Promise<void> {
   const thread = chat.activeThread();
   if (!thread || !chat.canResendFile(item)) return;
+  // 重发按**当前**「发送实况照片」策略执行；在第一次 await 前捕获，期间切换不影响本次重发。
+  const sendLive = chat.liveSendEnabled();
   let picks;
   try {
     picks = await api.pathPicks([item.path]);
@@ -500,15 +511,20 @@ export async function resendFileMessage(item: ChatFileMsg): Promise<void> {
     toast(t("源文件不存在"), "x");
     return;
   }
-  await sendFilesToConvo(thread, [
-    {
-      path: item.path,
-      name: item.name,
-      size: pick.size,
-      isDir: pick.isDir,
-      rename: pick.name !== item.name,
-    },
-  ]);
+  await sendFilesToConvo(
+    thread,
+    [
+      {
+        path: item.path,
+        name: item.name,
+        size: pick.size,
+        isDir: pick.isDir,
+        rename: pick.name !== item.name,
+        quote: item.quote ?? null,
+      },
+    ],
+    sendLive,
+  );
 }
 
 /**
@@ -521,7 +537,18 @@ export async function resendFileMessage(item: ChatFileMsg): Promise<void> {
  * OrbDrop 设备离线也能推：后端先排队等它上线（源文件变了就取消）；LocalSend 仍需在线。
  * 一台都推不了（全是离线 LocalSend / 设备不在表里）时当场说清楚。
  */
-async function sendFilesToConvo(thread: chat.ConvoThread, files: PushItem[]): Promise<void> {
+export async function sendFilesToConvo(
+  thread: chat.ConvoThread,
+  files: PushItem[],
+  sendLive = chat.liveSendEnabled(),
+): Promise<void> {
+  if (thread.mode === "group") {
+    const missing = chat.missingGroupMembers(thread.key);
+    if (missing.length) {
+      toast(t("群成员不在设备列表中，无法发送文件：{names}", { names: missing.join(t("、")) }));
+      return;
+    }
+  }
   const peers = devices.devicesById(thread.participants);
   const live = peers.filter((d) => d.online || d.transport !== "localsend");
   if (live.length === 0) {
@@ -533,37 +560,196 @@ async function sendFilesToConvo(thread: chat.ConvoThread, files: PushItem[]): Pr
     return;
   }
   const items: LocalPick[] = files.map((f) => ({ path: f.path, name: f.name, isDir: f.isDir === true, size: f.size }));
-  // 覆盖名逐位对齐：不改名的那些给空串（后端按空串 = 不覆盖处理）。整表全空时干脆不传
-  // —— 老那条路（选择器选的文件）与以前一个字节都不差。
-  const names = files.map((f) => (f.rename ? f.name : ""));
-  const keepName = names.some((n) => n !== "");
-  try {
-    const batch = await api.pushPaths(
-      files.map((f) => f.path),
-      live.map((d) => d.id),
-      undefined,
-      keepName ? names : undefined,
-    );
-    // 会话里那条文件气泡当场就有了（进度与成败随后由 `push://batch` 推着走，见 `events.ts`）。
-    chat.noteOutgoingFiles(
-      live.map((d) => d.id),
-      items,
-      batch,
-      thread.mode === "broadcast" ? thread.id : "",
-      thread.mode === "group" ? thread.id : "",
-    );
-    const allQueued = batch.targets.length > 0 && batch.targets.every((t) => t.state === "queued");
-    toast(
-      allQueued
-        ? t("已加入等待发送")
-        : live.length === 1
-          ? t("正在发送到「{name}」", { name: devices.deviceShortName(live[0]) })
-          : t("正在发送到 {n} 台设备", { n: live.length }),
-      "file",
-    );
-  } catch (e) {
-    failed(t("发送"), e);
+  const orbIds = live.filter((d) => d.transport !== "localsend").map((d) => d.id);
+  const lsIds = live.filter((d) => d.transport === "localsend").map((d) => d.id);
+  const chatBatchId = thread.mode === "broadcast" ? thread.id : "";
+  const groupId = thread.mode === "group" ? thread.id : "";
+  let firstError: unknown = null;
+  let queuedAny = false;
+  if (orbIds.length > 0) {
+    // 只有 OrbDrop 目标才探测：每个非目录文件都交给 live_probe（不看扩展名、
+    // 不沿用旧 live 标记）；LocalSend 目标走下面的独立原路径批，不探测/不静态化。
+    const states: LiveProbeState[] = files.map(() => "still");
+    const probeIdx = files.map((f, i) => (!f.isDir ? i : -1)).filter((i) => i >= 0);
+    if (probeIdx.length > 0) {
+      const probes = await probePaths(probeIdx.map((i) => files[i].path));
+      probeIdx.forEach((idx, j) => {
+        states[idx] = probes[j] ?? "unknown";
+      });
+    }
+    const liveIdx: number[] = [];
+    const preparedSingles: { idx: number; path: string; size: number }[] = [];
+    // normalSend: 原路径或已准备的静态路径合并成一条批次；overrideName 为真时传原显示名覆盖。
+    const normalSend: { idx: number; path: string; size: number; overrideName: boolean }[] = [];
+    // 关闭实况时经原路径发送的 not_image 普通文件单独成批并带 staticOnly=true。
+    const staticOnlySend: { idx: number; path: string; size: number; overrideName: boolean; staticOnly: boolean }[] = [];
+    for (let i = 0; i < files.length; i += 1) {
+      const f = files[i];
+      if (f.isDir) {
+        normalSend.push({ idx: i, path: f.path, size: f.size, overrideName: f.rename === true });
+        continue;
+      }
+      const state = states[i];
+      const plan = await planSendFile(f.path, f.name, state, sendLive);
+      if (plan.kind === "blocked") {
+        firstError ??= new Error(plan.error);
+        continue;
+      }
+      if (plan.kind === "prepared") {
+        if (state === "live" || plan.sourceLive) {
+          preparedSingles.push({ idx: i, path: plan.path, size: plan.size });
+        } else {
+          normalSend.push({ idx: i, path: plan.path, size: plan.size, overrideName: true });
+        }
+        continue;
+      }
+      if (plan.live) liveIdx.push(i);
+      else if (plan.staticOnly) {
+        staticOnlySend.push({ idx: i, path: f.path, size: f.size, overrideName: f.rename === true, staticOnly: true });
+      } else {
+        normalSend.push({ idx: i, path: f.path, size: f.size, overrideName: f.rename === true });
+      }
+    }
+    const sendSingle = async (idx: number, path: string, size: number, overrideName: boolean, liveFlag: boolean) => {
+      const f = files[idx];
+      const batch = await api.pushPaths(
+        [path],
+        orbIds,
+        undefined,
+        overrideName ? [f.name] : undefined,
+        liveFlag,
+        groupId || undefined,
+        f.quote ?? null,
+      );
+      // 会话里那条文件气泡当场就有了（进度与成败随后由 `push://batch` 推着走，见 `events.ts`）。
+      chat.noteOutgoingFiles(
+        orbIds,
+        [{ ...items[idx], path, size }],
+        batch,
+        chatBatchId,
+        groupId,
+        0,
+        liveFlag,
+        f.quote ?? null,
+      );
+      if (batch.targets.some((t) => t.state === "queued")) queuedAny = true;
+    };
+    for (const idx of liveIdx) {
+      try {
+        await sendSingle(idx, files[idx].path, files[idx].size, files[idx].rename === true, true);
+      } catch (e) {
+        firstError ??= e;
+      }
+    }
+    for (const p of preparedSingles) {
+      try {
+        await sendSingle(p.idx, p.path, p.size, true, false);
+      } catch (e) {
+        firstError ??= e;
+      }
+    }
+    if (normalSend.length > 0) {
+      try {
+        // 普通文件（或已准备的静态图）合并成一条批次；覆盖名与路径逐位对齐（全空不传）。
+        const names = normalSend.map((e) => (e.overrideName ? files[e.idx].name : ""));
+        const quote = normalSend.length === 1 ? (files[normalSend[0].idx].quote ?? null) : null;
+        const batch = await api.pushPaths(
+          normalSend.map((e) => e.path),
+          orbIds,
+          undefined,
+          names.some((n) => n !== "") ? names : undefined,
+          false,
+          groupId || undefined,
+          quote,
+        );
+        chat.noteOutgoingFiles(
+          orbIds,
+          normalSend.map((e) => ({ ...items[e.idx], path: e.path, size: e.size })),
+          batch,
+          chatBatchId,
+          groupId,
+          0,
+          false,
+          quote,
+        );
+        if (batch.targets.some((t) => t.state === "queued")) queuedAny = true;
+      } catch (e) {
+        firstError ??= e;
+      }
+    }
+    // 关闭实况 + not_image 原路径（本批目标已全为 OrbDrop）才带 staticOnly=true；暂存静态图/
+    // Live/目录不会混进来误传 true。
+    if (staticOnlySend.length > 0) {
+      try {
+        const names = staticOnlySend.map((e) => (e.overrideName ? files[e.idx].name : ""));
+        const quote = staticOnlySend.length === 1 ? (files[staticOnlySend[0].idx].quote ?? null) : null;
+        const batch = await api.pushPaths(
+          staticOnlySend.map((e) => e.path),
+          orbIds,
+          undefined,
+          names.some((n) => n !== "") ? names : undefined,
+          false,
+          groupId || undefined,
+          quote,
+          allowStaticOnlyBatch(true, staticOnlySend),
+        );
+        chat.noteOutgoingFiles(
+          orbIds,
+          staticOnlySend.map((e) => ({ ...items[e.idx], path: e.path, size: e.size })),
+          batch,
+          chatBatchId,
+          groupId,
+          0,
+          false,
+          quote,
+        );
+        if (batch.targets.some((t) => t.state === "queued")) queuedAny = true;
+      } catch (e) {
+        firstError ??= e;
+      }
+    }
   }
+  if (lsIds.length > 0) {
+    // LocalSend：保持现有协议路径（原路径普通推送），不探测/不静态化、不带 staticOnly/live 标记。
+    try {
+      const names = files.map((f) => (f.rename === true ? f.name : ""));
+      const quote = files.length === 1 ? (files[0].quote ?? null) : null;
+      const batch = await api.pushPaths(
+        files.map((f) => f.path),
+        lsIds,
+        undefined,
+        names.some((n) => n !== "") ? names : undefined,
+        false,
+        groupId || undefined,
+        quote,
+      );
+      chat.noteOutgoingFiles(
+        lsIds,
+        items,
+        batch,
+        chatBatchId,
+        groupId,
+        0,
+        false,
+        quote,
+      );
+      if (batch.targets.some((t) => t.state === "queued")) queuedAny = true;
+    } catch (e) {
+      firstError ??= e;
+    }
+  }
+  if (firstError) {
+    failed(t("发送"), firstError);
+    return;
+  }
+  toast(
+    queuedAny
+      ? t("已加入等待发送")
+      : live.length === 1
+        ? t("正在发送到「{name}」", { name: devices.deviceShortName(live[0]) })
+        : t("正在发送到 {n} 台设备", { n: live.length }),
+    "file",
+  );
 }
 
 // ── 系统分享进来的图片 / 文件（相册、文件管理器「分享到 OrbDrop」）──────────────
@@ -609,6 +795,8 @@ export interface SharedSendResult {
  * 把系统分享进来的一批内容发给**指定的一台设备**（页面选完目标后调用）。
  *
  * 分流规则（与 `docs` / 产品约定一致）：
+ * - 实况照片（Live Photo，OrbDrop 设备）→ 默认原样走文件推送 `push_paths(..., live=true)`，
+ *   双端文件消息带 live 标记；LocalSend 不支持 live，保持原来的分流；
  * - 后端认得的图片格式（png/jpg/jpeg/gif/webp/bmp/avif）且 ≤ 8 MB → 图片消息（`chat.sendSharedImagesToDevice`，
  *   原字节、收件方直接看到，不需要点接收）；
  * - 其余一律走文件推送 `push_paths`，并记进那台设备的一对一会话（原字节，带进度/续传/接收确认）。
@@ -617,51 +805,179 @@ export interface SharedSendResult {
  * 共用一条递增线，保证同一批里顺序稳定。
  */
 export async function sendSharedToDevice(peerId: string, files: PickedFile[]): Promise<SharedSendResult> {
-  const images: PickedFile[] = [];
-  const others: PickedFile[] = [];
-  for (const f of files) {
-    if (!f.isDir && canSendAsImageMessage(f.name, f.size)) images.push(f);
-    else others.push(f);
+  // 入口在第一次 await（探测）前捕获开关：异步期间切换不影响本批策略。
+  const sendLive = chat.liveSendEnabled();
+  type ImgSend = { path: string; name: string; size: number };
+  type FileSend = { path: string; name: string; size: number; isDir: boolean; overrideName: boolean };
+  const images: ImgSend[] = [];
+  const liveFiles: PickedFile[] = [];
+  const singleFiles: { f: PickedFile; path: string; size: number }[] = [];
+  const otherFiles: FileSend[] = [];
+  const staticOnlyFiles: (FileSend & { staticOnly: boolean })[] = [];
+  // LocalSend 设备没有 live 能力：沿用原来的分流（图片消息 / 文件传输），不探测 Live。
+  const localSendTarget =
+    devices.deviceById(peerId)?.transport === "localsend" || peerId.startsWith("ls-");
+  // 每个非目录文件都交给 live_probe（不再按扩展名/MIME 筛候选；not_image 照常按文件发）。
+  const states: LiveProbeState[] = files.map(() => "still");
+  if (!localSendTarget) {
+    const probeIdx = files.map((f, i) => (!f.isDir ? i : -1)).filter((i) => i >= 0);
+    if (probeIdx.length > 0) {
+      const probes = await probePaths(probeIdx.map((i) => files[i].path));
+      probeIdx.forEach((idx, j) => {
+        states[idx] = probes[j] ?? "unknown";
+      });
+    }
+  }
+  let failedCount = 0;
+  let error: string | null = null;
+  for (let i = 0; i < files.length; i += 1) {
+    const f = files[i];
+    if (f.isDir || localSendTarget) {
+      if (!f.isDir && canSendAsImageMessage(f.name, f.size)) {
+        images.push({ path: f.path, name: f.name, size: f.size });
+      } else {
+        otherFiles.push({ path: f.path, name: f.name, size: f.size, isDir: f.isDir, overrideName: false });
+      }
+      continue;
+    }
+    const state = states[i];
+    const plan = await planSendFile(f.path, f.name, state, sendLive);
+    if (plan.kind === "blocked") {
+      failedCount += 1;
+      error ??= plan.error;
+      continue;
+    }
+    if (plan.kind === "prepared") {
+      if (canSendAsImageMessage(f.name, plan.size)) {
+        images.push({ path: plan.path, name: f.name, size: plan.size });
+      } else if (state === "live" || plan.sourceLive) {
+        singleFiles.push({ f, path: plan.path, size: plan.size });
+      } else {
+        otherFiles.push({ path: plan.path, name: f.name, size: plan.size, isDir: false, overrideName: true });
+      }
+      continue;
+    }
+    // 原路径发送：ON live 走 push(live=true)；not_image 强制按普通文件；其余按 8MB 图片/文件分流。
+    if (plan.live) {
+      liveFiles.push(f);
+    } else if (state !== "not_image" && canSendAsImageMessage(f.name, f.size)) {
+      images.push({ path: f.path, name: f.name, size: f.size });
+    } else if (plan.staticOnly && !localSendTarget) {
+      staticOnlyFiles.push({ path: f.path, name: f.name, size: f.size, isDir: false, overrideName: false, staticOnly: true });
+    } else {
+      otherFiles.push({ path: f.path, name: f.name, size: f.size, isDir: false, overrideName: false });
+    }
   }
   let imagesSent = 0;
   let filesSent = 0;
   let queuedFiles = 0;
-  let failedCount = 0;
-  let error: string | null = null;
   let stamp = Math.max(
     Date.now(),
     chat.itemsOf(chat.deviceKey(peerId)).reduce((max, it) => Math.max(max, it.at), 0) + 1,
   );
   if (images.length > 0) {
-    const res = await chat.sendSharedImagesToDevice(
-      peerId,
-      images.map((f) => ({ path: f.path, name: f.name, size: f.size })),
-      stamp,
-    );
+    const res = await chat.sendSharedImagesToDevice(peerId, images, stamp);
     imagesSent = res.sent;
     failedCount += images.length - res.sent;
     error ??= res.error;
     stamp = res.nextAt;
   }
-  if (others.length > 0) {
+  // 每张 Live 图各自一条单文件批次：接收端才能逐张进入缩略图/大图/视频播放。
+  for (const f of liveFiles) {
+    const at = stamp++;
     try {
-      const batch = await api.pushPaths(
-        others.map((f) => f.path),
-        [peerId],
-        stamp,
-      );
+      const batch = await api.pushPaths([f.path], [peerId], at, undefined, true);
       chat.noteOutgoingFiles(
         [peerId],
-        others.map((f) => ({ path: f.path, name: f.name, isDir: f.isDir, size: f.size })),
+        [{ path: f.path, name: f.name, isDir: false, size: f.size, live: true }],
         batch,
         "",
         "",
-        stamp,
+        at,
+        true,
       );
-      filesSent = others.length;
-      if (batch.targets.some((t) => t.state === "queued")) queuedFiles = others.length;
+      filesSent += 1;
+      if (batch.targets.some((t) => t.state === "queued")) queuedFiles += 1;
     } catch (e) {
-      failedCount += others.length;
+      failedCount += 1;
+      error ??= e instanceof Error ? e.message : String(e);
+    }
+  }
+  // 关闭实况且静态产物是图片消息放不下的 Live（>8MB/不支持的显示名）：各走单文件批次。
+  for (const s of singleFiles) {
+    const at = stamp++;
+    try {
+      const batch = await api.pushPaths([s.path], [peerId], at, [s.f.name], false);
+      chat.noteOutgoingFiles(
+        [peerId],
+        [{ path: s.path, name: s.f.name, isDir: false, size: s.size, live: false }],
+        batch,
+        "",
+        "",
+        at,
+        false,
+      );
+      filesSent += 1;
+      if (batch.targets.some((t) => t.state === "queued")) queuedFiles += 1;
+    } catch (e) {
+      failedCount += 1;
+      error ??= e instanceof Error ? e.message : String(e);
+    }
+  }
+  if (otherFiles.length > 0) {
+    const at = stamp;
+    try {
+      const names = otherFiles.map((e) => (e.overrideName ? e.name : ""));
+      const batch = await api.pushPaths(
+        otherFiles.map((e) => e.path),
+        [peerId],
+        at,
+        names.some((n) => n !== "") ? names : undefined,
+        false,
+      );
+      chat.noteOutgoingFiles(
+        [peerId],
+        otherFiles.map((e) => ({ path: e.path, name: e.name, isDir: e.isDir, size: e.size })),
+        batch,
+        "",
+        "",
+        at,
+      );
+      filesSent += otherFiles.length;
+      if (batch.targets.some((t) => t.state === "queued")) queuedFiles += otherFiles.length;
+    } catch (e) {
+      failedCount += otherFiles.length;
+      error ??= e instanceof Error ? e.message : String(e);
+    }
+  }
+  // 关闭实况时经原路径发送的 not_image 普通文件：单独成批并带 staticOnly=true，后端拒绝时
+  // 只记失败与错误、不回退普通发送。
+  if (staticOnlyFiles.length > 0) {
+    const at = stamp + 1;
+    try {
+      const names = staticOnlyFiles.map((e) => (e.overrideName ? e.name : ""));
+      const batch = await api.pushPaths(
+        staticOnlyFiles.map((e) => e.path),
+        [peerId],
+        at,
+        names.some((n) => n !== "") ? names : undefined,
+        false,
+        undefined,
+        null,
+        allowStaticOnlyBatch(!localSendTarget, staticOnlyFiles),
+      );
+      chat.noteOutgoingFiles(
+        [peerId],
+        staticOnlyFiles.map((e) => ({ path: e.path, name: e.name, isDir: e.isDir, size: e.size })),
+        batch,
+        "",
+        "",
+        at,
+      );
+      filesSent += staticOnlyFiles.length;
+      if (batch.targets.some((t) => t.state === "queued")) queuedFiles += staticOnlyFiles.length;
+    } catch (e) {
+      failedCount += staticOnlyFiles.length;
       error ??= e instanceof Error ? e.message : String(e);
     }
   }
@@ -711,7 +1027,8 @@ export async function loadApps(): Promise<void> {
 export async function sendApp(app: InstalledApp): Promise<void> {
   const thread = chat.activeThread();
   if (!thread) return;
-  await sendFilesToConvo(thread, [{ path: app.path, name: app.fileName, size: app.size, rename: true }]);
+  const sendLive = chat.liveSendEnabled();
+  await sendFilesToConvo(thread, [{ path: app.path, name: app.fileName, size: app.size, rename: true }], sendLive);
 }
 
 // ── 浏览对端共享项 ──────────────────────────────────────────────────────────
@@ -1250,6 +1567,7 @@ export type Sheet =
   | { kind: "clipboardSync" }
   | { kind: "addDevice" }
   | { kind: "deviceActions"; peerId: string }
+  | { kind: "deviceShareSettings"; peerId: string }
   | { kind: "remarkDevice"; peerId: string }
   | { kind: "fileActions"; entry: InboxEntry }
   | { kind: "chatActions"; key: string }

@@ -703,6 +703,14 @@ export const ICONS = {
       { "tag": "path", "attrs": { "d": "M9 11.5h6M9 15h4" } }
     ]
   },
+  "livephoto": {
+    "viewBox": "0 0 24 24",
+    "prims": [
+      { "tag": "circle", "attrs": { "cx": "12", "cy": "12", "r": "2.2", "fill": "currentColor", "stroke": "none" } },
+      { "tag": "circle", "attrs": { "cx": "12", "cy": "12", "r": "6", "fill": "none" } },
+      { "tag": "circle", "attrs": { "cx": "12", "cy": "12", "r": "10", "fill": "none" } }
+    ]
+  },
   "globe": {
     "viewBox": "0 0 24 24",
     "prims": [
@@ -731,3 +739,17 @@ export const ICONS = {
 } as const satisfies Record<string, IconDef>;
 
 export type IconName = keyof typeof ICONS;
+
+/** 把图元表拼成静态 `<svg>` 字符串（给 non-Svelte 的 DOM 构造用，如输入区芯片开关）。 */
+export function iconSvg(name: IconName, cls = ""): string {
+  const def = ICONS[name];
+  const prims = def.prims
+    .map((p) => {
+      const attrs = Object.entries(p.attrs)
+        .map(([k, v]) => `${k}="${v}"`)
+        .join(" ");
+      return `<${p.tag} ${attrs}></${p.tag}>`;
+    })
+    .join("");
+  return `<svg class="ic${cls ? ` ${cls}` : ""}" viewBox="${def.viewBox}" aria-hidden="true">${prims}</svg>`;
+}
