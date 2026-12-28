@@ -1,43 +1,52 @@
 {
-  "version": "0.4.2",
-  "versionCode": 4002,
-  "notes": "新增：**长连接设备剪贴板同步**。已配对且长连接在线的 OrbDrop 设备可在设备行、1:1 会话标题或会话列表标题右侧点击剪贴板图标发起申请（60 秒内对端通知接受/拒绝），同意后按设备持久保存，任一方可一键关闭或二次确认关闭；状态与入口在桌面端和安卓端同步显示。只同步当前一份文本（≤256 KiB）或图片（8 MiB 内；PNG 优先，超限逐级缩放，无透明通道转 JPEG 85，仍超限跳过），不保存历史、不写入聊天记录与日志正文。与系统中其它剪贴板工具共存时用最近内容哈希（15 秒）去重、远端写入后立即重读基线、本机新变化优先，避免回环。设置页「剪贴板同步」只列出当前长连接设备，可统一管理；图标以底色/图标色区分开启、等待、申请、关闭确认，不再叠绿点。\n\n新增：**简体中文品牌名「OrbDrop 遨桌」**。简体中文界面、Windows 托盘 tooltip/菜单与设置页、Android `zh-rCN` 应用名、macOS `zh-Hans` 应用名显示 `OrbDrop 遨桌`；英文和其他语言仍显示 `OrbDrop`，打包身份（exe / .app / APK 文件名与更新路径）保持不变。README 中英文同步补充中文名。\n\n新增：**安卓锁屏通知亮屏与后台保持在线开关**。锁屏/熄屏收到消息时短暂点亮屏幕（3 秒，免打扰模式下不点亮）；「设置 → 后台与通知」新增「后台保持在线」开关（默认开），关闭后立即停止前台服务并移除常驻通知（Android 13+ 常驻通知也可手动滑掉），代价是应用退到后台后不再保证收取消息。\n\n修复：**断开长连接即时同步与心跳**。本机点「断开」后通过 `/link/paused` 立刻通知对端（失败仍由心跳兜底）；入站/出站长连接统一每 30 秒 Ping、连续 3 次失联判断开并在结束时发送 Close 帧，缩短对端状态延迟，避免断开后新请求被旧链路阻挡。\n\n修复：**剪贴板跨端互通**。桌面（Windows/macOS/Linux）与安卓端统一原生剪贴板读写，修复手机在 OrbDrop 界面内复制或接收剪贴板不生效、图片过大或透明通道处理不当的问题；剪贴板入口图标重新绘制，并与长连接状态胶囊高度对齐。\n\n修复：**macOS 体验与构建兼容**。macOS 上 `⌘W`/关闭窗口改为隐藏到托盘（不再销毁主窗口）；桌面构建目标显式设为 Safari 15.4，覆盖 macOS 11/12 的旧 WKWebView；macOS 通用包加入中文 `InfoPlist.strings`。\n\n工程：**全平台发版门禁**。`release.mjs` 在正式发布时强制要求 `--macos-zip` 与 `--macos-dmg`，并回读校验 `windows-x86_64` / `macos-universal` / `android.universal` / `android.arm64-v8a` 四个档位；官网发布数据同步补上 macOS DMG 信息，避免再漏发 macOS。",
-  "pubDate": "2026-12-25T10:26:41Z",
+  "version": "0.4.3",
+  "versionCode": 4003,
+  "notes": "新增：**Linux 桌面端（x86_64）**。v0.4.3 起 OrbDrop 同时发布 Windows、macOS、Linux 与 Android：Linux 提供 `OrbDrop_0.4.3_linux_x86_64.AppImage`（单文件绿色版，支持应用内自更新）与 `OrbDrop_0.4.3_linux_x86_64.deb`（Debian / Ubuntu 首次安装，需手动重装升级）；产物基于 Ubuntu 22.04 / glibc 2.35 构建，需要系统已安装 WebKitGTK 4.1（Ubuntu 22.04+）。Linux 桌面端提供透明置顶悬浮窗/面板、AppIndicator 托盘、XDG 开机自启、X11 全局显隐快捷键、GTK 原生拖出、对端文件稳定工作副本与自动写回、剪贴板同步，并与 Windows / macOS / Android 共用同一套 Rust 核心与协议。\n\n已知限制：推荐在 X11 或 XWayland 会话下使用（纯 Wayland 的窗口定位与全局快捷键受合成器限制）；GNOME 需启用 AppIndicator 扩展才能显示托盘图标；暂不支持 Beyond Compare 与 Windows 防火墙 UI；`.deb` 安装版本不支持应用内自更新，需下载新版 `.deb` 重新安装。\n\n官网与文档同步补充 Linux 下载入口及 Linux 桌面端说明（`docs/linux.md`）。",
+  "pubDate": "2026-12-28T03:27:42Z",
   "desktop": {
     "windows-x86_64": {
-      "size": 21480448,
-      "sha256": "569c89d0c747b18db4c1f232b51cbe214324fe038138d9f944b63550767fb114",
-      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NHVWeTVqODcrekNWZDA1NWFoR1E4T1VwempTY0N6cDFaZ2ZtTFUvdXA5WG9CbWdqc0IyZFBiVUJqaTg0ZDVOWmpDNk9tMFIwNzZnQXJEb2QxbUNaNGdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTk0NDAxCWZpbGU6b3JiZHJvcC5leGUKNm1uUlFyZnhQNFNIaitTeE9LSmZENEpQRWhWK0tLOGkzVEU3Z2dJOUVYWXpWTXpKeUw4Vmg5RWVLYkFoOWR6ampib24wU1pkNXRPVXpPdjM5Wnc1Qnc9PQo=",
+      "size": 21506560,
+      "sha256": "845fdc70f72cbf7c55589e1b821014890e2988b77f8ec4875046596ffecbcaed",
+      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NGdURkpSWDJGRE1wYmM0MEdXeTlCSjJGYXZqdWlCVHkrbjRqL3l3S2ZPMEdDRjZaMys1M2RwcEZGMG9hMjQvZUh6ZUVYWE9NVlZFZ01EYlBhN3VLZndRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NDI4NDYxCWZpbGU6b3JiZHJvcC5leGUKdVlEVnhNYkp5WWZCUE5EZlRrUUR6NGpNRDNramlrS0w2K3Nmc3ZEOWZmVkptcnk5RFNIdyt5WGQ5MHRVNFd6ZVZ3WUFuUXBPbm9IK1RQNHRLZWUyQkE9PQo=",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.2/OrbDrop_0.4.2_windows_x64.exe",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.2/OrbDrop_0.4.2_windows_x64.exe"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.3/OrbDrop_0.4.3_windows_x64.exe",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.3/OrbDrop_0.4.3_windows_x64.exe"
       ]
     },
     "macos-universal": {
-      "size": 18154357,
-      "sha256": "587b29430526e4f324fe0d6ed6df0de3ac0b04b699653430fd13e41adf0eae16",
-      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NG5WWFFFZlZ1cmdmczJlVXRJWVd0UVhFYTZYQThmSXRIeGhaMHBBajhUWnZhM1ZNTnNRdlAxdkVtcHR4V0Uxb09ibnVRaGsrU1NJYVlrSzM3OVE1ZXdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTk0NDAxCWZpbGU6T3JiRHJvcF8wLjQuMl9tYWNvc191bml2ZXJzYWwuYXBwLnppcAp6emEyME9uam10MTA2THlUTGV4aWdvc3NPK2YwM1Y4SGIrTFpnSDRWRlE1ZG5aNHJxKzV1V3pvck9BalpnSDNnWmo5ekMxekFuRHkyVHBudG5aZnVEdz09Cg==",
+      "size": 18110902,
+      "sha256": "f7c36f876378a99655b8dc24abeda0388c804a6b3531fae514b10e8819efc1c2",
+      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NG9XdVhtTVZlUlpsM212enJQcnlxUWNGUjNreFhoOUE3QWJEQ29kRnNNUmtVc3NWVmdlczMrSU9DeTlaWmYyUzNwQ21EWVhxbXJqbjJTRFFhNDIyRXd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NDI4NDYxCWZpbGU6T3JiRHJvcF8wLjQuM19tYWNvc191bml2ZXJzYWwuYXBwLnppcAppMzdZZUJJZjN6Y2YxcW5NTDk5SldtK2RYb2RFaTNJa1RuMDQyUUV5bEZOYzdtY2JmMElaL1E2WVdGZDlMM0ZmTzUweURrRGQrTC9uMmI5Titnb0tCQT09Cg==",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.2/OrbDrop_0.4.2_macos_universal.app.zip",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.2/OrbDrop_0.4.2_macos_universal.app.zip"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.3/OrbDrop_0.4.3_macos_universal.app.zip",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.3/OrbDrop_0.4.3_macos_universal.app.zip"
+      ]
+    },
+    "linux-x86_64": {
+      "size": 88164856,
+      "sha256": "f11dcafd0f5c90e6420368ddabaf4f4b8b451939d5c8ca93366392f3abc76f40",
+      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NG90SGFJdHQ3ajBtZEdGdnVqc3hENXc0TUR2dytsbnBROElxMlVhUTdWTkhRTUdrUUw3TDQvd0R1V3RZaW1TQkxEVS90RDhyUWpXV0RXOHFXblRMd1FZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NDI4NDYyCWZpbGU6T3JiRHJvcF8wLjQuM19saW51eF94ODZfNjQuQXBwSW1hZ2UKN0UrU1p2UlhjRGFYUXArWUVsTXFqWkk0amM4USsvMEJiUUczaHdmbEZpV01GMjZBZmo1Y21IdkJjeDR2azJzdDEwdUoxejFCK3BiSHFGbG05NXRpQmc9PQo=",
+      "mirrors": [
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.3/OrbDrop_0.4.3_linux_x86_64.AppImage",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.3/OrbDrop_0.4.3_linux_x86_64.AppImage"
       ]
     }
   },
   "android": {
     "universal": {
-      "size": 36085679,
-      "sha256": "9f77b2e830b7f0584f61d4641fa946b9a8d120999309998c41633b280c7642b3",
+      "size": 36087727,
+      "sha256": "6beaf3f09d93feebed48c16da2226d712e65fd044d93cb29c733b89653431596",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.2/OrbDrop_0.4.2_android_universal.apk",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.2/OrbDrop_0.4.2_android_universal.apk"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.3/OrbDrop_0.4.3_android_universal.apk",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.3/OrbDrop_0.4.3_android_universal.apk"
       ]
     },
     "arm64-v8a": {
-      "size": 10886891,
-      "sha256": "97eb5742121285a2d285e351b516a3f1c3b45f34a9982f225d09df75d6b20835",
+      "size": 10887463,
+      "sha256": "097195e799d0581fc0caec45c8f3ee28beaae95349f4aa50b66d7f44ca323ab6",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.2/OrbDrop_0.4.2_android_arm64.apk",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.2/OrbDrop_0.4.2_android_arm64.apk"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.3/OrbDrop_0.4.3_android_arm64.apk",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.3/OrbDrop_0.4.3_android_arm64.apk"
       ]
     }
   }
