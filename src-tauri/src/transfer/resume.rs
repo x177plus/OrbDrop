@@ -78,6 +78,15 @@ pub struct PendingInbound {
     /// 发送方这次选了几项（>1 = 多选合并成的一条推送）。
     #[serde(default = "one_item")]
     pub count: u32,
+    /// 是不是实况照片（Live Photo）；续传重建邀请时不能丢。老记录没有这个键 = false。
+    #[serde(default)]
+    pub live: bool,
+    /// 这批文件属于哪个群聊；续传重建邀请时不能丢。老记录没有这个键 = 空串。
+    #[serde(default)]
+    pub group_id: String,
+    /// 这批文件的引用回复快照；续传重建邀请时不能丢。老记录没有这个键 = None。
+    #[serde(default)]
+    pub quote: Option<crate::chat::ChatQuote>,
     pub files: Vec<PendingFile>,
     /// 对端声明的能力位：重启后要按**同一套**协议续（`stream1` 走新数据面，否则老那一套）。
     #[serde(default)]
@@ -546,7 +555,7 @@ fn scrub(raw: &str) -> String {
 /// 200 而不是 255：Linux 上单个名字的上限是 255 **字节**（中文一个字三字节），而这个名字
 /// 到了对端还要先变成 `<名字>.orbdrop-part`（13 字节，见 `stream::part_name`）、同名时再插
 /// 一个 ` (2)`（见 `transfer::dedupe_name`）—— 卡着 255 写，最后那一步就会 ENAMETOOLONG。
-const MAX_FILE_NAME_BYTES: usize = 200;
+pub(crate) const MAX_FILE_NAME_BYTES: usize = 200;
 
 /// 把一个**外来的**名字净化成"两端都能吃"的形状（F-119）。
 ///
@@ -1223,6 +1232,9 @@ mod pending_tests {
             size: 24,
             is_dir: true,
             count: 2,
+            live: false,
+            group_id: String::new(),
+            quote: None,
             files: vec![
                 PendingFile {
                     path: "a.bin".into(),

@@ -11,18 +11,25 @@
   import * as api from "$lib/api";
   import {
     adoptDomImages,
-    applyComposer,
     captureCaret,
+    composerIsComposing,
+    composerTargetAlive,
+    createAdoptionGate,
+    type ComposerTarget,
+    type CompositionInputLike,
     imageFiles,
     insertImagePicks,
     insertImages,
-    isImageName,
+    isImageFileMsg,
+    isStaleCompositionInput,
     noteComposition,
     paintWhenNotComposing,
+    resetComposition,
     restoreCaret,
-    serializeComposer,
     setCaretEnd,
+    toggleLiveSendChip,
   } from "$lib/composer";
+  import { createComposerDraftController } from "$lib/composerDraft";
   import ImagePreview from "$lib/components/ImagePreview.svelte";
   import ImageViewer from "$lib/components/ImageViewer.svelte";
   import { centerInScroller, resolveJumpPin, unreadDividerInView } from "$lib/scroll";
@@ -122,8 +129,12 @@
   let trackedTail = "";
   let pinnedThread = "";
   let inputEl = $state<HTMLDivElement | null>(null);
+  /** 输入区代际：会话切换 / 输入框重建时递增，旧发送回调与旧输入事件不得碰新会话 DOM。 */
+  let composerEpoch = 0;
   /** 输入行右侧那颗「＋」展开的发送方式菜单。 */
   let attachOpen = $state(false);
+  /** 发送中闸门：回车自动重复/快速双击不会把同一份草稿发两遍。 */
+  let sending = $state(false);
   /** 「表情」底板（收藏 / 添加 / 管理）是否开着；与「＋」菜单互斥。 */
   let stickerPanelOpen = $state(false);
   /** 输入法组合中：组合期间不查表情，避免把拼音当 query。 */
@@ -157,8 +168,26 @@
   let handledJumpSerial = 0;
   /** 跳转滚动序号：旧的平滑滚动收尾不能覆盖新一次跳转的吸底状态。 */
   let jumpScrollSeq = 0;
-  /** 正在认领输入法剪贴板塞进输入框的图（见 `composer.adoptDomImages`）—— 挡住重入。 */
-  let adopting = false;
+  /**
+   * 正在认领输入法剪贴板塞进输入框的图（见 `composer.adoptDomImages`）—— 挡住重入。
+   * 按「会话键 + 输入元素 + 代际」绑定，跨会话并发 `input` 互不阻塞。
+   */
+  const adoptGate = createAdoptionGate();
+  const draftCtl = createComposerDraftController({
+    store: {
+      versionOf: (key) => chat.draftVersionOf(key),
+      segsOf: (key) => chat.draftSegsOf(key),
+      restoreOf: (key) => chat.draftRestoreOf(key),
+      setSegs: (key, segs) => chat.setDraftSegs(key, segs),
+    },
+    currentKey: () => convoKey,
+    currentEl: () => inputEl,
+    currentEpoch: () => composerEpoch,
+    isComposing: (target) => composing || composerIsComposing(target.el, target),
+    isBusy: (target) => adoptGate.isBusy(target),
+    markEmpty: () => markEmpty(),
+    restoreCaret: (el) => restoreComposerCaret(el),
+  });
 
   /** 输入区里有没有值得发的东西（文字或图，见 `lib/composer.ts`）。 */
   const canSend = $derived(chat.draftHasContent(convoKey));
@@ -290,7 +319,7 @@
    * 同一份名单）。文件夹不是；认不出来的扩展名也不是（那种气泡还是老样式）。
    */
   function isImageMsg(item: ChatItem): boolean {
-    return item.kind === "file" && !item.isDir && isImageName(item.name);
+    return isImageFileMsg(item);
   }
 
   /** 一条消息的显示名：文件消息与图片消息都有 `name`，都没有时写「图片」。 */
@@ -339,20 +368,41 @@
    * 这里只管界面上的两件事：把输入区重画成 store 里剩下的那几段，以及报结果。
    */
   async function send(): Promise<void> {
+    if (sending) return;
     // 回车/发送键落在「＋」菜单还开着的时候（硬件键盘可以不经过遮罩）：发消息就把菜单收掉。
     if (attachOpen) closeAttach();
     stickers.clearSuggestions();
     stickerTextActive = false;
+    sending = true;
+    const key = convoKey;
+    const el = inputEl;
+    const target: ComposerTarget | null = el ? { key, el, epoch: composerEpoch } : null;
     try {
-      const res = await (localSendThread
-        ? chat.sendLocalSendComposer(convoKey)
-        : chat.sendComposer(convoKey));
-      const el = inputEl;
-      if (el) {
-        applyComposer(el, chat.draftSegsOf(convoKey));
-        markEmpty();
-        el.focus();
-        setCaretEnd(el);
+      const before = chat.draftSegsOf(key);
+      const pending = localSendThread
+        ? chat.sendLocalSendComposer(key)
+        : chat.sendComposer(key);
+      // sendComposer 同步把本次分段/引用从草稿移出（提交分离）：立即重画输入区，发送期间
+      // 用户输入的是全新草稿。
+      const committed = chat.draftSegsOf(key) !== before;
+      if (
+        committed &&
+        target &&
+        composerTargetAlive(target, convoKey, inputEl, composerEpoch)
+      ) {
+        draftCtl.paintCurrent();
+        target.el.focus();
+        setCaretEnd(target.el);
+      }
+      const res = await pending;
+      // 只有仍停在本会话、同一代输入区时才触发失败恢复合入；切换会话后旧回调不碰新 DOM
+      // （用户切回原会话时由草稿外部版本通知 + 会话切换重画加载最新草稿）。
+      if (
+        res?.failed &&
+        target &&
+        composerTargetAlive(target, convoKey, inputEl, composerEpoch)
+      ) {
+        draftCtl.applyExternalDraft(target, chat.draftVersionOf(key));
       }
       if (!res) return;
       if (res.failed) {
@@ -370,6 +420,8 @@
       if (res.images && !res.texts) store.toast(t("已发送 {n} 张图片", { n: res.images }), "file");
     } catch (e) {
       store.failed(t("发送"), e);
+    } finally {
+      sending = false;
     }
   }
 
@@ -387,14 +439,6 @@
     if (el) el.dataset.empty = chat.draftHasContent(convoKey) ? "0" : "1";
   }
 
-  /** 把输入区里此刻的样子存成草稿（每次 `input` 之后、认领完图之后都要叫一次）。 */
-  function syncDraft(): void {
-    const el = inputEl;
-    if (!el) return;
-    chat.setDraftSegs(convoKey, serializeComposer(el));
-    markEmpty();
-  }
-
   /**
    * `input`：**手机这条路上，图就是从这儿进来的** —— 输入法剪贴板往输入框里插图时不会走
    * `paste` 事件，它是直接往 `contenteditable` 里插一个 `<img>`（`content://` / `data:` /
@@ -403,19 +447,50 @@
    * 光标位置也在这里照看：认领会替换掉那个节点，替换完把光标放回它后面 —— 不然用户接着打的
    * 字会跑到框首去（图前那一段文字就废了）。
    */
-  async function onInput(): Promise<void> {
+  async function onInput(ev?: Event): Promise<void> {
     endStickerHover();
     if (attachOpen) closeAttach();
     const el = inputEl;
-    if (!el || adopting) return;
-    adopting = true;
-    try {
-      if (await adoptDomImages(el, (msg) => store.toast(msg, "x"))) setCaretEnd(el);
-    } finally {
-      adopting = false;
+    if (!el) return;
+    const target: ComposerTarget = { key: convoKey, el, epoch: composerEpoch };
+    if (isStaleCompositionInput(el, target, ev as CompositionInputLike | undefined)) {
+      // 旧会话组合尾部的 input：拒绝写入新会话 DOM/草稿；当前目标未被占用时按草稿重画恢复。
+      if (composerTargetAlive(target, convoKey, inputEl, composerEpoch) && !adoptGate.isBusy(target)) {
+        paintWhenNotComposing(el, paintComposer, target);
+      }
+      return;
     }
-    syncDraft();
+    if (!adoptGate.begin(target)) {
+      adoptGate.noteInput(target); // 同一输入区认领中：记为待重扫，当前认领结束后循环认领
+      return;
+    }
+    let adopted = false;
+    try {
+      adopted = await adoptDomImages(
+        el,
+        (msg) => store.toast(msg, "x"),
+        () => composerTargetAlive(target, convoKey, inputEl, composerEpoch),
+        { takePendingInput: () => adoptGate.takePendingInput(target) },
+      );
+    } finally {
+      adoptGate.end(target);
+    }
+    if (!composerTargetAlive(target, convoKey, inputEl, composerEpoch)) return;
+    if (adopted) setCaretEnd(el);
+    draftCtl.finishAfterWork(target);
     scheduleStickerSuggest();
+  }
+
+  /** 点图片芯片上的 LIVE 徽标：只切换这一张是否发送实况，并同步草稿。 */
+  function onComposerClick(e: MouseEvent): void {
+    const target = e.target as HTMLElement | null;
+    const btn = target?.closest?.(".cx-live");
+    const el = inputEl;
+    if (!btn || !el || !el.contains(btn)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (toggleLiveSendChip(btn) === null) return;
+    draftCtl.syncDraft({ key: convoKey, el, epoch: composerEpoch });
   }
 
   /** `Ctrl+V` / 长按粘贴里带图时（浏览器那条路给的是字节，安卓给的多半是 `<img>`）：两条都认。 */
@@ -424,10 +499,22 @@
     if (!el) return;
     const files = imageFiles(e.clipboardData);
     if (!files.length) return; // 纯文字：交给默认粘贴，`input` 会同步草稿
+    const target: ComposerTarget = { key: convoKey, el, epoch: composerEpoch };
     e.preventDefault();
-    void insertImages(el, files, (msg) => store.toast(msg, "x")).then((ok) => {
-      if (ok) syncDraft();
-    });
+    adoptGate.beginWork(target);
+    void (async () => {
+      try {
+        await insertImages(el, files, (msg) => store.toast(msg, "x"), {
+          alive: () => composerTargetAlive(target, convoKey, inputEl, composerEpoch),
+        });
+      } catch (e) {
+        if (composerTargetAlive(target, convoKey, inputEl, composerEpoch)) store.toast(String(e), "x");
+      } finally {
+        adoptGate.endWork(target);
+      }
+      if (!composerTargetAlive(target, convoKey, inputEl, composerEpoch)) return;
+      draftCtl.finishAfterWork(target);
+    })();
   }
 
   /**
@@ -895,7 +982,7 @@
     // 长按不选字（`mobile.css` 关掉了系统选字）：引用的是整条消息；LocalSend 不支持引用。
     const quote = localSendThread ? null : chat.quoteOf(item);
     const sticker =
-      item.path && (item.kind === "file" ? isImageName(item.name) : item.image)
+      item.path && (item.kind === "file" ? isImageFileMsg(item) : item.image)
         ? { path: item.path, name: item.name ?? "" }
         : null;
     const resend = item.kind === "file" && chat.canResendFile(item) ? item : null;
@@ -1208,6 +1295,7 @@
     const el = inputEl;
     const key = convoKey;
     if (!el) return;
+    resetComposition(el);
     if (composerBound && composerConvoKey !== key) {
       // 一张已经不属于这条会话的图不该还挂在屏幕上；跳转高亮也跟着这条会话清掉。
       viewing = null;
@@ -1221,9 +1309,11 @@
       stickerPreview = null;
       composing = false;
     }
+    draftCtl.resetTarget();
     composerBound = true;
     composerConvoKey = key;
-    paintWhenNotComposing(el, paintComposer);
+    composerEpoch += 1;
+    paintWhenNotComposing(el, paintComposer, { key, el, epoch: composerEpoch });
   });
 
   /** 把这条会话的草稿重画进输入区（现读当前键：推迟的那一趟晚一帧，可能已经换了会话）。 */
@@ -1231,16 +1321,44 @@
     const el = inputEl;
     if (!el) return;
     untrack(() => {
-      applyComposer(el, chat.draftSegsOf(convoKey));
-      markEmpty();
+      draftCtl.paintCurrent();
     });
   }
 
+  /** 外部草稿合入后把光标送回输入区（仅在焦点本来就在输入区时抢回，避免打扰其它控件）。 */
+  function restoreComposerCaret(el: HTMLElement): void {
+    const active = document.activeElement;
+    if (active === el || (active !== null && el.contains(active))) el.focus();
+    setCaretEnd(el);
+  }
+
+  // 草稿外部变更（发送失败恢复等）按会话键版本通知：同会话活跃输入区消费并同步 DOM，
+  // 组合/认领/插图期间延迟；UI 自己的输入不递增版本，因此常规输入不会被重画/丢光标。
+  $effect(() => {
+    const el = inputEl;
+    const key = convoKey;
+    const ver = key ? chat.draftVersionOf(key) : 0;
+    if (!el || !key) return;
+    untrack(() => draftCtl.applyExternalDraft({ key, el, epoch: composerEpoch }, ver));
+  });
+
   /** 输入法组合开始 / 结束：组合期间不许重画输入区（见 `composer.noteComposition`）。 */
   function onComposition(start: boolean): void {
-    composing = start;
-    if (inputEl) noteComposition(inputEl, start);
-    if (!start) scheduleStickerSuggest();
+    const el = inputEl;
+    const target: ComposerTarget | null = el ? { key: convoKey, el, epoch: composerEpoch } : null;
+    if (!el || !target) {
+      composing = false;
+      return;
+    }
+    const applies = noteComposition(el, start, target);
+    if (start) {
+      if (applies) composing = true;
+      return;
+    }
+    if (applies) {
+      composing = false;
+      scheduleStickerSuggest();
+    }
   }
 
   /** 输入框里的纯文字（联想 query）：图片节点不参与；换行折成空格。 */
@@ -1287,12 +1405,25 @@
     if (!picks || picks.length === 0) return;
     const range = savedAttachRange;
     savedAttachRange = null;
+    const target: ComposerTarget = { key: convoKey, el, epoch: composerEpoch };
+    const alive = () => composerTargetAlive(target, convoKey, inputEl, composerEpoch);
     void (async () => {
-      // 打开菜单那一刻的光标：系统选择器回来时选区已经不在框里，先恢复再插。
-      restoreCaret(el, range);
-      const ok = await insertImagePicks(el, picks, (msg) => store.toast(msg, "x"));
-      if (!ok) return;
-      syncDraft();
+      // 探测/预览先异步准备；恢复光标与写入 DOM 只在 alive 校验通过后同步发生，期间切走
+      // 会话则丢弃结果并回收预览 URL，不写进另一条会话的输入框。
+      if (!alive()) return;
+      adoptGate.beginWork(target);
+      try {
+        await insertImagePicks(el, picks, (msg) => store.toast(msg, "x"), {
+          alive,
+          beforeInsert: () => restoreCaret(el, range),
+        });
+      } catch (e) {
+        if (alive()) store.toast(String(e), "x");
+      } finally {
+        adoptGate.endWork(target);
+      }
+      if (!alive()) return;
+      draftCtl.finishAfterWork(target);
       el.focus();
     })();
   });
@@ -1328,7 +1459,7 @@
 {#snippet fileBub(item: ChatItem & { kind: "file" })}
   <span class="fio"><FileIcon name={item.name} isDir={item.isDir} size="calc(18 * var(--u))" /></span>
   <span class="fmain">
-    <span class="fname">{item.name}</span>
+    <span class="fname">{#if item.live}<span class="live-badge" title={t("实况照片")}><Icon name="livephoto" /></span>{/if}{item.name}</span>
     <span class="fsize" class:num={!!item.size}>{item.size || t("文件")}</span>
     {#if fileStatus(item)}
       <span class="fstat">
@@ -1500,7 +1631,7 @@
         <div class="inv-head">
           <FileIcon name={item.name} isDir={item.isDir} size="calc(26 * var(--u))" />
           <span class="cv-main">
-            <span class="fname">{item.name}</span>
+            <span class="fname">{#if item.live}<span class="live-badge" title={t("实况照片")}><Icon name="livephoto" /></span>{/if}{item.name}</span>
             <span class="fmeta" class:num={!!item.size}>{item.size || t("文件")}</span>
           </span>
         </div>
@@ -1534,6 +1665,7 @@
         {/if}
         {#if quote}
           {@const quoteImg = chat.quoteImagePath(quote, items)}
+          {@const quoteLive = chat.quoteImageLive(quote, items)}
           <!-- 引用与消息是两个独立气泡；设备名在引用框左侧外面，不占引用框高度。 -->
           <div class="chat-quote">
             <span
@@ -1553,7 +1685,7 @@
                 <!-- 引用的是图片消息：框里直接摊开那张图，尺寸与消息里那张图同一档
                      （`ImagePreview` 默认最大 168px；读不出来/被裁剪时退回文字快照）。
                      点图仍是「跳到原消息」—— 整块本来就是一个按钮，不另起嵌套按钮。 -->
-                <ImagePreview path={quoteImg} label={quote.text} onlayout={onImageLayout}>
+                <ImagePreview path={quoteImg} label={quote.text} live={quoteLive} onlayout={onImageLayout}>
                   <span class="cq-text">{quote.text}</span>
                 </ImagePreview>
               {:else}
@@ -1570,16 +1702,29 @@
             {@const stoppable = item.fromMe && chat.outgoingStoppable(item, mode === "direct" ? participants[0] : "")}
             {#if item.path && isImageMsg(item)}
               <!-- 一张图：气泡里摊开看它一眼（点开是大图）。读不出来退回原来那条文件行；
-                   还在发送时右侧那颗停止圆环留在图外面。 -->
+                   还在发送时右侧那颗停止圆环留在图外面。另类 Live 文件（无常规图片扩展名）
+                   同样进这个分支；静态主图失败时 Live 仍提供进入应用内查看器的入口（可播放
+                   追加 MP4），非 Live 普通文件保持系统程序打开。 -->
               <span class="fbub-row">
                 <ImagePreview
                   path={item.path}
                   label={item.name}
+                  live={item.kind === "file" && item.live}
                   flush
                   onopen={() => (viewing = item)}
                   onlayout={onImageLayout}
                 >
-                  <button class="fbub is-open" type="button" onclick={() => void openFile(item)}>
+                  <button
+                    class="fbub is-open"
+                    type="button"
+                    title={item.kind === "file" && item.live
+                      ? t("看大图：{label}", { label: item.name })
+                      : undefined}
+                    onclick={() => {
+                      if (item.kind === "file" && item.live) viewing = item;
+                      else void openFile(item);
+                    }}
+                  >
                     {@render fileBub(item)}
                   </button>
                 </ImagePreview>
@@ -1758,6 +1903,7 @@
     {@const draftAuthor = chat.quoteDraftAuthorOf(draftQuote)}
     {@const draftName = chat.shortQuoteName(draftAuthor)}
     {@const draftImg = chat.quoteImagePath(draftQuote, items)}
+    {@const draftLive = chat.quoteImageLive(draftQuote, items)}
     <!-- 输入行上方的引用预览：设备名在灰度框左侧外面，与消息里的两个气泡同一套排法。 -->
     <div class="chat-quote-draft" role="note">
       <span
@@ -1768,7 +1914,7 @@
       >{draftName.text}</span>
       <div class="cqd-box" class:cq-image={draftImg}>
         {#if draftImg}
-          <ImagePreview path={draftImg} label={draftQuote.text} onlayout={onImageLayout}>
+          <ImagePreview path={draftImg} label={draftQuote.text} live={draftLive} onlayout={onImageLayout}>
             <span class="cqd-text">{draftQuote.text}</span>
           </ImagePreview>
         {:else}
@@ -1795,6 +1941,7 @@
   >
   <div
     class="cinput cx"
+    class:ls={localSendThread}
     contenteditable="true"
     role="textbox"
     tabindex="0"
@@ -1812,7 +1959,11 @@
         ? t("输入群消息")
         : t("发送消息")}
     bind:this={inputEl}
-    oninput={() => void onInput()}
+    oninput={(e) => void onInput(e)}
+    onclick={onComposerClick}
+    onmousedown={(e) => {
+      if ((e.target as HTMLElement | null)?.closest?.(".cx-live")) e.preventDefault();
+    }}
     oncompositionstart={() => onComposition(true)}
     oncompositionend={() => onComposition(false)}
     onpaste={onPaste}
@@ -1927,6 +2078,7 @@
   <ImageViewer
     path={viewing.path}
     name={msgName(viewing)}
+    live={viewing.kind === "file" && viewing.live}
     onclose={() => (viewing = null)}
     onsave={saveViewing}
     onopenfile={() => {

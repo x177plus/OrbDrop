@@ -4822,6 +4822,24 @@ fn ts_fresh(ts: u64) -> bool {
     ts != 0 && now_ms().abs_diff(ts) <= SYNC_PROOF_SKEW_MS
 }
 
+/// 群文件邀请/排队重投前的归属校验：群存在、本机仍在群内、且 `other_id`（接收端是发送方，
+/// 发送端离线队列重投时是目标设备）是当前名册成员。
+///
+/// 可信来源是本机 `GroupStore` 里已落盘/验签的名册状态，不信任远端报文里自称的成员或群；
+/// 校验不通过调用方一律把 `group_id` 清空（降级为普通设备会话），不把文件写进群聊天线。
+pub fn group_membership_ok(state: &AppState, group_id: &str, other_id: &str) -> bool {
+    let group_id = group_id.trim();
+    let other_id = other_id.trim();
+    if group_id.is_empty() || other_id.is_empty() {
+        return false;
+    }
+    let own_id = state.config.lock().device_id.clone();
+    if own_id.is_empty() || own_id == other_id {
+        return false;
+    }
+    state.groups.is_member(group_id, &own_id) && state.groups.is_member(group_id, other_id)
+}
+
 /// 本机眼里这台设备有没有资格参与补拉：已配对（token）或成员公钥已经绑在名册里。
 ///
 /// 注意这里不要求公钥已 `attested`：TOFU 绑上的公钥仍可用于补拉（与群消息同一档信任），
@@ -7614,6 +7632,8 @@ mod tests {
             bytes: 0,
             path: actual_path.clone(),
             count: 0,
+            live: false,
+            quote: None,
         };
         state.chat.set_files(
             "a",

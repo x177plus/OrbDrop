@@ -15,6 +15,8 @@
 //! 析构删掉；`prepare_open`（两端的「用系统程序打开」）必须把副本留在缓存里 —— 系统程序
 //! 可能在我们返回之后才去读它。
 
+#[cfg(any(mobile, test))]
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -42,6 +44,216 @@ impl Drop for PreparedExport {
     }
 }
 
+/// 临时文件名必须是不带目录的单一文件名（`replace_bytes` / 转换副本的入参可能来自外部）。
+#[cfg(any(mobile, test))]
+fn validate_export_file_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.contains('\0')
+        || name.contains('/')
+        || name.contains('\\')
+        || name.chars().any(|c| c.is_control())
+    {
+        return Err("临时文件名必须是不带目录的单一文件名".to_string());
+    }
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(()),
+        _ => Err("临时文件名必须是不带目录的单一文件名".to_string()),
+    }
+}
+
+/// 把字节写到 `temp_root` 下独立临时目录的一份 `<name>`，返回 `(路径, 名字, 临时目录)`。
+#[cfg(any(mobile, test))]
+fn write_export_copy(
+    name: &str,
+    bytes: &[u8],
+    temp_root: &Path,
+) -> Result<(PathBuf, String, PathBuf), String> {
+    validate_export_file_name(name)?;
+    let dir = temp_root.join(format!("orbdrop-export-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建临时目录失败：{e}"))?;
+    let path = dir.join(name);
+    if let Err(e) = std::fs::write(&path, bytes) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("写临时文件失败：{e}"));
+    }
+    Ok((path, name.to_string(), dir))
+}
+
+#[cfg(any(mobile, test))]
+impl PreparedExport {
+    /// 把准备结果换成另一份字节（例如接收端实况转换后的 Motion Photo 容器），并改用新显示名。
+    ///
+    /// 新文件落到 `temp_root` 下独立的临时目录（随本结构析构删除，且仍在 `AppFiles` 认的
+    /// `dataDir/OrbDrop` 子树里）；失败时保持原来的路径/名字不动，调用方可以安全回退原文件。
+    /// `name` 必须是单一文件名（不带目录分隔符）。
+    #[allow(dead_code)]
+    pub fn replace_bytes(
+        &mut self,
+        name: String,
+        bytes: &[u8],
+        temp_root: &Path,
+    ) -> Result<(), String> {
+        let (path, name, dir) = write_export_copy(&name, bytes, temp_root)?;
+        if let Some(old) = self.cleanup.take() {
+            let _ = std::fs::remove_dir_all(old);
+        }
+        self.path = path;
+        self.name = name;
+        self.cleanup = Some(dir);
+        Ok(())
+    }
+
+    /// 生成一份**独立**的转换副本（例如 Live 转换为 `_MP.jpg`），保留原 `PreparedExport`
+    /// 的路径/名字/临时目录不动。保存副本失败时可以安全回退保存原文件，不会丢原内容，
+    /// 也不会重复发布：两份各自随自身析构清理。
+    pub fn with_replaced_bytes(
+        &self,
+        name: String,
+        bytes: &[u8],
+        temp_root: &Path,
+    ) -> Result<PreparedExport, String> {
+        let (path, name, dir) = write_export_copy(&name, bytes, temp_root)?;
+        Ok(PreparedExport {
+            path,
+            name,
+            cleanup: Some(dir),
+        })
+    }
+}
+
+/// Rust 侧原始文件归属校验（与 Kotlin `AppFiles.requireOwned` 同口径）：canonical 化后必须
+/// 落在应用数据根（Android `<dataDir>/OrbDrop`，即 `config::data_dir()`）或缓存目录之下。
+/// 解封装/转换/读取原文件前先过这一道，拒绝任意路径被复制进共享存储。
+#[cfg(any(mobile, test))]
+pub fn ensure_owned_source(
+    source: &Path,
+    data_root: &Path,
+    cache_root: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let canonical = std::fs::canonicalize(source)
+        .map_err(|e| format!("读不到这份文件：{e}"))?;
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for root in std::iter::once(Some(data_root)).chain(std::iter::once(cache_root)).flatten() {
+        if let Ok(root) = std::fs::canonicalize(root) {
+            roots.push(root);
+        }
+    }
+    if roots.iter().any(|root| canonical.starts_with(root)) {
+        Ok(canonical)
+    } else {
+        Err(format!(
+            "只能保存应用私有目录里的文件：{}",
+            source.display()
+        ))
+    }
+}
+
+/// 转换副本发布状态（Kotlin `Invoke.reject(msg, code)` 的 `code`，经 Tauri `[CODE] - msg` 带回）。
+#[cfg(any(mobile, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LivePublishState {
+    /// 确定没有已发布条目（未插入 / 占位删除成功 / 保存前校验失败）→ 可安全回退原文件一次。
+    NotPublished,
+    /// 发布状态未知（删除失败 / 发布后 IPC 异常 / 缺 code 的未知插件错误）→ 不自动重试。
+    UnknownState,
+}
+
+#[cfg(any(mobile, test))]
+pub const ERR_CODE_NOT_PUBLISHED: &str = "NOT_PUBLISHED";
+#[cfg(any(mobile, test))]
+pub const ERR_CODE_UNKNOWN_STATE: &str = "UNKNOWN_STATE";
+
+/// 一次保存尝试的结构化失败：状态 + 给用户看的原因。
+#[cfg(any(mobile, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSaveError {
+    pub state: LivePublishState,
+    pub message: String,
+}
+
+#[cfg(any(mobile, test))]
+impl LiveSaveError {
+    pub fn not_published(message: impl Into<String>) -> Self {
+        Self {
+            state: LivePublishState::NotPublished,
+            message: message.into(),
+        }
+    }
+
+    pub fn unknown_state(message: impl Into<String>) -> Self {
+        Self {
+            state: LivePublishState::UnknownState,
+            message: message.into(),
+        }
+    }
+
+    /// 解析移动插件 reject 文本。Tauri 的 `ErrorResponse::Display` 形如 `[CODE] - message`
+    /// （无 code 时只有 message）；只把明确的 `NOT_PUBLISHED` 当作“确定未发布”，其余（含缺
+    /// code 的未知错误）保守按“状态未知”处理，宁可如实报错也不重复保存。
+    pub fn from_plugin_error(raw: &str) -> Self {
+        let strip = |rest: &str| {
+            rest.strip_prefix(" - ")
+                .or_else(|| rest.strip_prefix("- "))
+                .unwrap_or(rest)
+                .trim()
+                .to_string()
+        };
+        if let Some(rest) = raw.strip_prefix(&format!("[{ERR_CODE_NOT_PUBLISHED}]")) {
+            let message = strip(rest);
+            Self::not_published(if message.is_empty() {
+                "保存失败".to_string()
+            } else {
+                message
+            })
+        } else if let Some(rest) = raw.strip_prefix(&format!("[{ERR_CODE_UNKNOWN_STATE}]")) {
+            let message = strip(rest);
+            Self::unknown_state(if message.is_empty() {
+                "发布状态未知".to_string()
+            } else {
+                message
+            })
+        } else {
+            Self::unknown_state(if raw.trim().is_empty() {
+                "发布状态未知".to_string()
+            } else {
+                raw.trim().to_string()
+            })
+        }
+    }
+}
+
+/// 保存流程：只有转换副本**确定未发布**时才回退原文件再保存一次；状态未知时直接如实报错，
+/// 不再自动重试原文件（避免相册里出现重复条目）。没有转换副本时只尝试原文件。
+/// `attempt(true)` = 转换副本（live），`attempt(false)` = 原文件。
+#[cfg(any(mobile, test))]
+pub async fn save_with_live_fallback<T, F, Fut>(
+    converted_present: bool,
+    mut attempt: F,
+) -> Result<T, String>
+where
+    F: FnMut(bool) -> Fut,
+    Fut: Future<Output = Result<T, LiveSaveError>>,
+{
+    if !converted_present {
+        return attempt(false).await.map_err(|e| e.message);
+    }
+    match attempt(true).await {
+        Ok(value) => Ok(value),
+        Err(err) if err.state == LivePublishState::UnknownState => Err(format!(
+            "转换后的实况照片保存失败，发布状态未知，未自动重试原文件（避免重复保存）：{}",
+            err.message
+        )),
+        Err(err) => match attempt(false).await {
+            Ok(value) => Ok(value),
+            Err(original) => Err(format!(
+                "转换后的实况照片保存失败（{}）；回退保存原文件也失败（{}）",
+                err.message, original.message
+            )),
+        },
+    }
+}
+
 /// 看一眼这份文件该怎么交出去（见模块注释）。
 ///
 /// `requested` = 界面上的显示名（收件项的文件名 / 会话里那张图的名字）；缺省时退回路径自己的
@@ -58,13 +270,7 @@ pub fn prepare_export(
         let (ext, bytes) = crate::envelope::decode_if(&raw)?
             .ok_or_else(|| "这不是一份可保存的图片内容".to_string())?;
         let name = export_name(source, requested, Some(&ext));
-        let dir = temp_root.join(format!("orbdrop-export-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("建临时目录失败：{e}"))?;
-        let path = dir.join(&name);
-        if let Err(e) = std::fs::write(&path, &bytes) {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(format!("写临时文件失败：{e}"));
-        }
+        let (path, name, dir) = write_export_copy(&name, &bytes, temp_root)?;
         return Ok(PreparedExport {
             path,
             name,
@@ -356,6 +562,207 @@ mod tests {
         assert!(err.contains("图片"), "{err}");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "不能多出一份明文");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 转换结果替换进临时文件：新内容落到 `temp_root` 的新临时目录、旧临时目录被清掉，
+    /// 析构时新临时目录也清掉；失败时不破坏原来的准备结果。
+    #[test]
+    fn replace_bytes_swaps_to_a_cleaned_temp_file() {
+        let root = temp_root("replace");
+        fs::create_dir_all(&root).unwrap();
+        let blob = write_blob(&root, "m1", "jpg", b"ORIGINAL");
+        let mut prepared = prepare_export(&blob, Some("a.jpg"), &root).unwrap();
+        let old_dir = prepared.cleanup.clone().unwrap();
+
+        prepared
+            .replace_bytes("a_MP.jpg".to_string(), b"CONVERTED", &root)
+            .unwrap();
+        assert_eq!(prepared.name, "a_MP.jpg");
+        assert_eq!(fs::read(&prepared.path).unwrap(), b"CONVERTED");
+        assert!(prepared.path.starts_with(&root));
+        assert!(!old_dir.exists(), "替换后旧临时目录要清掉");
+        let new_dir = prepared.cleanup.clone().unwrap();
+        assert_ne!(new_dir, old_dir);
+
+        // 写失败（name 带目录分隔符到不存在的子目录）保留原结果。
+        let before_path = prepared.path.clone();
+        let before_name = prepared.name.clone();
+        let err = prepared
+            .replace_bytes("nested/x.jpg".to_string(), b"X", &root)
+            .unwrap_err();
+        assert!(err.contains("单一文件名"), "{err}");
+        assert_eq!(prepared.path, before_path);
+        assert_eq!(prepared.name, before_name);
+        assert_eq!(fs::read(&prepared.path).unwrap(), b"CONVERTED");
+
+        // 其它非单一文件名也一律拒绝（反斜杠、点目录、空名、控制字符）。
+        for bad in ["nested/x.jpg", "nested\\x.jpg", "..", "", "a\0b"] {
+            let err = prepared
+                .replace_bytes(bad.to_string(), b"X", &root)
+                .unwrap_err();
+            assert!(err.contains("单一文件名"), "{bad:?}: {err}");
+        }
+        assert_eq!(prepared.path, before_path);
+        assert_eq!(prepared.name, before_name);
+
+        drop(prepared);
+        assert!(!new_dir.exists(), "析构时新临时目录也要清掉");
+    }
+
+    /// 转换副本独立管理：保留原 `PreparedExport` 的路径/名字/原内容；副本析构只清自己的目录。
+    #[test]
+    fn with_replaced_bytes_keeps_original_prepared_intact() {
+        let root = temp_root("converted_copy");
+        fs::create_dir_all(&root).unwrap();
+        let blob = write_blob(&root, "m1", "jpg", b"ORIGINAL-BYTES");
+        let prepared = prepare_export(&blob, Some("a.jpg"), &root).unwrap();
+        let original_dir = prepared.cleanup.clone().unwrap();
+
+        let converted = prepared
+            .with_replaced_bytes("a_MP.jpg".to_string(), b"CONVERTED-BYTES", &root)
+            .unwrap();
+        assert_eq!(converted.name, "a_MP.jpg");
+        assert_eq!(fs::read(&converted.path).unwrap(), b"CONVERTED-BYTES");
+        assert_ne!(converted.path, prepared.path);
+        // 原文件仍是可用的原内容，没有被覆盖或清掉。
+        assert_eq!(prepared.name, "a.jpg");
+        assert_eq!(fs::read(&prepared.path).unwrap(), b"ORIGINAL-BYTES");
+        assert!(original_dir.exists());
+        let converted_dir = converted.cleanup.clone().unwrap();
+
+        drop(converted);
+        assert!(!converted_dir.exists(), "副本析构只清自己的临时目录");
+        assert!(original_dir.exists(), "原临时目录必须仍然保留");
+        assert_eq!(fs::read(&prepared.path).unwrap(), b"ORIGINAL-BYTES");
+        drop(prepared);
+        assert!(!original_dir.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 原始文件归属校验：只允许 dataDir/OrbDrop 与 cacheDir 之下（canonical 后比较）。
+    #[test]
+    fn ensure_owned_source_matches_kotlin_owned_roots() {
+        let root = temp_root("owned");
+        let data_root = root.join("data/OrbDrop");
+        let cache_root = root.join("cache");
+        let outside = root.join("outside");
+        fs::create_dir_all(data_root.join("received")).unwrap();
+        fs::create_dir_all(&cache_root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let in_data = data_root.join("received/a.jpg");
+        let in_cache = cache_root.join("paste/b.jpg");
+        let outside_file = outside.join("c.jpg");
+        fs::create_dir_all(in_cache.parent().unwrap()).unwrap();
+        fs::write(&in_data, b"A").unwrap();
+        fs::write(&in_cache, b"B").unwrap();
+        fs::write(&outside_file, b"C").unwrap();
+
+        assert!(ensure_owned_source(&in_data, &data_root, Some(&cache_root)).is_ok());
+        assert!(ensure_owned_source(&in_cache, &data_root, Some(&cache_root)).is_ok());
+        // 没有 cacheRoot 时缓存目录里的文件也应被拒。
+        assert!(ensure_owned_source(&in_cache, &data_root, None).is_err());
+        let err = ensure_owned_source(&outside_file, &data_root, Some(&cache_root)).unwrap_err();
+        assert!(err.contains("应用私有目录"), "{err}");
+        // 词法上看起来在 data_root 下、canonical 后跳出到外部：拒绝。
+        let sneaky = data_root.join("received/../../../outside/c.jpg");
+        assert!(sneaky.exists());
+        assert!(ensure_owned_source(&sneaky, &data_root, Some(&cache_root)).is_err());
+        // 不存在的文件走读不到错误，同样拒绝。
+        assert!(ensure_owned_source(&root.join("missing.jpg"), &data_root, None).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 转换副本确定未发布（NOT_PUBLISHED）→ 回退原文件一次；发布状态未知（UNKNOWN_STATE）→
+    /// 直接如实报错、不重试原件；两次都失败如实合并报错。
+    #[test]
+    fn save_with_live_fallback_retries_only_when_definitely_not_published() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // 转换副本成功：不调用原文件。
+        let calls = std::cell::RefCell::new(Vec::new());
+        let res: Result<&str, String> = runtime.block_on(save_with_live_fallback(true, |use_converted| {
+            calls.borrow_mut().push(use_converted);
+            async move { Ok("converted-saved") }
+        }));
+        assert_eq!(res.unwrap(), "converted-saved");
+        assert_eq!(*calls.borrow(), vec![true]);
+
+        // 转换副本确定未发布（NOT_PUBLISHED）→ 回退原文件成功。
+        let calls = std::cell::RefCell::new(Vec::new());
+        let res: Result<&str, String> = runtime.block_on(save_with_live_fallback(true, |use_converted| {
+            calls.borrow_mut().push(use_converted);
+            async move {
+                if use_converted {
+                    Err(LiveSaveError::not_published("converted failed"))
+                } else {
+                    Ok("original-saved")
+                }
+            }
+        }));
+        assert_eq!(res.unwrap(), "original-saved");
+        assert_eq!(*calls.borrow(), vec![true, false]);
+
+        // 发布状态未知（UNKNOWN_STATE）→ 不重试原件（避免重复保存）。
+        let calls = std::cell::RefCell::new(Vec::new());
+        let res: Result<&str, String> = runtime.block_on(save_with_live_fallback(true, |use_converted| {
+            calls.borrow_mut().push(use_converted);
+            async move {
+                Err(LiveSaveError::unknown_state("published state uncertain"))
+            }
+        }));
+        let err = res.unwrap_err();
+        assert!(err.contains("发布状态未知") && err.contains("published state uncertain"), "{err}");
+        assert_eq!(*calls.borrow(), vec![true], "状态未知不能重试原文件");
+
+        // 两次都失败（转换确定未发布 + 原件也失败）：如实合并报错，且只尝试各一次。
+        let calls = std::cell::RefCell::new(Vec::new());
+        let res: Result<&str, String> = runtime.block_on(save_with_live_fallback(true, |use_converted| {
+            calls.borrow_mut().push(use_converted);
+            async move {
+                if use_converted {
+                    Err(LiveSaveError::not_published("converted failed"))
+                } else {
+                    Err(LiveSaveError::unknown_state("original failed"))
+                }
+            }
+        }));
+        let err = res.unwrap_err();
+        assert!(err.contains("converted failed") && err.contains("original failed"), "{err}");
+        assert_eq!(*calls.borrow(), vec![true, false]);
+
+        // 没有转换副本：只保存原文件一次。
+        let calls = std::cell::RefCell::new(Vec::new());
+        let res: Result<&str, String> = runtime.block_on(save_with_live_fallback(false, |use_converted| {
+            calls.borrow_mut().push(use_converted);
+            async move { Ok("original-saved") }
+        }));
+        assert_eq!(res.unwrap(), "original-saved");
+        assert_eq!(*calls.borrow(), vec![false]);
+    }
+
+    /// 插件错误文本解析：Tauri `[CODE] - message` → 结构化状态；缺 code 未知错误保守按
+    /// UNKNOWN_STATE，只有显式 NOT_PUBLISHED 才允许回退重试。
+    #[test]
+    fn plugin_save_error_codes_are_parsed_strictly() {
+        let np = LiveSaveError::from_plugin_error("[NOT_PUBLISHED] - 保存失败：没有空间");
+        assert_eq!(np.state, LivePublishState::NotPublished);
+        assert_eq!(np.message, "保存失败：没有空间");
+
+        let unk = LiveSaveError::from_plugin_error("[UNKNOWN_STATE] - 删除占位失败");
+        assert_eq!(unk.state, LivePublishState::UnknownState);
+        assert_eq!(unk.message, "删除占位失败");
+
+        // 旧插件 / 未分类错误不带 code：不能当作确定未发布去重试。
+        let bare = LiveSaveError::from_plugin_error("plugin crashed");
+        assert_eq!(bare.state, LivePublishState::UnknownState);
+        assert_eq!(bare.message, "plugin crashed");
+
+        let coded_only = LiveSaveError::from_plugin_error("[NOT_PUBLISHED]");
+        assert_eq!(coded_only.state, LivePublishState::NotPublished);
+        assert_eq!(coded_only.message, "保存失败");
     }
 
     /// 普通文件（收件里的原样字节）与目录原样交出去：不复制、不改名。

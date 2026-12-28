@@ -437,9 +437,34 @@ export function pathPicks(paths: string[]): Promise<LocalPick[]> {
  * 它只换"对端落盘用的那个名字"，本机读字节仍走 `paths` —— 「发送应用」就是靠它把设备上那份
  * `/data/app/…/base.apk` 发成 `应用名_versionName(versionCode)_包名.apk`
  * （见 `transfer::manifest_for_named_paths`）。
+ *
+ * `live` = 这批是实况照片（Live Photo）：原样走文件传输，双端文件消息带 live 标记显示 LIVE。
+ *
+ * `staticOnly` = 关闭「发送实况照片」时发送 `not_image` 原路径普通文件的静态独占模式：后端
+ * 在构建清单后、重启恢复后与实际读出字节前都会按文件头重新确认源仍明确不是图片，图片候选/
+ * 封装/空文件/读不到一律整批拒绝（reject），调用方不得回退普通发送。开启实况、LocalSend、
+ * 经 `live_prepare_static` 产出的暂存图片、目录或其他普通文件一律 false/不传。
  */
-export function pushPaths(paths: string[], peerIds: string[], at?: number, names?: string[]): Promise<PushBatch> {
-  return invoke('push_paths', { paths, peerIds, names: names ?? null, at: at ?? null });
+export function pushPaths(
+  paths: string[],
+  peerIds: string[],
+  at?: number,
+  names?: string[],
+  live?: boolean,
+  groupId?: string,
+  quote?: ChatQuote | null,
+  staticOnly?: boolean,
+): Promise<PushBatch> {
+  return invoke('push_paths', {
+    paths,
+    peerIds,
+    names: names ?? null,
+    at: at ?? null,
+    live: live ?? null,
+    staticOnly: staticOnly === true,
+    groupId: groupId || null,
+    quote: quote ?? null,
+  });
 }
 
 /**
@@ -493,6 +518,125 @@ export function savePastedImage(data: string, ext: string): Promise<string> {
 /** 一张落盘的图片 → `data:` URL（会话里的缩略图与「看大图」都用它）。 */
 export function readImageDataUrl(path: string): Promise<string> {
   return invoke('read_image_data_url', { path });
+}
+
+/** 图片缩略图结果：`url` 是小尺寸 data URL；`live` 表示源内容识别为实况照片。 */
+export interface ImageThumbResult {
+  url: string;
+  live: boolean;
+}
+
+/**
+ * 图片缩略图（列表气泡 / 输入框芯片用）：Live 只提取静态主图并缩小、普通 JPEG/PNG 也缩小，
+ * 不再把整份 Live 文件（含视频）base64 进 IPC。`live` 字段供旧版图片消息识别实况。
+ */
+export async function imageThumbDataUrl(path: string): Promise<ImageThumbResult> {
+  const raw = await invoke<unknown>('image_thumb_data_url', { path });
+  if (raw && typeof raw === 'object') {
+    const obj = raw as { url?: unknown; live?: unknown };
+    if (typeof obj.url === 'string' && obj.url) {
+      return { url: obj.url, live: obj.live === true };
+    }
+  }
+  throw new Error('invalid image thumbnail');
+}
+
+/** 看大图用的显示尺寸预览（最长边 1024，Live 只取静态主图）→ data URL。 */
+export function imagePreviewDataUrl(path: string): Promise<string> {
+  return invoke('image_preview_data_url', { path });
+}
+
+/** `live_probe` 四态结果里的实况容器类型（与 Rust `LiveProbe` 的 camelCase JSON 对齐）。 */
+export type LiveSpanKind = 'motionV1' | 'motionV2' | 'mpf' | 'appendedMp4';
+
+/**
+ * `live_probe` 的四态结果（后端按内容嗅探，不依赖扩展名）：
+ * - `live`：可识别的实况照片容器，走实况分支；
+ * - `still`：完整静态图片；
+ * - `not_image`：非空且没有图片魔数的普通文件（PDF/ZIP/DOCX/文本等），按普通文件发送；
+ * - `unknown`：读不到 / 解析失败 / 无法确认，关闭实况时不得发送原文件。
+ */
+export type LiveProbe =
+  | { state: 'live'; kind: LiveSpanKind }
+  | { state: 'still' }
+  | { state: 'not_image' }
+  | { state: 'unknown'; reason: string };
+
+export type LiveProbeState = LiveProbe['state'];
+
+function normalizeLiveProbe(raw: unknown): LiveProbe {
+  if (raw && typeof raw === 'object') {
+    const obj = raw as { state?: unknown; kind?: unknown; reason?: unknown };
+    if (obj.state === 'live') {
+      const kind = obj.kind;
+      if (kind === 'motionV1' || kind === 'motionV2' || kind === 'mpf' || kind === 'appendedMp4') {
+        return { state: 'live', kind };
+      }
+      return { state: 'unknown', reason: 'invalid_live_kind' };
+    }
+    if (obj.state === 'still') return { state: 'still' };
+    if (obj.state === 'not_image') return { state: 'not_image' };
+    if (obj.state === 'unknown') {
+      return {
+        state: 'unknown',
+        reason: typeof obj.reason === 'string' && obj.reason ? obj.reason : 'unknown',
+      };
+    }
+  }
+  return { state: 'unknown', reason: 'invalid_probe_result' };
+}
+
+/**
+ * 批量四态探测本机文件（实况 / 普通静态图 / 非图片文件 / 无法确认），返回与 `paths` 逐位对齐的数组。
+ *
+ * 探测命令整体 reject、返回数组短于 `paths`、某位置缺项或 `state`/`kind` 非法时，对应项
+ * 一律收敛为 `{ state: 'unknown', reason }`（永不 reject），调用方据此统一执行四态发送规则。
+ */
+export async function liveProbe(paths: string[]): Promise<LiveProbe[]> {
+  if (paths.length === 0) return [];
+  try {
+    const raw = await invoke<unknown>('live_probe', { paths });
+    const list = Array.isArray(raw) ? raw : [];
+    return paths.map((_, i) => normalizeLiveProbe(list[i]));
+  } catch (e) {
+    const reason =
+      e instanceof Error && e.message.trim()
+        ? e.message.trim()
+        : typeof e === 'string' && e.trim()
+          ? e.trim()
+          : 'probe_failed';
+    return paths.map(() => ({ state: 'unknown', reason }));
+  }
+}
+
+/**
+ * 关闭「发送实况照片」时原子准备将发送的静态文件：后端一次读取并锁定字节，返回**独立暂存文件**
+ * 的路径、字节数与源是否 Live。`unknown` / `not_image` / 读不到 / 写盘失败 / 扩展 XMP 等
+ * 一律 reject，绝不返回原路径。
+ */
+export interface LivePreparedStatic {
+  path: string;
+  size: number;
+  sourceLive: boolean;
+}
+export function livePrepareStatic(path: string): Promise<LivePreparedStatic> {
+  return invoke('live_prepare_static', { path });
+}
+
+/**
+ * 实况照片追加的 MP4 → `data:video/mp4;base64,...`（只取真实 MP4 段，不含厂商尾部）。
+ * 不是实况 / 解析失败 / 视频超过上限时 invoke 以可读文案拒绝。
+ */
+export function liveVideoDataUrl(path: string): Promise<string> {
+  return invoke('live_video_data_url', { path });
+}
+
+/**
+ * 实况照片的静态主图 → `data:image/jpeg;base64,...`（保留 EXIF，去掉追加与动态元数据）。
+ * 不受整文件 12MB 预览上限限制，只受提取后主图的上限约束。
+ */
+export function liveStillDataUrl(path: string): Promise<string> {
+  return invoke('live_still_data_url', { path });
 }
 
 // ── 表情包：本机收藏 + 联想数据源 ────────────────────────────────────────

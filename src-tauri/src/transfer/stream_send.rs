@@ -53,7 +53,7 @@ pub async fn serve(
         // 用户取消 / 这条推送已经收尾：整条停下来（接收端会看到断流并重试，下一次请求
         // 拿到 410 就知道"对端不再提供这条推送了" —— 撤销与"它那台重启过"在线上分不出来，
         // 见 `transfer::SENDER_GONE`）。
-        let (abs, cancelled) = match state.push.download_target(&req.id, &task.path) {
+        let (abs, cancelled, static_only) = match state.push.download_target(&req.id, &task.path) {
             DownloadTarget::Missing => {
                 debug!(id = %req.id, path = %task.path, "推送已不在，停止发流");
                 break;
@@ -70,7 +70,12 @@ pub async fn serve(
                 warn!(id = %req.id, path = %task.path, "请求的路径不在清单里");
                 continue;
             }
-            DownloadTarget::Found { path, cancel, .. } => (path, cancel),
+            DownloadTarget::Found {
+                path,
+                cancel,
+                static_only,
+                ..
+            } => (path, cancel, static_only),
         };
         if cancelled.load(Ordering::Relaxed) {
             debug!(id = %req.id, "推送已作废，停止发流");
@@ -109,6 +114,31 @@ pub async fn serve(
                 return;
             }
             continue;
+        }
+        // 静态独占发送：在同一个已打开句柄上先读有限文件头重新确认内容仍明确不是图片
+        // （请求到达前源被替换成 Live JPEG 等图片候选时拒绝发送，不输出任何字节块）。
+        if static_only {
+            let prefix = match super::read_header_prefix(&mut file).await {
+                Ok(prefix) => prefix,
+                Err(e) => {
+                    if send_err(tx, &mut header, &task.path, &format!("读取文件头失败: {e}"))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+            };
+            if let Err(reason) = super::static_only_check_header(
+                &task.path,
+                crate::live::classify_header(&prefix),
+            ) {
+                if send_err(tx, &mut header, &task.path, &reason).await.is_err() {
+                    return;
+                }
+                continue;
+            }
         }
 
         let size = meta.len();

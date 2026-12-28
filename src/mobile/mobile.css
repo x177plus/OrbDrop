@@ -969,6 +969,28 @@ button.fbub { width: 100%; padding: 0; border: 0; background: none; text-align: 
    —— 原子性由 `contenteditable="false"` 给（见 `lib/composer.ts`），这里只管长相。
    与桌面端 `main.css` 里那条同名规则是同一份东西（两份产物各带一份，见那个文件的注释）。 */
 .cx-img { display: inline-block; vertical-align: middle; max-width: calc(120 * var(--u)); max-height: calc(96 * var(--u)); margin: 2px 3px; border-radius: calc(8 * var(--u)); border: 1px solid var(--border); object-fit: contain; background: var(--fg-soft); }
+/* 输入框里的实况图片芯片：图片 + 左上角可点的 Live 图标开关；关闭时图标上带斜线。 */
+.cx-chip { position: relative; display: inline-flex; vertical-align: middle; margin: 2px 3px; border-radius: calc(8 * var(--u)); line-height: 0; }
+.cx-chip .cx-img { display: block; margin: 0; }
+.cx-chip .cx-live {
+  position: absolute; top: calc(4 * var(--u)); left: calc(4 * var(--u));
+  width: calc(24 * var(--u)); height: calc(24 * var(--u)); padding: 0;
+  border: 0; border-radius: 50%; background: var(--accent); color: #fff;
+  line-height: 0; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: 0 calc(1 * var(--u)) calc(4 * var(--u)) rgba(0, 0, 0, 0.28);
+}
+.cx-chip .cx-live .ic { width: calc(16 * var(--u)); height: calc(16 * var(--u)); stroke-width: 2; }
+.cx-chip .cx-live.off {
+  background: rgba(255, 255, 255, 0.88); color: rgba(14, 18, 23, 0.62);
+  box-shadow: 0 calc(1 * var(--u)) calc(4 * var(--u)) rgba(0, 0, 0, 0.18);
+}
+.cx-chip .cx-live.off::after {
+  content: ""; position: absolute; left: calc(4 * var(--u)); right: calc(4 * var(--u)); top: 50%;
+  height: calc(2 * var(--u)); border-radius: 1px; background: currentColor;
+  transform: translateY(-50%) rotate(-28deg);
+}
+.cinput.cx.ls .cx-live { display: none; }
 
 /* 长按一条消息后贴在气泡旁边的「复制」小气泡（`components/MessageActionsPopover.svelte`）。
    它是**上下文动作**，不是底板：长按只为一个动作，为它铺满一屏的遮罩、再从底部推一张表上来，
@@ -2113,3 +2135,12 @@ body {
   .state-chip.unbound { background: var(--fg-soft); color: var(--muted); }
 }
 /* ↑↑↑ 生成区结束 ↑↑↑ */
+/* 实况照片（Live Photo）：消息气泡 LIVE 徽标（移动端按 --u 缩放） */
+.live-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none; width: calc(16 * var(--u)); height: calc(16 * var(--u));
+  vertical-align: calc(-3 * var(--u)); margin-right: calc(4 * var(--u));
+  border-radius: 50%; background: var(--accent); color: var(--surface);
+  line-height: 0;
+}
+.live-badge .ic { width: calc(12 * var(--u)); height: calc(12 * var(--u)); stroke-width: 2; }

@@ -160,5 +160,11 @@
   "按当前程序路径放行入站连接，不依赖端口号；端口变化后无需重新设置。添加规则需要 Windows 管理员授权（仅专用/域网络）。": "Allows inbound connections for the current program path, independent of port numbers, so port changes need no new setup. Adding the rule requires Windows administrator approval (Private/Domain networks only).",
   "已放行（按程序路径）": "Allowed (by program path)",
   "检查失败：{error}": "Check failed: {error}",
-  "尚未放行，其他设备可能无法连接本机": "Not allowed yet — other devices may be unable to connect to this device"
+  "尚未放行，其他设备可能无法连接本机": "Not allowed yet — other devices may be unable to connect to this device",
+  "手机端下载": "Android app",
+  "用 Android 手机扫码打开官网下载页": "Scan with an Android phone to open the official download page",
+  "二维码指向 OrbDrop 官网的 Android 下载区：手机扫码后可选择 arm64 或通用版 APK，链接始终跟随最新版本。": "The QR code opens OrbDrop's Android download section. Scan with a phone to choose the arm64 or universal APK; the link always follows the latest release.",
+  "手机端下载二维码": "QR code for the Android app",
+  "扫码打开 Android 下载页": "Scan to open the Android download page",
+  "打开下载页失败：{error}": "Couldn't open the download page: {error}"
 }

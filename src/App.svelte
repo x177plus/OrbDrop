@@ -27,13 +27,15 @@
   import * as fw from '$lib/stores/firewall.svelte';
   import { modalLayerState, onEnterSubmit, searchShortcutKey } from '$lib/keyboard';
   import { clipboardSyncAccept as acceptClipboardSync, clipboardSyncReject as rejectClipboardSync } from '$lib/api';
-  import { getActualPort, startHttpServer, setOnline, acceptPush, rejectPush, cancelPush, cancelPushBatch, cancelReceive, setPushReceivePaused, pushPaths, uploadToShare, pushBatches as pushBatchesApi, pathPicks, localAddresses, orbScreenMetrics, orbSetRect, orbSetHitRegion, orbDragStart, orbMouseDown, orbSaveCenter, orbFocus, hideToTray, traySetAlert, traySetSummary, traySetCard, trayCardHide, addPeer, pairStart, pairConfirm, pairInvite, cancelPairInvite, acceptPairInvite, rejectPairInvite, connectPeer, disconnectPeer, removePeer, forgetPeer, downloadFromPeer, openPeerFile, openPeerFolder, writebackPeerFile, shareUpdateHistory, downloadFile, shareDownloadUrl, openPath, fetchTree, peerTree, deleteShareEntry, deletePeerEntry, deleteInboxEntry, acceptLinkRequest, rejectLinkRequest, cancelLinkRequest, chatExport } from '$lib/api';
+  import { getActualPort, startHttpServer, setOnline, acceptPush, rejectPush, cancelPush, cancelPushBatch, cancelReceive, setPushReceivePaused, pushPaths, liveProbe, uploadToShare, pushBatches as pushBatchesApi, pathPicks, localAddresses, orbScreenMetrics, orbSetRect, orbSetHitRegion, orbDragStart, orbMouseDown, orbSaveCenter, orbFocus, hideToTray, traySetAlert, traySetSummary, traySetCard, trayCardHide, addPeer, pairStart, pairConfirm, pairInvite, cancelPairInvite, acceptPairInvite, rejectPairInvite, connectPeer, disconnectPeer, removePeer, forgetPeer, downloadFromPeer, openPeerFile, openPeerFolder, writebackPeerFile, shareUpdateHistory, downloadFile, shareDownloadUrl, openPath, fetchTree, peerTree, deleteShareEntry, deletePeerEntry, deleteInboxEntry, acceptLinkRequest, rejectLinkRequest, cancelLinkRequest, chatExport } from '$lib/api';
   import type { PushInvite, PushBatch, PushTarget, PeerDevice, BcTarget, OrbDragInfo, LocalPick, RectPage, RectSlot, TreeEntry, OrbShape, ShareItem, PeerTransport, UploadDest, ShareUpdateEntry } from '$lib/types';
   import { formatFileSize, shareMeta, shareUnavailable, shareUnavailableHint, shareAvailabilityToast, shareWriteAllowed, updateStatusText, updateTitleText } from '$lib/types';
   import { adoptLanguagePreference, appBrandName, getLocale, t } from '$lib/i18n.svelte';
   import { chatExportFileName, exportTargetOf, normalizeChatExportPath } from '$lib/chatExport';
   import { buildTraySummary, buildTrayCard, type TraySummaryInput } from '$lib/traySummary';
-  import { isImageName } from '$lib/composer';
+  import { isImageFileMsg, isImageName } from '$lib/composer';
+  import { createFailedBatchRetrier } from '$lib/batchRetry';
+  import { resendFileByProtocol, sendItemsByProtocol, splitTargetIds } from '$lib/fileSend';
   import { tablist } from '$lib/roving';
   import { copyImageToClipboard } from '$lib/imageClipboard';
   import { planExpansion, planCollapse, planDock, planRectDock, spinForDock, type BadgeSpin, type DockAxis, type DockPlan, type ScreenRect } from '$lib/orbLayout';
@@ -2402,16 +2404,20 @@
    * 手感与原来一字不差：单台成功 toast + 3 秒收；失败/取消一条 toast 立刻收；多台全成
    * toast + 3 秒收、整批取消或一台没成 toast + 立刻收、部分失败粘住等「知道了」。
    */
-  /** 仅重试整批里失败/被拒的目标设备（复用原源路径，重新开一批）。 */
+  const failedBatchRetrier = createFailedBatchRetrier({
+    isLocalSend: (peerId, transport) =>
+      transport === 'localsend' || deviceById(peerId)?.transport === 'localsend' || peerId.startsWith('ls-'),
+    onError: (error) => toast(t('重试失败：{error}', { error })),
+    updateBatch: (next) => {
+      pushBatches = pushBatches.map((b) => (b.batchId === next.batchId ? next : b));
+    },
+    dropBatch: (batchId) => dropBatch(batchId),
+  });
+
+  /** 仅重试整批里失败/被拒的目标设备（拆批/协议隔离与部分成功记账见 `fileSend`/`batchRetry`）。 */
   async function retryFailedBatch(b: PushBatch) {
-    const failed = b.targets.filter((t) => t.state === 'failed' || t.state === 'rejected');
-    if (!failed.length || !b.sourcePaths?.length) return;
-    try {
-      await pushPaths(b.sourcePaths, failed.map((t) => t.peerId));
-      dropBatch(b.batchId);
-    } catch (e) {
-      toast(t('重试失败：{error}', { error: String(e) }));
-    }
+    if (!(b.sourcePaths?.length) || !b.targets.some((t) => t.state === 'failed' || t.state === 'rejected')) return;
+    await failedBatchRetrier.retry(b, chat.liveSendEnabled());
   }
 
   function settleBatch(b: PushBatch) {
@@ -2545,10 +2551,37 @@
     picker = null;
   }
 
+  /**
+   * 把选中的本机项按目标协议拆批发送（桌面「＋」选文件 / 拖入会话共用）：
+   * OrbDrop 目标按四态探测与当前开关分类并保 `staticOnly`；LocalSend 目标单独走原路径推送。
+   */
+  async function sendPickedItems(
+    items: LocalPick[],
+    orbIds: string[],
+    lsIds: string[],
+    chatBatchId: string,
+    groupId: string,
+    sendLive: boolean,
+    errors: string[],
+  ): Promise<void> {
+    await sendItemsByProtocol(items, {
+      orbIds,
+      lsIds,
+      chatBatchId,
+      groupId,
+      sendLive,
+      errors,
+      note: (peerIds, noteItems, batch, cbId, gId, at, live, quote) =>
+        chat.noteOutgoingFiles(peerIds, noteItems, batch, cbId, gId, at, live, quote ?? null),
+    });
+  }
+
   /** 推送确认：关框 → 把这批路径交给后端去送（取消时这里根本不会调到）。 */
   async function pushPicked(items: LocalPick[], devices: PeerDevice[], chatBatchId: string, groupId = '') {
     closePicker();
     if (items.length === 0) return;
+    // 入口在任何 await 之前捕获开关：异步探测/提取期间切换不影响本批策略。
+    const sendLive = chat.liveSendEnabled();
     // LocalSend 的图片按**图片消息**发：没有推送批次、没有停止按钮，只有发送状态。
     // 只有在"全是 LocalSend 设备、且全是图片"时才走这条；混了文件/目录就仍按文件推送。
     if (
@@ -2563,16 +2596,12 @@
       }
       return;
     }
-    try {
-      // 同一份清单发给每台：多选合并成**每台一条**推送（对端一张卡、一次同意、一条进度）。
-      const batch = await pushPaths(items.map((i) => i.path), devices.map((d) => d.id));
-      // 会话里也留一条（文件消息就是这次推送的状态行）—— 推了哪些项、走到哪一步，
-      // 落点只有一个：会话。`chatBatchId` 非空时它归到那条「群发」的记录里，`groupId`
-      // 非空时归到群那条视图里（两者互斥）。
-      chat.noteOutgoingFiles(devices.map((d) => d.id), items, batch, chatBatchId, groupId);
-    } catch (e) {
-      toast(String(e));    // 清单建不起来 / LocalSend 离线 / 上传不可达：就地失败
-    }
+    const { orbIds, lsIds } = splitTargetIds(devices);
+    // 多选/混选逐项按四态分流：每张 Live 图各自一条单文件批次（接收端逐张可预览/播放），
+    // 普通文件仍按原样合并；LocalSend 目标单独走原路径推送，不探测/不静态化、不降级 OrbDrop。
+    const errors: string[] = [];
+    await sendPickedItems(items, orbIds, lsIds, chatBatchId, groupId, sendLive, errors);
+    if (errors.length) toast(errors[0]); // 清单建不起来 / LocalSend 离线 / 上传不可达：就地失败
   }
 
   /** 本机页点「拖入文件或文件夹，点击添加共享项」：开同一个选择框挑本机内容（F-20）。 */
@@ -2785,9 +2814,14 @@
    * 就落在群那条视图里。谁在名单里、记录挂哪儿，见上面那份 `convoSendTargets`。
    */
   function chatSendFiles() {
-    const t = chat.activeThread();
-    if (!t) return;
-    const { peers, chatBatchId, groupId } = convoSendTargets(t);
+    const th = chat.activeThread();
+    if (!th) return;
+    const missing = chat.missingGroupMembers(th.key);
+    if (missing.length) {
+      toast(t('群成员不在设备列表中，无法发送文件：{names}', { names: missing.join(t('、')) }));
+      return;
+    }
+    const { peers, chatBatchId, groupId } = convoSendTargets(th);
     requestPushMany(peers, chatBatchId, groupId);
   }
 
@@ -2868,20 +2902,29 @@
    * 自家数据目录、镜像）不在前端判 —— `push_paths` 那条路会报出原话，判据只有那一份。
    */
   async function sendDroppedToConvo(paths: string[]) {
-    const t = chat.activeThread();
-    if (!t) return;
-    const { peers, chatBatchId, groupId } = convoSendTargets(t);
+    const th = chat.activeThread();
+    if (!th) return;
+    const missing = chat.missingGroupMembers(th.key);
+    if (missing.length) {
+      toast(t('群成员不在设备列表中，无法发送文件：{names}', { names: missing.join(t('、')) }));
+      return;
+    }
+    const { peers, chatBatchId, groupId } = convoSendTargets(th);
     const live = peers.filter((d) => d.online || d.transport !== 'localsend');
     if (live.length === 0) {
       toastNoLiveTarget(peers);
       return;
     }
+    // 入口在任何 await 之前捕获开关：pathPicks / 探测 / 提取期间切换不影响本批策略。
+    const sendLive = chat.liveSendEnabled();
     try {
       const items = await pathPicks(paths);
-      const batch = await pushPaths(paths, live.map((d) => d.id));
-      chat.noteOutgoingFiles(live.map((d) => d.id), items, batch, chatBatchId, groupId);
+      const { orbIds, lsIds } = splitTargetIds(live);
+      const errors: string[] = [];
+      await sendPickedItems(items, orbIds, lsIds, chatBatchId, groupId, sendLive, errors);
+      if (errors.length) toast(errors[0]); // 清单建不起来（链接 / 数据目录 / 路径没了）：就地失败，不登记共享项
     } catch (e) {
-      toast(String(e));    // 清单建不起来（链接 / 数据目录 / 路径没了）：就地失败，不登记共享项
+      toast(String(e));
     }
   }
 
@@ -2899,7 +2942,7 @@
     // 「收藏为表情」/「复制图片」只对**有落盘图的图片消息**给（发的 / 收的都算；纯文字没有主语）。
     // 图片文件消息（文件气泡里摊开的图）同一判据；目录即便名字像图也不算。
     const imagePath = item && item.path && !(item.kind === 'file' && item.isDir) &&
-      (item.kind === 'file' ? isImageName(item.name) : item.image)
+      (item.kind === 'file' ? isImageFileMsg(item) : item.image)
       ? item.path
       : undefined;
     ctxState = {
@@ -3051,6 +3094,11 @@
     if (!c?.chatKey || !c.chatId || !th || th.key !== c.chatKey) return;
     const item = chat.itemById(c.chatKey, c.chatId);
     if (!item || item.kind !== 'file' || !chat.canResendFile(item)) return;
+    const missing = chat.missingGroupMembers(th.key);
+    if (missing.length) {
+      toast(t('群成员不在设备列表中，无法发送文件：{names}', { names: missing.join(t('、')) }));
+      return;
+    }
     const { peers, chatBatchId, groupId } = convoSendTargets(th);
     if (peers.length === 0) {
       toast(t('目标设备已不在设备列表中'));
@@ -3061,24 +3109,27 @@
       toastNoLiveTarget(peers);
       return;
     }
+    // 重发也按**当前**开关策略执行（首次 await 前捕获），不能沿用旧记录的 live 标记发原文件。
+    const sendLive = chat.liveSendEnabled();
     try {
       const picks = await pathPicks([item.path]);
       const pick = picks[0];
       if (!pick) throw new Error(t('源文件不存在'));
-      const rename = pick.name !== item.name;
-      const batch = await pushPaths(
-        [item.path],
-        live.map((d) => d.id),
-        undefined,
-        rename ? [item.name] : undefined,
+      const { orbIds, lsIds } = splitTargetIds(live);
+      const error = await resendFileByProtocol(
+        { path: item.path, name: item.name, quote: item.quote ?? null },
+        { path: item.path, name: pick.name, size: pick.size, isDir: pick.isDir },
+        {
+          orbIds,
+          lsIds,
+          chatBatchId,
+          groupId,
+          sendLive,
+          note: (peerIds, noteItems, batch, cbId, gId, at, liveFlag, quote) =>
+            chat.noteOutgoingFiles(peerIds, noteItems, batch, cbId, gId, at, liveFlag, quote ?? null),
+        },
       );
-      chat.noteOutgoingFiles(
-        live.map((d) => d.id),
-        [{ ...pick, name: item.name }],
-        batch,
-        chatBatchId,
-        groupId,
-      );
+      if (error) toast(t('重发失败：{error}', { error }));
     } catch (e) {
       toast(t('重发失败：{error}', { error: e instanceof Error ? e.message : String(e) }));
     }

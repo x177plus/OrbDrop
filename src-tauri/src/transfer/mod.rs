@@ -558,6 +558,171 @@ fn data_dir_source_allowed(
     Ok(())
 }
 
+/// 规范化受限目录根：根不存在返回 `Ok(None)`（不存在就不可能有真实文件落在它下面）；
+/// 其他规范化失败（权限/路径异常）保守返回 Err，无法证明源不在受限目录时拒绝。
+fn resolve_guard_root(root: &Path) -> Result<Option<PathBuf>, String> {
+    match std::fs::canonicalize(root) {
+        Ok(path) => Ok(Some(path)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("无法确认受限目录的实际位置：{e}")),
+    }
+}
+
+/// 发送源的实际路径归属校验：解析规范路径（覆盖父目录符号链接/junction/路径别名），
+/// 按真实落点复检镜像目录/数据目录与系统保留名；无法规范化或归属有歧义时保守拒绝。
+/// 返回规范化后的真实路径，调用方后续应直接打开该路径，避免校验/打开错位。
+fn check_send_source_real_path(
+    path: &Path,
+    base: &str,
+    trusted: bool,
+    own_data_dir: &Path,
+    mirror_root: &Path,
+) -> Result<PathBuf, String> {
+    let real = std::fs::canonicalize(path)
+        .map_err(|e| format!("「{base}」的实际路径无法确认，不能作为发送源：{e}"))?;
+    let real_meta = std::fs::symlink_metadata(&real)
+        .map_err(|e| format!("「{base}」的实际路径无法确认，不能作为发送源：{e}"))?;
+    if crate::unsendable::is_link(&real_meta.file_type()) {
+        return Err(format!("「{base}」是一个链接，不能作为发送源"));
+    }
+    if !trusted {
+        let real_base = file_name_of(&real);
+        if crate::unsendable::is_system_name(
+            &real_base,
+            crate::unsendable::sits_in_volume_root(&real),
+        ) {
+            return Err(format!("「{real_base}」是系统自己的目录/文件，不能发送"));
+        }
+        let own_real = resolve_guard_root(own_data_dir)?;
+        let mirror_real = resolve_guard_root(mirror_root)?;
+        // 镜像先报（镜像本身在数据目录里面，提示要能对上用户刚拖回来的东西）。
+        for root in [Some(mirror_root), mirror_real.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if crate::unsendable::is_mirror_path(&real, root) {
+                return Err("镜像目录（拖放用的本地占位符）不能发送".into());
+            }
+        }
+        for root in [Some(own_data_dir), own_real.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if crate::unsendable::is_own_data_path(&real, root) {
+                return Err("OrbDrop 自己的数据目录不能发送（里面是本机的设置与凭据）".into());
+            }
+        }
+    }
+    Ok(real)
+}
+
+fn check_send_source_meta_impl(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    trusted: bool,
+    own_data_dir: &Path,
+    mirror_root: &Path,
+) -> Result<PathBuf, String> {
+    let base = file_name_of(path);
+    if crate::unsendable::is_link(&meta.file_type()) {
+        return Err(format!("「{base}」是一个链接，不能作为发送源"));
+    }
+    if crate::unsendable::is_system_name(&base, crate::unsendable::sits_in_volume_root(path)) {
+        return Err(format!("「{base}」是系统自己的目录/文件，不能发送"));
+    }
+    data_dir_source_allowed(path, trusted, own_data_dir, mirror_root)?;
+    check_send_source_real_path(path, &base, trusted, own_data_dir, mirror_root)
+}
+
+/// 发送源公共闸门（manifest 走查与 `live_prepare_static` / `live_extract_static` 的静态
+/// 暂存共用同一份判据）：链接、系统保留名、镜像目录、OrbDrop 数据目录一律拒绝，并按
+/// **实际规范路径**复检（父目录经符号链接/junction/路径别名指向受限目录同样拒绝，路径
+/// 无法规范化/归属有歧义时保守拒绝）；`trusted` 只对登记表交回来的写回副本为 true。
+pub(crate) fn check_send_source_meta_with(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    trusted: bool,
+    own_data_dir: &Path,
+    mirror_root: &Path,
+) -> Result<(), String> {
+    check_send_source_meta_impl(path, meta, trusted, own_data_dir, mirror_root).map(|_| ())
+}
+
+/// 同步版发送源校验（静态暂存等阻塞上下文用）：按同一套发送源闸门判定（含实际路径归属），
+/// 且必须是普通文件（目录/链接/特殊文件都不能作为静态暂存源）；返回规范化后的真实路径，
+/// 调用方应直接打开该路径。缺失/读不到沿用 Live 解析的中文错误口径。
+pub(crate) fn check_send_source_path(path: &Path) -> Result<PathBuf, String> {
+    check_send_source_path_with(path, &crate::config::data_dir(), &crate::mirror::root())
+}
+
+/// [`check_send_source_path`] 的可注入根目录版本（单测用临时目录覆盖数据目录/镜像根）。
+pub(crate) fn check_send_source_path_with(
+    path: &Path,
+    own_data_dir: &Path,
+    mirror_root: &Path,
+) -> Result<PathBuf, String> {
+    let name = file_name_of(path);
+    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("读不到「{name}」：{e}"))?;
+    let real = check_send_source_meta_impl(path, &meta, false, own_data_dir, mirror_root)?;
+    if !meta.is_file() {
+        return Err(format!("「{name}」不是文件"));
+    }
+    if !std::fs::metadata(&real).is_ok_and(|m| m.is_file()) {
+        return Err(format!("「{name}」不是文件"));
+    }
+    Ok(real)
+}
+
+/// static_only（静态独占发送）模式下的内容确认：只依据文件头嗅探，必须明确是 `not_image`
+/// （非空且没有图片魔数）。图片候选（live/still/unknown）与读不到/空文件一律拒绝发送。
+pub(crate) fn static_only_check_header(
+    name: &str,
+    probe: crate::live::HeaderProbe,
+) -> Result<(), String> {
+    match probe {
+        crate::live::HeaderProbe::NotImage => Ok(()),
+        crate::live::HeaderProbe::Candidate => Err(format!(
+            "「{name}」是图片（或图片封装），关闭实况时静态独占发送只允许普通文件"
+        )),
+        crate::live::HeaderProbe::Unknown(reason) => Err(format!(
+            "「{name}」的内容无法确认不是图片（{reason}），静态独占发送已拒绝"
+        )),
+    }
+}
+
+/// 路径版 static_only 元数据校验：只读文件头（不读完整文件）。
+pub(crate) fn static_only_check_path(path: &Path) -> Result<(), String> {
+    let name = file_name_of(path);
+    static_only_check_header(&name, crate::live::sniff_header_path(path))
+}
+
+/// 一批清单源全部必须由内容确认是 `not_image`；任一失败整批拒绝。
+fn validate_static_only_sources(sources: &HashMap<String, PathBuf>) -> Result<(), String> {
+    for abs in sources.values() {
+        static_only_check_path(abs)?;
+    }
+    Ok(())
+}
+
+/// 从已打开的文件读取有限前缀。static_only 发送前校验与打开的文件句柄绑定，避免"先校验
+/// 路径、再重新打开"之间源被替换；调用方读完后需自行 seek 到目标偏移。
+pub(crate) async fn read_header_prefix(
+    file: &mut tokio::fs::File,
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut prefix = vec![0u8; crate::live::PROBE_HEADER_BYTES];
+    let mut filled = 0usize;
+    while filled < prefix.len() {
+        let n = file.read(&mut prefix[filled..]).await?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    prefix.truncate(filled);
+    Ok(prefix)
+}
+
 /// 同 [`manifest_for_named_paths`]，但允许 `trusted_source` 这一个**完全相等**的路径
 /// 来自镜像/数据目录（写回专用）。其余路径的闸门一个不少。
 async fn manifest_for_named_paths_trusting(
@@ -598,7 +763,6 @@ async fn manifest_for_named_paths_trusting(
     let own_data_dir = crate::config::data_dir();
 
     for (path, rename) in items {
-        let base = file_name_of(path);
         // 下面这几道闸门看的是**源自己**的名字与路径（要读的就是它），覆盖名不参与判定 ——
         // 覆盖名只决定"对端看到什么"，不该因为它是另一个字符串就放行一个本来不能推的源。
         // 顶层源是用户**明确点的**：链接/系统目录/自家数据目录一律**当场报错**，不静默跳过 ——
@@ -608,14 +772,8 @@ async fn manifest_for_named_paths_trusting(
         let meta = tokio::fs::symlink_metadata(path)
             .await
             .map_err(|e| format!("无法访问 {}: {e}", path.display()))?;
-        if crate::unsendable::is_link(&meta.file_type()) {
-            return Err(format!("「{base}」是一个链接，不能作为发送源"));
-        }
-        if crate::unsendable::is_system_name(&base, crate::unsendable::sits_in_volume_root(path)) {
-            return Err(format!("「{base}」是系统自己的目录/文件，不能发送"));
-        }
         let trusted = trusted_source.is_some_and(|trusted| same_path(trusted, path));
-        data_dir_source_allowed(path, trusted, &own_data_dir, &crate::mirror::root())?;
+        check_send_source_meta_with(path, &meta, trusted, &own_data_dir, &crate::mirror::root())?;
         // 同名去重：`C:\a\报告.txt` 与 `D:\b\报告.txt` 不能在清单里撞成同一条路径
         // （Windows 的文件名比较本来就大小写不敏感，比对时照此办理）。
         // 去重比的是**对端看到的名字**：覆盖名（下面 `shown`）才是写进清单的那一个。
@@ -856,8 +1014,52 @@ pub async fn push_paths(
     peer_ids: Vec<String>,
     names: Option<Vec<String>>,
     at: Option<u64>,
+    live: bool,
+    static_only: bool,
 ) -> Result<push_job::BatchView, String> {
-    push_paths_with_dest(state, paths, peer_ids, names, at, None, None).await
+    push_paths_with_dest(
+        state,
+        paths,
+        peer_ids,
+        names,
+        at,
+        None,
+        None,
+        live,
+        static_only,
+        String::new(),
+        None,
+    )
+    .await
+}
+
+/// 与 [`push_paths`] 相同，额外带上群聊归属与引用回复快照（由界面 `push_paths` 命令使用）。
+#[allow(clippy::too_many_arguments)]
+pub async fn push_paths_ext(
+    state: Arc<AppState>,
+    paths: Vec<String>,
+    peer_ids: Vec<String>,
+    names: Option<Vec<String>>,
+    at: Option<u64>,
+    live: bool,
+    static_only: bool,
+    group_id: String,
+    quote: Option<crate::chat::ChatQuote>,
+) -> Result<push_job::BatchView, String> {
+    push_paths_with_dest(
+        state,
+        paths,
+        peer_ids,
+        names,
+        at,
+        None,
+        None,
+        live,
+        static_only,
+        group_id,
+        quote,
+    )
+    .await
 }
 
 /// 发送方：把本机一批文件/目录**上传到对端的一个共享项目录**。
@@ -886,6 +1088,10 @@ pub async fn upload_to_share(
         names,
         None,
         Some(dest),
+        None,
+        false,
+        false,
+        String::new(),
         None,
     )
     .await
@@ -948,10 +1154,15 @@ pub async fn upload_to_share_from_mirror(
         None,
         Some(dest),
         Some(local),
+        false,
+        false,
+        String::new(),
+        None,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn push_paths_with_dest(
     state: Arc<AppState>,
     paths: Vec<String>,
@@ -961,7 +1172,17 @@ async fn push_paths_with_dest(
     dest: Option<UploadDest>,
     // 仅写回用：这一份本地副本已经过登记表校验，允许从镜像/数据目录读字节。
     trusted_source: Option<PathBuf>,
+    // 这批是不是实况照片（Live Photo）：随邀请/排队/快照一路传递。
+    live: bool,
+    // 关闭实况且发送非图片原路径普通文件时的静态独占发送模式：随任务落盘，并在每次实际
+    // 发送/重投前按内容重新确认源文件仍明确不是图片（图片候选/无法确认一律拒绝发送）。
+    static_only: bool,
+    // 群聊归属（空 = 非群文件推送）与引用回复快照：随邀请/排队/快照一路传递。
+    group_id: String,
+    quote: Option<crate::chat::ChatQuote>,
 ) -> Result<push_job::BatchView, String> {
+    let group_id = group_id.trim().to_string();
+    let quote = crate::chat::clean_quote(quote);
     // 逐位对齐是**调用方的契约**：长度对不上说明界面把两条表拼错了，与其按错位的名字发出去
     // （对端落盘的文件名全是别人的），不如当场拒绝。
     let names = names.unwrap_or_default();
@@ -1008,6 +1229,11 @@ async fn push_paths_with_dest(
         manifest_for_named_paths_trusting(&items, trusted_source.as_deref()).await?;
     if source.files.is_empty() {
         return Err("没有可发送的文件".into());
+    }
+    // 静态独占发送：构建清单只做了 stat/名称校验，真正内容必须在建任务/发邀请前按文件头
+    // 确认全部源都是非图片；图片候选（live/still/unknown）或读不到直接整批拒绝。
+    if static_only {
+        validate_static_only_sources(&source.sources)?;
     }
 
     let (device_id, self_name) = {
@@ -1064,6 +1290,10 @@ async fn push_paths_with_dest(
                         items.clone(),
                         at,
                         true,
+                        live,
+                        static_only,
+                        group_id.clone(),
+                        quote.clone(),
                     );
                     state.push.out.save_job(push_job::out_job_of(&job, false));
                     state.push.insert_job(job);
@@ -1109,6 +1339,10 @@ async fn push_paths_with_dest(
                 items.clone(),
                 at,
                 false,
+                live,
+                static_only,
+                group_id.clone(),
+                quote.clone(),
             );
             // **这条从这一刻起就该被接手**：先落盘再进内存（`accepted = false` —— 等对面真的开始拉，
             // 由 `update_status` 升级成 `true`，见 `push_out::OutJob::accepted`）。
@@ -1188,12 +1422,19 @@ async fn push_paths_with_dest(
         name: source.name.clone(),
         count: source.count,
         skipped: source.skipped,
+        live,
         per_target_total: source.total,
         dest: dest.clone(),
         roots: roots
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
+        root_names: items
+            .iter()
+            .map(|(_, rename)| rename.clone().unwrap_or_default())
+            .collect(),
+        group_id: group_id.clone(),
+        quote: quote.clone(),
         targets,
         last_emit: Instant::now(),
     };
@@ -1225,6 +1466,9 @@ async fn push_paths_with_dest(
                 push_job::CAP_AWAIT.to_string(),
             ],
             at,
+            live,
+            group_id: group_id.clone(),
+            quote: quote.clone(),
         };
         spawn_invite_delivery(state.clone(), peer, invite_id, event, server_port, dest.clone());
     }
@@ -1308,12 +1552,17 @@ fn spawn_invite_delivery(
 ) {
     let peer_id = peer.id.clone();
     let peer_name = peer.name.clone();
-    let paired = state.is_paired(&peer_id);
     if state.is_blocked(&peer_id) {
         fail_invite(&state, &invite_id, "对方已被拉黑，文件未发送");
         return;
     }
     crate::task::spawn("push invite", async move {
+        // 发送前（WS/HTTP 共用同一条事件序列化）按**当前实际身份确认状态**清洗群上下文：
+        // 已配对（WS 长连接/HTTP 带 token 认证均以 `is_paired` 为准）且群名册校验通过才保留
+        // groupId 与群引用；未配对或成员失效一律降级为普通设备会话。首次投递与离线重投都走
+        // 这里，防止任何出口把群引用发给未确认目标。
+        let paired = state.is_paired(&peer_id);
+        let event = sanitize_outbound_invite(&state, &peer_id, event, paired);
         // 上传**只走 HTTP 新路由**：老对端的 WS 事件解析不认识上传语义，而且新路由对
         // 老版本自然是 404 —— 发送方据此报"对端版本不支持"，不会静默落到下载目录。
         if upload.is_none() && state.ws.has_connection(&peer_id) {
@@ -1397,6 +1646,33 @@ fn spawn_invite_delivery(
             }
         }
     });
+}
+
+/// 出站 `PushInvite` 的群上下文清洗（WS 事件与 HTTP 请求体共用同一份序列化结构）。
+///
+/// `identity_confirmed` 由调用方按当前实际传输身份给出（`state.is_paired(peer)`：WS 会话与
+/// HTTP token 认证都以配对关系为准）；未确认或群名册校验失败时清空 `group_id` 与群引用。
+fn sanitize_outbound_invite(
+    state: &AppState,
+    peer_id: &str,
+    mut event: WsEvent,
+    identity_confirmed: bool,
+) -> WsEvent {
+    if let WsEvent::PushInvite {
+        group_id, quote, ..
+    } = &mut event
+    {
+        let (clean_group, clean_quote) = trusted_group_scope(
+            state,
+            group_id,
+            peer_id,
+            identity_confirmed,
+            quote.clone(),
+        );
+        *group_id = clean_group;
+        *quote = clean_quote;
+    }
+    event
 }
 
 /// 邀请没送到的两类：够不着（普通推送排回队列等对端上线）/ 明确拒绝或协议不认（不重试）。
@@ -1716,6 +1992,36 @@ pub fn notify_peer(state: &AppState, peer_id: &str, event: WsEvent) {
 // 离线文件推送队列：对端上线后校验源并自动重发邀请
 // ---------------------------------------------------------------------------
 
+/// 文件邀请/续传/离线队列重投前的群归属与群引用清洗：
+///
+/// - `group_id` 为空 = 普通设备会话邀请：只清洗引用（保留合法的 1:1 文件引用）；
+/// - `group_id` 非空时，只有身份已确认来源（WS 会话身份 / 已验证配对 token：由调用方以
+///   `identity_confirmed` 传入）且本机群名册校验通过（群存在、本机仍在群、`other_id` 是当前
+///   成员）才保留 `group_id` 与引用；否则 `group_id` 清空（降级为普通设备会话）且群引用
+///   一并清除，不把群消息引用带进 1:1 会话。
+pub(crate) fn trusted_group_scope(
+    state: &AppState,
+    group_id: &str,
+    other_id: &str,
+    identity_confirmed: bool,
+    quote: Option<crate::chat::ChatQuote>,
+) -> (String, Option<crate::chat::ChatQuote>) {
+    let group_id = group_id.trim();
+    if group_id.is_empty() {
+        return (String::new(), crate::chat::clean_quote(quote));
+    }
+    if identity_confirmed && crate::group::group_membership_ok(state, group_id, other_id) {
+        return (group_id.to_string(), crate::chat::clean_quote(quote));
+    }
+    warn!(
+        group = %group_id,
+        other = %other_id,
+        identity_confirmed,
+        "文件邀请的群归属校验失败，降级为普通设备会话并清除群引用"
+    );
+    (String::new(), None)
+}
+
 /// 这台设备此刻能不能收推送（与 `push_paths_with_dest` 建批次时的在线判据一致；本机隐身不算）。
 fn peer_ready_for_push(state: &AppState, peer_id: &str) -> bool {
     state.is_online()
@@ -1760,9 +2066,17 @@ async fn validate_queued_job(job: &PushJob) -> Result<PushSource, String> {
     if job.items.is_empty() || job.manifest.is_empty() {
         return Err("排队的文件发送缺少清单".into());
     }
+    // 静态独占发送：重投前不仅要比对 size/mtime，还要按内容重新确认源仍明确不是图片
+    // （入队后/重启期间被替换成 Live JPEG 等图片候选时拒绝发送）。
+    if job.static_only {
+        validate_static_only_sources(&job.sources)?;
+    }
     let fresh = manifest_for_named_paths(&job.items).await?;
     if !same_manifest(&fresh, job) {
         return Err("源文件已变化".into());
+    }
+    if job.static_only {
+        validate_static_only_sources(&fresh.sources)?;
     }
     Ok(fresh)
 }
@@ -1843,6 +2157,16 @@ async fn flush_peer_queued_once(state: &Arc<AppState>, peer_id: &str) {
             let Some(job) = state.push.job(&invite_id) else {
                 continue;
             };
+            // 离线队列重投前同样校验群归属：队列排队期间群可能已解散/本机或目标已不在群里，
+            // 此时按当前真实身份确认状态（是否已配对；WS/HTTP 实际认证都以此为准）清空
+            // groupId + 群引用（降级为普通设备会话），不把文件归到过期群线。
+            let (group_id, quote) = trusted_group_scope(
+                state,
+                &job.group_id,
+                peer_id,
+                state.is_paired(peer_id),
+                job.quote.clone(),
+            );
             state.push.update_status(&invite_id, PushStatus::Invited);
             push_job::batch_set(
                 state,
@@ -1868,6 +2192,9 @@ async fn flush_peer_queued_once(state: &Arc<AppState>, peer_id: &str) {
                     push_job::CAP_AWAIT.to_string(),
                 ],
                 at: job.at,
+                live: job.live,
+                group_id,
+                quote,
             };
             spawn_invite_delivery(
                 state.clone(),
@@ -1954,6 +2281,9 @@ pub fn accept_invite(
                 size: inv.size,
                 is_dir: inv.is_dir,
                 count: inv.count,
+                live: inv.live,
+                group_id: inv.group_id.clone(),
+                quote: inv.quote.clone(),
                 files: inv.files.clone(),
                 caps: inv.caps.clone(),
                 dest: inv.dest.clone(),
@@ -2274,11 +2604,27 @@ pub fn resume_pending(state: &Arc<AppState>) {
             continue;
         }
         state.push.resume.note_attempt(&rec.invite_id);
+        // 离线重投前同样校验群归属：群已不存在、本机已退群、发送方已不是成员或身份未确认
+        // （未配对来源）→ 清空 groupId 与群引用（降级为普通设备会话），不把续传文件写进群聊天线。
+        let identity_confirmed = state.is_paired(&rec.sender_id);
+        let (group_id, quote) = trusted_group_scope(
+            state,
+            &rec.group_id,
+            &rec.sender_id,
+            identity_confirmed,
+            rec.quote.clone(),
+        );
         // 挂回 `inbound`：它同时是"这一轮在跑"的标志（`cancel_receive` 也靠它叫停）。
-        match state.push.insert_invite(rec.to_invite()) {
+        let mut pending = rec.to_invite();
+        pending.group_id = group_id.clone();
+        pending.quote = quote.clone();
+        match state.push.insert_invite(pending) {
             push_job::InsertInviteResult::Inserted => {
                 debug!(invite = %rec.invite_id, sender = %rec.sender_id, "接着收这条没传完的推送");
-                push_job::spawn_download(state.clone(), rec.to_invite(), rec.sender_id.clone());
+                let mut running = rec.to_invite();
+                running.group_id = group_id;
+                running.quote = quote;
+                push_job::spawn_download(state.clone(), running, rec.sender_id.clone());
             }
             push_job::InsertInviteResult::Duplicate => {
                 debug!(invite = %rec.invite_id, "续传邀请已在 inbound 中，跳过重复启动");
@@ -2529,6 +2875,9 @@ mod tests {
             size: files.iter().map(|f| f.size).sum(),
             is_dir: true,
             count: files.len(),
+            live: false,
+            group_id: String::new(),
+            quote: None,
             files,
             caps: vec![push_job::CAP_STREAM.to_string()],
             dest: Some(upload_dest(dest_path)),
@@ -3002,6 +3351,9 @@ mod tests {
             size: 1,
             is_dir: false,
             count: 1,
+            live: false,
+            group_id: String::new(),
+            quote: None,
             files: Vec::new(),
             caps: Vec::new(),
             dest: None,
@@ -3051,9 +3403,13 @@ mod tests {
             name: "a.txt".into(),
             count: 1,
             skipped: 0,
+            live: false,
             per_target_total: 10,
             dest: None,
             roots: Vec::new(),
+            root_names: Vec::new(),
+            group_id: String::new(),
+            quote: None,
             targets,
             last_emit: Instant::now(),
         }
@@ -3349,5 +3705,594 @@ mod tests {
             matches!(rx2.try_recv(), Ok(WsEvent::PushDone { .. })),
             "有会话就走 WS"
         );
+    }
+
+    /// P1-N01：离线续传/队列重投前的群归属清洗（身份确认 + 群名册校验），失败时
+    /// `groupId` 与群引用一并清空；普通 1:1 邀请的合法引用保留。
+    #[test]
+    fn trusted_group_scope_checks_identity_membership_and_quote() {
+        let state = reconcile_state();
+        let own_id = state.config.lock().device_id.clone();
+        let member = |id: &str| crate::group::Member {
+            id: id.to_string(),
+            name: id.to_string(),
+            pubkey: String::new(),
+        };
+        let gid = state.groups.create(
+            member(&own_id),
+            vec![member("peer-member")],
+            "离线群",
+        );
+        let quote = || {
+            Some(crate::chat::ChatQuote {
+                id: "g-msg".into(),
+                text: "群消息".into(),
+                from_me: false,
+                from_name: "PC-A".into(),
+            })
+        };
+        let (group, quote_out) =
+            trusted_group_scope(&state, &gid, "peer-member", true, quote());
+        assert_eq!(group, gid, "身份已确认 + 合法成员保留 groupId");
+        assert_eq!(quote_out, quote(), "合法群邀请保留引用");
+
+        let (group, quote_out) =
+            trusted_group_scope(&state, &gid, "peer-member", false, quote());
+        assert!(group.is_empty(), "未确认身份不能保留 groupId");
+        assert!(quote_out.is_none(), "降级时清空群引用");
+
+        let (group, quote_out) =
+            trusted_group_scope(&state, &gid, "peer-stranger", true, quote());
+        assert!(group.is_empty(), "非成员清空 groupId");
+        assert!(quote_out.is_none(), "非成员降级清空群引用");
+
+        let (group, quote_out) =
+            trusted_group_scope(&state, "missing-group", "peer-member", true, quote());
+        assert!(group.is_empty(), "群不存在清空 groupId");
+        assert!(quote_out.is_none(), "群不存在清空群引用");
+
+        // 普通 1:1 邀请（groupId 空）的合法引用保留。
+        let (group, quote_out) = trusted_group_scope(&state, "", "peer-any", false, quote());
+        assert!(group.is_empty());
+        assert_eq!(quote_out, quote(), "1:1 文件引用不能被误清");
+
+        state.groups.leave(&gid, &own_id);
+        let (group, quote_out) =
+            trusted_group_scope(&state, &gid, "peer-member", true, quote());
+        assert!(group.is_empty(), "本机已退群清空 groupId");
+        assert!(quote_out.is_none(), "本机已退群清空群引用");
+    }
+
+    /// P1-N01：离线队列重投时目标成员关系失效（目标已不在群里）→ 仅投递普通文件会话，
+    /// `groupId` 与群引用都清空。
+    #[tokio::test]
+    async fn queued_push_redelivery_drops_group_and_quote_when_membership_invalid() {
+        use crate::config::PeerDevice;
+
+        let state = reconcile_state();
+        let own_id = state.config.lock().device_id.clone();
+        let member = |id: &str| crate::group::Member {
+            id: id.to_string(),
+            name: id.to_string(),
+            pubkey: String::new(),
+        };
+        let gid = state.groups.create(
+            member(&own_id),
+            vec![member("peer-member")],
+            "离线群",
+        );
+        state.upsert_peer(&PeerDevice {
+            id: "peer-gone".into(),
+            name: "PC-GONE".into(),
+            ip: "127.0.0.1".into(),
+            port: 40000,
+            online: true,
+            paired: true,
+            ..Default::default()
+        });
+        let dir = crate::test_support::TestDir::new("queued_group_redeliver");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let items = vec![(file.clone(), Some("a.txt".to_string()))];
+        let source = manifest_for_named_paths(&items).await.unwrap();
+        let job = push_job::PushJob::new(
+            "inv-off".into(),
+            "batch-off".into(),
+            "peer-gone".into(),
+            "PC-GONE".into(),
+            source.name.clone(),
+            source.is_dir,
+            source.sources.clone(),
+            true,
+            None,
+            source.files.clone(),
+            items.clone(),
+            123,
+            true,
+            false,
+            false,
+            gid.clone(),
+            Some(crate::chat::ChatQuote {
+                id: "g-msg".into(),
+                text: "群消息".into(),
+                from_me: false,
+                from_name: "PC-GONE".into(),
+            }),
+        );
+        state.push.insert_job(job);
+        state.push.insert_batch(push_job::PushBatch {
+            id: "batch-off".into(),
+            name: source.name.clone(),
+            count: source.count,
+            skipped: source.skipped,
+            live: false,
+            per_target_total: source.total,
+            dest: None,
+            roots: vec![file.to_string_lossy().to_string()],
+            root_names: vec!["a.txt".into()],
+            group_id: gid.clone(),
+            quote: None,
+            targets: vec![push_job::BatchTarget {
+                peer_id: "peer-gone".into(),
+                peer_name: "PC-GONE".into(),
+                invite_id: "inv-off".into(),
+                transport: crate::config::PeerTransport::OrbDrop,
+                paired: true,
+                state: push_job::TargetState::Queued,
+                received: 0,
+                error: None,
+            }],
+            last_emit: Instant::now(),
+        });
+        let (tx, mut rx) = mpsc::channel(crate::ws::EVENT_QUEUE_CAPACITY);
+        state.ws.register("peer-gone", tx);
+        flush_peer_queued_once(&state, "peer-gone").await;
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("应投递重发邀请")
+            .expect("通道仍在");
+        match event {
+            WsEvent::PushInvite {
+                group_id,
+                quote,
+                name,
+                ..
+            } => {
+                assert_eq!(name, "a.txt", "仍按普通文件会话投递给原设备");
+                assert!(group_id.is_empty(), "成员关系失效后必须清空 groupId");
+                assert!(quote.is_none(), "成员关系失效后必须清空群引用");
+            }
+            other => panic!("期望 PushInvite，得到 {}", other.type_name()),
+        }
+        state.ws.unregister("peer-gone", 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P0-N01-B：static_only 内容确认只接受明确 not_image；图片候选/封装/空文件拒绝。
+    #[test]
+    fn static_only_validation_accepts_plain_files_and_rejects_image_candidates() {
+        let dir = temp_dir("static_only_validate");
+        let doc = dir.join("doc.pdf");
+        std::fs::write(&doc, b"%PDF-1.7\nplain document").unwrap();
+        let jpeg = dir.join("img.jpg");
+        std::fs::write(&jpeg, [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x00]).unwrap();
+        let envelope = dir.join("env.bin");
+        std::fs::write(
+            &envelope,
+            crate::envelope::encode("jpg", &[0xFF, 0xD8, 0xFF, 0xD9]),
+        )
+        .unwrap();
+        let empty = dir.join("empty.bin");
+        std::fs::write(&empty, b"").unwrap();
+
+        let sources = |p: &std::path::Path| {
+            HashMap::from([("f".to_string(), p.to_path_buf())])
+        };
+        assert!(validate_static_only_sources(&sources(&doc)).is_ok());
+        for (label, path) in [
+            ("jpeg", &jpeg),
+            ("envelope", &envelope),
+            ("empty", &empty),
+        ] {
+            let err = validate_static_only_sources(&sources(path)).unwrap_err();
+            assert!(
+                err.contains("静态独占") || err.contains("无法确认"),
+                "{label}: {err}"
+            );
+        }
+    }
+
+    /// P0-N01-B：static_only 入队后源被替换成图片候选/无法确认（含重启恢复）→ 重投前
+    /// 重新按内容校验失败、取消批次且不发出任何邀请；标志随 PushJob/OutJob 持久化。
+    #[tokio::test]
+    async fn static_only_queued_push_revalidates_content_after_restore() {
+        for (tag, replacement) in [
+            ("jpeg", vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00]),
+            ("empty", Vec::new()),
+        ] {
+            let state = reconcile_state();
+            let peer_id = format!("peer-static-{tag}");
+            state.upsert_peer(&crate::config::PeerDevice {
+                id: peer_id.clone(),
+                name: "PC-S".into(),
+                ip: String::new(),
+                port: 0,
+                online: false,
+                paired: false,
+                ..Default::default()
+            });
+            let dir = temp_dir(&format!("static_only_queue_{tag}"));
+            let file = dir.join("doc.txt");
+            std::fs::write(&file, b"plain document").unwrap();
+
+            // 初始把图片候选交给 static_only：直接拒绝，不建批/不建任务。
+            if tag == "jpeg" {
+                let jpeg_file = dir.join("bad.jpg");
+                std::fs::write(&jpeg_file, &replacement).unwrap();
+                let err = push_paths(
+                    state.clone(),
+                    vec![jpeg_file.to_string_lossy().into_owned()],
+                    vec![peer_id.clone()],
+                    None,
+                    None,
+                    false,
+                    true,
+                )
+                .await
+                .unwrap_err();
+                assert!(err.contains("图片"), "{err}");
+                assert!(
+                    state.push.batches.lock().is_empty(),
+                    "static_only 拒绝时不能建批"
+                );
+            }
+
+            let view = push_paths(
+                state.clone(),
+                vec![file.to_string_lossy().into_owned()],
+                vec![peer_id.clone()],
+                None,
+                None,
+                false,
+                true,
+            )
+            .await
+            .expect("非图片文件在 static_only 下应入队");
+            assert_eq!(view.targets[0].state, "queued");
+            let batch_id = view.batch_id.clone();
+            let invite_id = view.targets[0].invite_id.clone();
+
+            // 标志随 OutJob 落盘。
+            let (jobs, _) = state.push.out.snapshot();
+            assert!(
+                jobs.iter().any(|j| j.id == invite_id && j.static_only),
+                "OutJob 必须持久化 static_only"
+            );
+
+            // 模拟重启：清掉内存后从 push_out 恢复，static_only 不丢。
+            crate::transfer::watch::unwatch(&state, &batch_id);
+            state.push.batches.lock().clear();
+            state.push.jobs.lock().clear();
+            assert!(push_job::restore_outbound(&state) >= 1);
+            assert!(
+                state.push.job(&invite_id).is_some_and(|j| j.static_only),
+                "重启恢复后 static_only 不能丢"
+            );
+            // 恢复会按 roots 重新挂源监视；本用例隔离出"重投前内容校验"这道闸门。
+            crate::transfer::watch::unwatch(&state, &batch_id);
+
+            // 源在等待/重启期间被替换成 JPEG 候选或空文件（无法确认）。
+            std::fs::write(&file, &replacement).unwrap();
+            let (tx, mut rx) = mpsc::channel(crate::ws::EVENT_QUEUE_CAPACITY);
+            let gen = state.ws.register(&peer_id, tx);
+            flush_peer_queued_once(&state, &peer_id).await;
+            assert!(
+                rx.try_recv().is_err(),
+                "{tag} 替换后不能发出邀请"
+            );
+            let target = state
+                .push
+                .target_of_invite(&invite_id)
+                .expect("批次仍在（已取消）");
+            assert_eq!(target.state, push_job::TargetState::Cancelled);
+            assert!(target
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("源文件已变化")));
+            assert!(state.push.job(&invite_id).is_none(), "任务已清掉");
+            assert!(
+                !state.push.out.snapshot().0.iter().any(|j| j.id == invite_id),
+                "落盘任务也已清掉"
+            );
+            state.ws.unregister(&peer_id, gen);
+        }
+    }
+
+    /// P0-N01-B：实际打开读取前（分帧流发送）在同一个文件句柄上重新确认内容；
+    /// 源已变成图片候选时只回 ERR、不发任何 BLOCK 字节。
+    #[tokio::test]
+    async fn static_only_stream_serve_rechecks_opened_file_before_sending() {
+        let state = reconcile_state();
+        let dir = temp_dir("static_only_serve");
+        let file = dir.join("doc.txt");
+        std::fs::write(&file, [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01]).unwrap();
+        let sources = HashMap::from([("doc.txt".to_string(), file.clone())]);
+        let job = PushJob::new(
+            "inv-serve".into(),
+            "batch-serve".into(),
+            "peer-serve".into(),
+            "PC-S".into(),
+            "doc.txt".into(),
+            false,
+            sources,
+            false,
+            None,
+            Vec::new(),
+            Vec::new(),
+            0,
+            false,
+            false,
+            true,
+            String::new(),
+            None,
+        );
+        state.push.insert_job(job);
+        let req = crate::transfer::stream::StreamRequest {
+            id: "inv-serve".into(),
+            block_size: 1024,
+            tasks: vec![crate::transfer::stream::StreamTask {
+                path: "doc.txt".into(),
+                index: 0,
+            }],
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        stream_send::serve(&state, &req, &tx).await;
+        drop(tx);
+        let mut wire = Vec::new();
+        while let Some(frame) = rx.recv().await {
+            wire.extend_from_slice(&frame);
+        }
+        let mut reader = crate::transfer::stream::RecordReader::new(&wire[..]);
+        let mut saw_err = false;
+        let mut saw_block = false;
+        loop {
+            match reader.next().await.unwrap() {
+                crate::transfer::stream::Record::Err { path, message } => {
+                    assert_eq!(path, "doc.txt");
+                    assert!(
+                        message.contains("图片") || message.contains("静态独占"),
+                        "{message}"
+                    );
+                    saw_err = true;
+                }
+                crate::transfer::stream::Record::BlockHeader { .. }
+                | crate::transfer::stream::Record::File { .. } => saw_block = true,
+                crate::transfer::stream::Record::End => break,
+                _ => {}
+            }
+        }
+        assert!(saw_err, "应回 ERR 说明拒绝原因");
+        assert!(!saw_block, "绝不能发送 FILE/BLOCK 字节");
+    }
+
+    async fn capture_invite(
+        state: &Arc<AppState>,
+        peer_id: &str,
+        paired: bool,
+        group_id: &str,
+        quote: Option<crate::chat::ChatQuote>,
+        path: &std::path::Path,
+    ) -> WsEvent {
+        state.upsert_peer(&crate::config::PeerDevice {
+            id: peer_id.into(),
+            name: peer_id.into(),
+            ip: "127.0.0.1".into(),
+            port: 40_000,
+            online: true,
+            paired,
+            ..Default::default()
+        });
+        let (tx, mut rx) = mpsc::channel(crate::ws::EVENT_QUEUE_CAPACITY);
+        let gen = state.ws.register(peer_id, tx);
+        push_paths_ext(
+            state.clone(),
+            vec![path.to_string_lossy().into_owned()],
+            vec![peer_id.to_string()],
+            None,
+            Some(1),
+            false,
+            false,
+            group_id.to_string(),
+            quote,
+        )
+        .await
+        .expect("推送应建批并发出邀请");
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("应投递邀请")
+            .expect("通道仍在");
+        state.ws.unregister(peer_id, gen);
+        event
+    }
+
+    /// P1-N01：发送端首次投递在序列化/发送前按当前配对状态清洗群上下文。
+    /// 未配对但仍在群名册 → 清空 group_id/群引用（出站 JSON 也不带）；已配对成员保留；
+    /// 失效成员（不在名册）清空。
+    #[tokio::test]
+    async fn outbound_invite_sanitizes_group_scope_at_send_time() {
+        let state = reconcile_state();
+        let own_id = state.config.lock().device_id.clone();
+        let member = |id: &str| crate::group::Member {
+            id: id.to_string(),
+            name: id.to_string(),
+            pubkey: String::new(),
+        };
+        let unpaired_member = format!("peer-u-{}", uuid::Uuid::new_v4());
+        let paired_member = format!("peer-p-{}", uuid::Uuid::new_v4());
+        let stranger = format!("peer-s-{}", uuid::Uuid::new_v4());
+        let gid = state.groups.create(
+            member(&own_id),
+            vec![member(&unpaired_member), member(&paired_member)],
+            "发送端群",
+        );
+        let quote = || {
+            Some(crate::chat::ChatQuote {
+                id: "g-msg".into(),
+                text: "群消息".into(),
+                from_me: false,
+                from_name: "PC".into(),
+            })
+        };
+        let dir = temp_dir("outbound_group_scope");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, b"hello").unwrap();
+
+        // 未配对但仍在群名册：清空且出站 JSON 不带这两个字段。
+        let event =
+            capture_invite(&state, &unpaired_member, false, &gid, quote(), &file).await;
+        match &event {
+            WsEvent::PushInvite {
+                group_id, quote, ..
+            } => {
+                assert!(group_id.is_empty(), "未配对成员必须清空 groupId");
+                assert!(quote.is_none(), "未配对成员必须清空群引用");
+            }
+            other => panic!("期望 PushInvite，得到 {}", other.type_name()),
+        }
+        let json = serde_json::to_value(&event).unwrap();
+        assert!(
+            json.get("group_id").is_none(),
+            "出站 JSON 不应含 group_id: {json}"
+        );
+        assert!(
+            json.get("quote").is_none(),
+            "出站 JSON 不应含 quote: {json}"
+        );
+
+        // 已配对成员：保留 groupId 与群引用。
+        let event = capture_invite(&state, &paired_member, true, &gid, quote(), &file).await;
+        match &event {
+            WsEvent::PushInvite {
+                group_id, quote, ..
+            } => {
+                assert_eq!(group_id, &gid);
+                assert_eq!(quote.as_ref().map(|q| q.id.as_str()), Some("g-msg"));
+            }
+            other => panic!("期望 PushInvite，得到 {}", other.type_name()),
+        }
+
+        // 已配对但已不在群名册：清空。
+        let event = capture_invite(&state, &stranger, true, &gid, quote(), &file).await;
+        match &event {
+            WsEvent::PushInvite {
+                group_id, quote, ..
+            } => {
+                assert!(group_id.is_empty(), "非成员清空 groupId");
+                assert!(quote.is_none(), "非成员清空群引用");
+            }
+            other => panic!("期望 PushInvite，得到 {}", other.type_name()),
+        }
+    }
+
+    /// P1-N01：离线队列重投对"仍在群名册但未配对"的目标也必须清空 group_id 与群引用。
+    #[tokio::test]
+    async fn queued_push_redelivery_drops_group_and_quote_for_unpaired_member() {
+        use crate::config::PeerDevice;
+
+        let state = reconcile_state();
+        let own_id = state.config.lock().device_id.clone();
+        let member = |id: &str| crate::group::Member {
+            id: id.to_string(),
+            name: id.to_string(),
+            pubkey: String::new(),
+        };
+        let peer_id = format!("peer-qu-{}", uuid::Uuid::new_v4());
+        let gid = state
+            .groups
+            .create(member(&own_id), vec![member(&peer_id)], "离线群");
+        state.upsert_peer(&PeerDevice {
+            id: peer_id.clone(),
+            name: "PC-QU".into(),
+            ip: "127.0.0.1".into(),
+            port: 40_000,
+            online: true,
+            paired: false,
+            ..Default::default()
+        });
+        let dir = temp_dir("queued_unpaired_group");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let items = vec![(file.clone(), Some("a.txt".to_string()))];
+        let source = manifest_for_named_paths(&items).await.unwrap();
+        let job = push_job::PushJob::new(
+            "inv-qu".into(),
+            "batch-qu".into(),
+            peer_id.clone(),
+            "PC-QU".into(),
+            source.name.clone(),
+            source.is_dir,
+            source.sources.clone(),
+            false,
+            None,
+            source.files.clone(),
+            items.clone(),
+            123,
+            true,
+            false,
+            false,
+            gid.clone(),
+            Some(crate::chat::ChatQuote {
+                id: "g-msg".into(),
+                text: "群消息".into(),
+                from_me: false,
+                from_name: "PC-QU".into(),
+            }),
+        );
+        state.push.insert_job(job);
+        state.push.insert_batch(push_job::PushBatch {
+            id: "batch-qu".into(),
+            name: source.name.clone(),
+            count: source.count,
+            skipped: source.skipped,
+            live: false,
+            per_target_total: source.total,
+            dest: None,
+            roots: vec![file.to_string_lossy().to_string()],
+            root_names: vec!["a.txt".into()],
+            group_id: gid.clone(),
+            quote: None,
+            targets: vec![push_job::BatchTarget {
+                peer_id: peer_id.clone(),
+                peer_name: "PC-QU".into(),
+                invite_id: "inv-qu".into(),
+                transport: crate::config::PeerTransport::OrbDrop,
+                paired: false,
+                state: push_job::TargetState::Queued,
+                received: 0,
+                error: None,
+            }],
+            last_emit: Instant::now(),
+        });
+        let (tx, mut rx) = mpsc::channel(crate::ws::EVENT_QUEUE_CAPACITY);
+        let gen = state.ws.register(&peer_id, tx);
+        flush_peer_queued_once(&state, &peer_id).await;
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("应投递重发邀请")
+            .expect("通道仍在");
+        match event {
+            WsEvent::PushInvite {
+                group_id,
+                quote,
+                name,
+                ..
+            } => {
+                assert_eq!(name, "a.txt");
+                assert!(group_id.is_empty(), "未配对成员重投必须清空 groupId");
+                assert!(quote.is_none(), "未配对成员重投必须清空群引用");
+            }
+            other => panic!("期望 PushInvite，得到 {}", other.type_name()),
+        }
+        state.ws.unregister(&peer_id, gen);
     }
 }

@@ -247,6 +247,15 @@ pub struct InviteBody {
     /// 老对端不带 → 0 → 接收侧退回"收到的那一刻"。
     #[serde(default)]
     at: u64,
+    /// 这批是不是实况照片（Live Photo；见 `WsEvent::PushInvite::live`）。老对端不带 → false。
+    #[serde(default)]
+    live: bool,
+    /// 这批文件属于哪个群聊（见 `WsEvent::PushInvite::group_id`）。老对端不带 → 空串。
+    #[serde(default)]
+    group_id: String,
+    /// 这批文件的引用回复快照（见 `WsEvent::PushInvite::quote`）。老对端不带 → None。
+    #[serde(default)]
+    quote: Option<crate::chat::ChatQuote>,
     /// **上传到共享项**的目标（只有 `/push/upload/invite` 带；普通推送没有）。
     #[serde(default)]
     dest: Option<crate::transfer::UploadDest>,
@@ -333,6 +342,18 @@ pub async fn push_invite_handler(
         "inbound push invite (http)"
     );
 
+    let live = body.live;
+    // 接收端校验远端携带的 groupId 与群引用：只有身份已确认来源（已配对 + 本次 token 核实）
+    // 且本机群名册校验通过（群存在、本机仍在群、发送方是当前名册成员）才保留；未配对 HTTP
+    // 请求体里的 sender.id 只是自报字符串，不能进群。校验不通过一律降级为普通设备会话
+    // （清空 groupId 并清除群引用），普通文件邀请流程照常。
+    let (group_id, quote) = crate::transfer::trusted_group_scope(
+        &state,
+        &body.group_id,
+        &body.sender.id,
+        paired,
+        body.quote,
+    );
     let mut invite = InboundInvite {
         invite_id: invite_id.clone(),
         sender: body.sender,
@@ -340,6 +361,9 @@ pub async fn push_invite_handler(
         size: body.size,
         is_dir: body.is_dir,
         count: body.count,
+        live,
+        group_id: group_id.clone(),
+        quote: quote.clone(),
         files: body.files,
         caps: body.caps,
         // 上传目标只在 `/push/upload/invite` 那条路出现；普通推送恒为 None。
@@ -380,6 +404,9 @@ pub async fn push_invite_handler(
             "isDir": invite.is_dir,
             "count": invite.count,
             "auto": auto,
+            "live": invite.live,
+            "groupId": group_id,
+            "quote": quote,
             // 这条文件消息在会话时间线上的位置（发送方点的）。
             "at": body.at,
         }),
@@ -559,6 +586,9 @@ pub async fn push_upload_invite_handler(
         // 上传永远按清单走（单文件也合成一条），后面两条引擎都不必再分叉。
         is_dir: true,
         count: body.count,
+        live: false,
+        group_id: String::new(),
+        quote: None,
         files: if body.files.is_empty() {
             vec![FileEntry {
                 path: body.name.clone(),
@@ -627,6 +657,7 @@ pub async fn push_upload_invite_handler(
                 "size": ui_size,
                 "isDir": ui_is_dir,
                 "count": ui_count,
+                "live": false,
                 "auto": true,
                 "at": at,
                 "upload": true,
@@ -755,7 +786,7 @@ pub async fn push_download_handler(
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
 
-    let (source_path, peer_paired, peer_id, cancel) =
+    let (source_path, peer_paired, peer_id, cancel, static_only) =
         match state.push.download_target(id, file_path) {
             // 这条推送已经被发送方取消 / 传完了。
             DownloadTarget::Missing => {
@@ -771,7 +802,8 @@ pub async fn push_download_handler(
                 peer_paired,
                 peer_id,
                 cancel,
-            } => (path, peer_paired, peer_id, cancel),
+                static_only,
+            } => (path, peer_paired, peer_id, cancel, static_only),
         };
     authorize(&state, &headers, peer_paired, &peer_id)?;
 
@@ -792,6 +824,23 @@ pub async fn push_download_handler(
     if !meta.is_file() {
         return Err((StatusCode::NOT_FOUND, "文件不存在".into()));
     }
+    // 静态独占发送：在同一个已打开句柄上先读有限文件头重新确认内容仍明确不是图片
+    // （清单建好/邀请之后被替换成 Live JPEG 等图片候选时拒绝，绝不发送字节）。
+    if static_only {
+        let prefix = crate::transfer::read_header_prefix(&mut file)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("读取文件头失败: {e}"),
+                )
+            })?;
+        crate::transfer::static_only_check_header(
+            file_path,
+            crate::live::classify_header(&prefix),
+        )
+        .map_err(|e| (StatusCode::CONFLICT, e))?;
+    }
     let file_size = meta.len();
 
     // `offset` 越过当前长度 = 源文件在清单建好之后变小或被换掉了。
@@ -803,7 +852,7 @@ pub async fn push_download_handler(
         return Err((StatusCode::CONFLICT, "源文件在传输中被修改".into()));
     }
 
-    if offset > 0 {
+    if offset > 0 || static_only {
         use tokio::io::AsyncSeekExt;
         if let Err(e) = file.seek(std::io::SeekFrom::Start(offset)).await {
             return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Seek失败: {e}")));
@@ -979,6 +1028,9 @@ mod tests {
             size: 3,
             is_dir: false,
             count: 1,
+            live: false,
+            group_id: String::new(),
+            quote: None,
             files: Vec::new(),
             caps: Vec::new(),
             dest: None,
@@ -1014,6 +1066,9 @@ mod tests {
             files: Vec::new(),
             caps: vec![crate::transfer::push_job::CAP_AWAIT.into()],
             at: 0,
+            live: false,
+            group_id: String::new(),
+            quote: None,
             dest: None,
         };
         let err = push_invite_handler(
@@ -1145,6 +1200,9 @@ mod tests {
             }],
             caps: vec![crate::transfer::push_job::CAP_AWAIT.into()],
             at: 0,
+            live: false,
+            group_id: String::new(),
+            quote: None,
             dest: Some(crate::transfer::UploadDest {
                 share_id: share.into(),
                 path: "sub".into(),
@@ -1307,5 +1365,207 @@ mod tests {
         assert_eq!(parsed.invite_id, "inv-limit");
         assert_eq!(parsed.count, 1);
         assert!(parsed.files.is_empty());
+    }
+
+    /// HTTP 邀请体就是线上 `WsEvent::PushInvite` + `port`（见 `transfer::deliver_invite_http`）。
+    /// `live` 必须逐字对上；老对端不带这个字段时解成 false（向后兼容）。
+    #[test]
+    fn invite_body_shape_matches_wire_event_with_live() {
+        let event = WsEvent::PushInvite {
+            invite_id: "inv-live".into(),
+            sender: PeerInfo {
+                id: "pc-a".into(),
+                name: "PC-A".into(),
+            },
+            name: "live.jpg".into(),
+            size: 4096,
+            is_dir: false,
+            count: 1,
+            files: Vec::new(),
+            caps: vec![
+                crate::transfer::push_job::CAP_STREAM.into(),
+                crate::transfer::push_job::CAP_AWAIT.into(),
+            ],
+            at: 123,
+            live: true,
+            group_id: "grp-1".into(),
+            quote: Some(crate::chat::ChatQuote {
+                id: "q1".into(),
+                text: "原消息".into(),
+                from_me: true,
+                from_name: String::new(),
+            }),
+        };
+        let mut value = serde_json::to_value(&event).unwrap();
+        value["port"] = serde_json::json!(3890);
+        let parsed: InviteBody = serde_json::from_value(value).expect("邀请体字段名要对得上");
+        assert_eq!(parsed.invite_id, "inv-live");
+        assert!(parsed.live, "live 要沿 HTTP 邀请原样传过去");
+        assert_eq!(parsed.group_id, "grp-1", "groupId 要沿 HTTP 邀请原样传过去");
+        assert_eq!(parsed.quote.as_ref().map(|q| q.id.as_str()), Some("q1"));
+        assert_eq!(parsed.at, 123);
+
+        let mut old = serde_json::to_value(&event).unwrap();
+        old.as_object_mut().unwrap().remove("live");
+        old.as_object_mut().unwrap().remove("group_id");
+        old.as_object_mut().unwrap().remove("quote");
+        old["port"] = serde_json::json!(3890);
+        let parsed: InviteBody = serde_json::from_value(old).expect("老对端不带 live 也要能解析");
+        assert!(!parsed.live, "老对端缺 live → 默认 false");
+        assert!(parsed.group_id.is_empty(), "老对端缺 groupId → 空串");
+        assert!(parsed.quote.is_none(), "老对端缺 quote → None");
+    }
+
+    /// P1-N01：HTTP 邀请的群归属与群引用只对已验证身份（配对 token）且名册成员保留；
+    /// 未配对 HTTP 即使 sender.id 在名册里也不能进群（降级普通会话并清空群引用）。
+    #[tokio::test]
+    async fn http_push_invite_group_id_requires_verified_paired_identity() {
+        let st = state();
+        let own_id = st.config.lock().device_id.clone();
+        let member = |id: &str| crate::group::Member {
+            id: id.to_string(),
+            name: id.to_string(),
+            pubkey: String::new(),
+        };
+        let gid = st.groups.create(
+            member(&own_id),
+            vec![member("peer-member"), member("peer-paired")],
+            "HTTP群",
+        );
+        crate::credential::set_peer_credential("peer-paired", "tok-paired", &"a".repeat(64))
+            .unwrap();
+        crate::credential::set_peer_credential(
+            "peer-paired-stranger",
+            "tok-stranger",
+            &"b".repeat(64),
+        )
+        .unwrap();
+        let quote = || {
+            Some(crate::chat::ChatQuote {
+                id: "g-msg".into(),
+                text: "群消息".into(),
+                from_me: false,
+                from_name: "PC-H".into(),
+            })
+        };
+        let body = |invite: &str, sender: &str, group: &str, quote: Option<crate::chat::ChatQuote>| InviteBody {
+            invite_id: invite.into(),
+            sender: PeerInfo {
+                id: sender.into(),
+                name: "PC-H".into(),
+            },
+            port: 40000,
+            name: "a.txt".into(),
+            size: 3,
+            is_dir: false,
+            count: 1,
+            files: Vec::new(),
+            caps: vec![crate::transfer::push_job::CAP_AWAIT.into()],
+            at: 0,
+            live: false,
+            group_id: group.into(),
+            quote,
+            dest: None,
+        };
+        let call = |invite: &str,
+                    sender: &str,
+                    group: &str,
+                    quote: Option<crate::chat::ChatQuote>,
+                    token: Option<&'static str>| {
+            let body = body(invite, sender, group, quote);
+            let st = st.clone();
+            async move {
+                let mut headers = HeaderMap::new();
+                if let Some(token) = token {
+                    headers.insert(
+                        "authorization",
+                        format!("Bearer {token}").parse().unwrap(),
+                    );
+                }
+                push_invite_handler(
+                    State(st),
+                    ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40123))),
+                    headers,
+                    json_request(&body),
+                )
+                .await
+            }
+        };
+
+        // 未配对 HTTP：自称名册成员也不能进群，群引用清空，仍按普通文件邀请收下。
+        let _ = call("inv-unpaired-member", "peer-member", &gid, quote(), None)
+            .await
+            .expect("未配对成员邀请仍按普通设备会话收下");
+        {
+            let inbound = st.push.inbound.lock();
+            let inv = inbound.get("inv-unpaired-member").expect("邀请已入表");
+            assert!(inv.group_id.is_empty(), "未配对 HTTP 不能进群");
+            assert!(inv.quote.is_none(), "降级普通会话时清空群引用");
+        }
+
+        // 已配对但成员不在群：清空 groupId 与群引用。
+        let _ = call(
+            "inv-paired-stranger",
+            "peer-paired-stranger",
+            &gid,
+            quote(),
+            Some("tok-stranger"),
+        )
+        .await
+        .expect("已配对非成员邀请仍按普通设备会话收下");
+        {
+            let inbound = st.push.inbound.lock();
+            let inv = inbound.get("inv-paired-stranger").expect("邀请已入表");
+            assert!(inv.group_id.is_empty(), "非成员清空 groupId");
+            assert!(inv.quote.is_none(), "非成员降级清空群引用");
+        }
+
+        // 已配对成员 + 有效 token：保留 groupId 与群引用。
+        let _ = call(
+            "inv-paired-member",
+            "peer-paired",
+            &gid,
+            quote(),
+            Some("tok-paired"),
+        )
+        .await
+        .expect("已配对成员邀请收下");
+        {
+            let inbound = st.push.inbound.lock();
+            let inv = inbound.get("inv-paired-member").expect("邀请已入表");
+            assert_eq!(inv.group_id, gid, "已配对成员保留 groupId");
+            assert_eq!(inv.quote, quote(), "已配对成员保留群引用");
+        }
+
+        // 已配对成员但群不存在：清空 groupId 与群引用。
+        let _ = call(
+            "inv-paired-missing",
+            "peer-paired",
+            "missing-group",
+            quote(),
+            Some("tok-paired"),
+        )
+        .await
+        .expect("不存在的群邀请仍收下");
+        {
+            let inbound = st.push.inbound.lock();
+            let inv = inbound.get("inv-paired-missing").expect("邀请已入表");
+            assert!(inv.group_id.is_empty(), "群不存在清空 groupId");
+            assert!(inv.quote.is_none(), "群不存在清空群引用");
+        }
+
+        // 未配对直连（groupId 空）的合法 1:1 文件引用不被误清。
+        let _ = call("inv-unpaired-direct", "peer-member", "", quote(), None)
+            .await
+            .expect("普通直连邀请收下");
+        {
+            let inbound = st.push.inbound.lock();
+            let inv = inbound.get("inv-unpaired-direct").expect("邀请已入表");
+            assert!(inv.group_id.is_empty());
+            assert_eq!(inv.quote, quote(), "1:1 文件引用保留");
+        }
+
+        crate::credential::remove_peer("peer-paired").ok();
+        crate::credential::remove_peer("peer-paired-stranger").ok();
     }
 }

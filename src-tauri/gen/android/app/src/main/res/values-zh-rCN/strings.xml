@@ -20,6 +20,8 @@
     <string name="export_missing">文件不在了：%1$s</string>
     <string name="export_is_directory">这是文件夹：保存到手机一次只处理一个文件</string>
     <string name="export_no_output">系统没有给出可写的位置</string>
+    <string name="export_publish_failed">保存到相册失败：媒体库没有确认这条记录</string>
+    <string name="export_unknown_state">未能清理媒体库占位条目，发布状态未知：%1$s</string>
     <string name="export_open_failed">打不开系统的「保存到」对话框</string>
 
     <string name="pick_open_failed">打不开系统选择器</string>

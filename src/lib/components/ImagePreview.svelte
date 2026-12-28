@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { imageDataUrl } from '$lib/images';
+  import Icon from '$lib/components/Icon.svelte';
+  import { imageThumb, isImageRequestSuperseded } from '$lib/images';
   import { t } from '$lib/i18n.svelte';
   import { onDestroy, type Snippet } from 'svelte';
 
@@ -16,6 +17,7 @@
   let {
     path,
     label = '',
+    live = false,
     onopen,
     onlayout,
     flush = false,
@@ -25,6 +27,11 @@
     path: string;
     /** 无障碍名称 / 悬停提示（一般是这条文件消息的名字）。 */
     label?: string;
+    /**
+     * 是不是实况照片（Live Photo）：列表统一走 `image_thumb_data_url` 缩略图通道；该命令也会
+     * 按内容返回 `live`，因此旧版本图片消息即使没有此 prop 也能自动显示 LIVE 徽标。
+     */
+    live?: boolean;
     /** 点缩略图（看大图）。没给就只是个不可点的预览。 */
     onopen?: () => void;
     /** 缩略图真正挂上（`<img>` 的 `load`）时通知宿主：图片高度此刻才定下来，会话那边据此重新吸底。 */
@@ -42,15 +49,18 @@
   let url = $state('');
   let failed = $state(false);
   let loaded = $state(false);
+  /** 内容探测出的实况标记：旧版图片消息没有 `live` prop，也据此显示 LIVE 徽标。 */
+  let detectedLive = $state(false);
+  const isLive = $derived(live || detectedLive);
   /**
-   * 上一次认领的路径（**非响应式**：只用来挡住 `path` 没变时的重跑）。
+   * 上一次认领的路径与通道（**非响应式**：只用来挡住 `path` / `live` 没变时的重跑）。
    *
    * 调用处写的是 `path={item.path}`，Svelte 编译成 `get path() { return item.path }` ——
    * 会话每次快照都重建 item 对象，这个 getter 的依赖是 **item 本身**，不是路径字符串。
    * 于是每条新消息都会让这个 effect 重跑一次。以前它无条件 `url = ''`：缩略图闪回占位行，
-   * 而会话的吸底恰好量在那一瞬，图片回来后高度差就成了“差半行”。路径没变就别动。
+   * 而会话的吸底恰好量在那一瞬，图片回来后高度差就成了“差半行”。路径与 live 标记没变就别动。
    */
-  let shownPath: string | null = null;
+  let shownKey: string | null = null;
   /** 取数代号：换到另一条图片时旧回包作废。 */
   let request = 0;
   let alive = true;
@@ -60,23 +70,38 @@
 
   $effect(() => {
     const target = path;
-    if (target === shownPath) return;
-    shownPath = target;
+    const liveProp = live;
+    const key = `${liveProp ? 'live' : 'img'}:${target}`;
+    if (key === shownKey) return;
+    shownKey = key;
+    detectedLive = liveProp;
     url = '';
     failed = false;
     loaded = false;
-    if (!target) return;
     const token = ++request;
-    void imageDataUrl(target)
-      .then(async (next) => {
-        // 先让浏览器解码完成再挂 <img>：否则从骨架切到图片的那一帧里，
-        // 透明底的 `<img>` 会先露出后面的蓝色气泡，看起来就是闪一下蓝。
-        await decodeImage(next);
-        if (alive && token === request) url = next;
-      })
-      .catch(() => {
-        if (alive && token === request) failed = true;
-      });
+    if (!target) return;
+    const load = (attempt: number) => {
+      // 列表只用缩略图：Live 不再把整份含视频的原文件 base64 进 IPC/WebView，普通大图也缩小。
+      void imageThumb(target)
+        .then(async (thumb) => {
+          if (!alive || token !== request) return;
+          detectedLive = thumb.live;
+          // 先让浏览器解码完成再挂 <img>：否则从骨架切到图片的那一帧里，
+          // 透明底的 `<img>` 会先露出后面的蓝色气泡，看起来就是闪一下蓝。
+          await decodeImage(thumb.url);
+          if (alive && token === request) url = thumb.url;
+        })
+        .catch((e) => {
+          if (!alive || token !== request) return;
+          // 共享在途请求被别的路（如旧版关闭大图）作废时重试一次，不进入永久失败态。
+          if (isImageRequestSuperseded(e) && attempt < 1) {
+            load(attempt + 1);
+            return;
+          }
+          failed = true;
+        });
+    };
+    load(0);
   });
 
   /** 预解码一张 data URL；成功后再交给下方的 `<img>`，避免首帧空白。 */
@@ -131,10 +156,12 @@
       onclick={onopen}
     >
       <img src={url} alt={label || t('图片')} draggable="false" onload={onImageLoad} onerror={onImageError} />
+      {#if isLive}<span class="live-badge ip-live" title={t('实况照片')}><Icon name="livephoto" /></span>{/if}
     </button>
   {:else}
     <span class="ip-thumb static" class:flush class:loaded>
       <img src={url} alt={label || t('图片')} draggable="false" onload={onImageLoad} onerror={onImageError} />
+      {#if isLive}<span class="live-badge ip-live" title={t('实况照片')}><Icon name="livephoto" /></span>{/if}
     </span>
   {/if}
 {:else if path && !failed}
@@ -147,9 +174,9 @@
       aria-label={t('看大图：{label}', { label: label || t('图片') })}
       aria-busy="true"
       onclick={onopen}
-    ></button>
+    >{#if isLive}<span class="live-badge ip-live" title={t('实况照片')}><Icon name="livephoto" /></span>{/if}</button>
   {:else}
-    <span class="ip-placeholder" class:flush role="img" aria-label={label || t('图片')} aria-busy="true"></span>
+    <span class="ip-placeholder" class:flush role="img" aria-label={label || t('图片')} aria-busy="true">{#if isLive}<span class="live-badge ip-live" title={t('实况照片')}><Icon name="livephoto" /></span>{/if}</span>
   {/if}
 {:else}
   {@render children?.()}
@@ -159,6 +186,7 @@
   /* 只用基础色板里的变量（不写 `color-mix()` / `oklch()`）：这份样式会进产物那份 CSS，
      而移动端产物要过 Chrome 90 的兼容门禁，见 `scripts/check-compat.mjs`。 */
   .ip-thumb {
+    position: relative;
     display: block;
     padding: 0;
     border: 1px solid var(--border);
@@ -195,6 +223,7 @@
   /* 图片加载中：固定尺寸的骨架块 + 柔和扫光。底色用不透明 surface-2，
      铺在蓝色气泡里也不会透出气泡底色（旧占位用半透明 fg-soft，进会话时会闪一块蓝底）。 */
   .ip-placeholder {
+    position: relative;
     box-sizing: border-box;
     display: block;
     width: 168px;
@@ -216,6 +245,25 @@
     border-radius: inherit;
   }
   button.ip-placeholder { cursor: zoom-in; }
+  /* 缩略图上的 LIVE 角标：正常预览与加载占位都直接叠在图上；失败分支退回文件行，
+     文件行本身已带 LIVE 徽标（ConvoPanel / ChatScreen 的 fileRow / fileBubbleBody）。 */
+  .ip-live {
+    position: absolute;
+    top: calc(4 * var(--u, 1px));
+    left: calc(4 * var(--u, 1px));
+    z-index: 1;
+    width: calc(20 * var(--u, 1px));
+    height: calc(20 * var(--u, 1px));
+    margin: 0;
+    background: var(--accent);
+    color: var(--surface);
+    pointer-events: none;
+  }
+  .ip-live :global(.ic) {
+    width: calc(12 * var(--u, 1px));
+    height: calc(12 * var(--u, 1px));
+    stroke-width: 2;
+  }
   @keyframes ip-skeleton {
     from { background-position: 200% 0; }
     to { background-position: -200% 0; }

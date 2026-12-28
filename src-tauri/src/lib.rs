@@ -35,6 +35,10 @@ pub mod ids;
 /// 收件目录里的一项：删除本地副本（桌面右键 / 安卓长按同一个落点）。
 pub mod inbox;
 pub mod link;
+/// 实况照片（Live Photo / Motion Photo）识别与静态主图提取。
+pub mod live;
+/// 接收端保存到相册时的实况容器转换（Google Motion Photo V2 / 小米 HyperOS 兼容）。
+pub mod live_convert;
 pub mod localsend;
 pub mod log;
 pub mod mirror;
@@ -2602,16 +2606,37 @@ fn reject_pair_invite(invite_id: String, state: State<'_, Arc<AppState>>) {
 /// 它只换"对端落盘用的那个名字"，本机读字节仍走 `paths` 那一条 —— 安卓「＋」里的「应用」
 /// 就是靠它把 `/data/app/…/base.apk` 发成 `应用名_versionName(versionCode)_包名.apk`
 /// （见 `transfer::manifest_for_named_paths`）。
+///
+/// `staticOnly`（可选，默认 false）= 关闭「发送实况照片」时发送**非图片原路径普通文件**的
+/// 静态独占模式：后端在构建清单后与每次实际打开读取前都按文件头嗅探重新确认源文件仍明确为
+/// `not_image`（非空且无图片魔数）；任何图片候选（live/still/unknown）或无法确认都会拒绝
+/// 发送并返回错误。该标志随任务落盘，重启恢复/离线重投前再次校验。普通文件/开启实况/
+/// LocalSend 不传或传 false。
 #[tauri::command]
 async fn push_paths(
     paths: Vec<String>,
     peer_ids: Vec<String>,
     names: Option<Vec<String>>,
     at: Option<u64>,
+    live: Option<bool>,
+    static_only: Option<bool>,
+    group_id: Option<String>,
+    quote: Option<chat::ChatQuote>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<transfer::push_job::BatchView, String> {
     ensure_online(&state)?;
-    transfer::push_paths(state.inner().clone(), paths, peer_ids, names, at).await
+    transfer::push_paths_ext(
+        state.inner().clone(),
+        paths,
+        peer_ids,
+        names,
+        at,
+        live.unwrap_or(false),
+        static_only.unwrap_or(false),
+        group_id.unwrap_or_default(),
+        quote,
+    )
+    .await
 }
 
 /// 把本机文件/目录**上传到对端的一个共享项目录**。
@@ -2661,6 +2686,134 @@ fn save_pasted_image(data: String, ext: String) -> Result<String, String> {
 #[tauri::command]
 fn read_image_data_url(path: String) -> Result<String, String> {
     paste::preview_data_url(&path)
+}
+
+/// 批量四态探测本机文件（Live / 普通静态图 / 明确不是图片 / 无法确认），返回与 `paths`
+/// 逐位对齐的结果。
+///
+/// 契约（`crate::live::LiveProbe`，JSON 字段 camelCase）：
+/// - `{"state":"live","kind":"motionV1"|"motionV2"|"mpf"|"appendedMp4"}`；
+/// - `{"state":"still"}`：结构完整的普通静态图片；
+/// - `{"state":"not_image"}`：内容没有图片魔数（PDF/ZIP/DOCX/文本/普通二进制等），可直接按普通
+///   文件发送，不阻断正常文档传输；
+/// - `{"state":"unknown","reason":"<code>"}`：读不到/非文件/超限/空文件/截断或损坏/
+///   JPEG 完整但尾部带无法识别的追加数据等。
+///
+/// 判定只按实际内容，不依赖文件名扩展名。单个文件失败不会让整条命令失败（该项为 `unknown`）；
+/// 任务本身启动失败（IPC reject）时由前端同样按无法确认处理。明确非图片只读有限文件头
+/// （不读完整、不占解析并发闸）；图片候选/封装才在阻塞池 + 解析并发闸内按上限读完整。
+#[tauri::command]
+async fn live_probe(paths: Vec<String>) -> Result<Vec<crate::live::LiveProbe>, String> {
+    crate::live::probe_paths(paths).await
+}
+
+/// 需要发给对端的静态图结果：`extracted = true` 时 `path` 是新落盘的静态 JPEG。
+///
+/// 提取失败（不是实况 / 解析失败 / 元数据无法安全移除 / 落盘失败）一律返回 `Err` 中文错误，
+/// **绝不把原路径回传** —— 原文件含追加视频，当成静态图发出去会把整份 Live 容器发给对端。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveStaticResult {
+    pub path: String,
+    pub size: u64,
+    pub extracted: bool,
+}
+
+fn live_static_result(
+    path: &str,
+    save: impl FnOnce(&[u8]) -> Result<String, String>,
+) -> Result<LiveStaticResult, String> {
+    let src = Path::new(path);
+    let bytes = crate::live::extract_static_path(src)?;
+    let out = save(&bytes).map_err(|e| format!("静态主图落盘失败：{e}"))?;
+    Ok(LiveStaticResult {
+        path: out,
+        size: bytes.len() as u64,
+        extracted: true,
+    })
+}
+
+/// 取一张实况照片的静态主图（去掉追加视频与动态元数据段、保留 EXIF 与原始 JPEG 质量）。
+/// 失败返回 `Err`（不回退原文件路径）；走阻塞池 + 并发闸。
+#[tauri::command]
+async fn live_extract_static(path: String) -> Result<LiveStaticResult, String> {
+    crate::live::run_parse(move || live_static_result(&path, |bytes| paste::save(bytes, "jpg")))
+        .await?
+}
+
+/// `live_prepare_static` 的原子结果：`path` 是新落盘的独立发送文件，`sourceLive` 表示源文件
+/// 按 Live 严格提取了静态主图（`false` = 源本来已是静态图，字节原样拷贝）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LivePreparedStatic {
+    pub path: String,
+    pub size: u64,
+    pub source_live: bool,
+}
+
+/// 一次读盘并锁定「将真正发送的字节」：
+/// - 源是 Live → 严格静态主图提取（扩展 XMP 等无法安全处理 → Err）；
+/// - 源是普通静态图 → 本次读到的同一份字节写入独立暂存文件（不转码）；
+/// - `unknown` / `not_image` / 读取失败 / 写盘失败 → Err，绝不返回原路径或未经确认的字节。
+fn live_prepare_static_result(
+    path: &str,
+    save: impl FnOnce(&[u8], &str) -> Result<String, String>,
+) -> Result<LivePreparedStatic, String> {
+    let prepared = crate::live::prepare_static_path(Path::new(path))?;
+    let out = save(&prepared.bytes, prepared.ext)
+        .map_err(|e| format!("静态发送文件落盘失败：{e}"))?;
+    if out.is_empty() || out == path {
+        return Err("静态发送文件落盘失败：产出路径非法".into());
+    }
+    Ok(LivePreparedStatic {
+        path: out,
+        size: prepared.bytes.len() as u64,
+        source_live: prepared.source_live,
+    })
+}
+
+/// 关闭「发送实况照片」时原子化准备静态发送文件（`live_prepare_static`）：一次读取并解析
+/// 源文件（不看扩展名/草稿缓存），把将发送的静态字节写入独立暂存文件并返回
+/// `{ path, size, sourceLive }`。暂存目录与 `live_extract_static` 相同，离线队列引用受启动
+/// 清理保护（未完成队列路径不会按龄回收）；源文件上限 64 MiB；走阻塞池 + 并发闸。
+#[tauri::command]
+async fn live_prepare_static(path: String) -> Result<LivePreparedStatic, String> {
+    crate::live::run_parse(move || live_prepare_static_result(&path, paste::save_staged)).await?
+}
+
+/// 一张实况照片追加的 MP4 → `data:video/mp4;base64,...`（只取真实 MP4 段，不含厂商尾部）。
+///
+/// 只对明确识别的 Live 容器生效；视频段超上限 / 不是实况 / 解析失败返回清晰错误。
+/// 结果按 path + mtime + size 做小容量缓存（条数 + 总字节双预算），重播不重复读盘与 base64。
+#[tauri::command]
+async fn live_video_data_url(path: String) -> Result<String, String> {
+    crate::live::run_parse(move || crate::live::video_data_url(Path::new(&path))).await?
+}
+
+/// 一张实况照片的静态主图 → `data:image/jpeg;base64,...`。
+///
+/// 复用 `live_extract_static` 的提取规则（保留 EXIF、去掉追加 MP4 与动态 XMP/MPF）；
+/// 整份实况文件可以超过 12 MB 预览上限，只有提取后的主图受单独上限约束。
+#[tauri::command]
+async fn live_still_data_url(path: String) -> Result<String, String> {
+    crate::live::run_parse(move || crate::live::still_data_url(Path::new(&path))).await?
+}
+
+/// 图片缩略图（列表气泡 / 输入框芯片用）→ `{ url, live }`。
+///
+/// Live 照片只提取静态主图并缩小为小图，不再把整份含视频的文件 base64 进 IPC；普通
+/// JPEG/PNG 也生成小图，避免列表反复解码大图。`live` 字段供旧版图片消息自动识别实况。
+#[tauri::command]
+async fn image_thumb_data_url(path: String) -> Result<crate::live::ImageThumb, String> {
+    crate::live::run_thumb(move || crate::live::thumb_data_url(Path::new(&path))).await?
+}
+
+/// 看大图用的显示尺寸预览（JPEG/PNG/Live 静态主图按需缩到最长边 1024）→ data URL。
+///
+/// 与 `read_image_data_url` 的原图字节不同：打开大图不再把整份原图/静态主图塞进 WebView。
+#[tauri::command]
+async fn image_preview_data_url(path: String) -> Result<String, String> {
+    crate::live::run_thumb(move || crate::live::preview_data_url(Path::new(&path))).await?
 }
 
 /// 发送方取消一整批推送：逐台走 `cancel_push`（两个阶段为什么都要通知对端，见那里）。
@@ -4907,8 +5060,10 @@ async fn open_path(path: String, name: Option<String>, app: AppHandle) -> Result
 async fn save_file_to_phone(
     path: String,
     name: Option<String>,
+    app: AppHandle,
 ) -> Result<mobile::SavedFile, String> {
-    mobile::save_file_to_phone(path, name).await
+    let cache_root = app.path().app_cache_dir().ok();
+    mobile::save_file_to_phone(path, name, cache_root).await
 }
 
 /// 安卓：把输入法剪贴板塞进输入框的那个图片 URI（`content://`）拷成一份暂存文件，
@@ -6017,6 +6172,13 @@ pub fn run() {
             push_batches,
             save_pasted_image,
             read_image_data_url,
+            live_probe,
+            live_extract_static,
+            live_prepare_static,
+            live_video_data_url,
+            live_still_data_url,
+            image_thumb_data_url,
+            image_preview_data_url,
             stickers::sticker_list,
             stickers::sticker_add,
             stickers::sticker_remove,
@@ -6286,9 +6448,20 @@ pub fn run() {
 
             // 粘贴图片的暂存目录：清掉上次留下的过期文件（草稿只活在内存里，进程一退，
             // 那些还没发出去的图就只剩这一个回收时机了，见 `paste::MAX_AGE`）。
+            // 离线队列仍引用着的路径（实况静态提取产物可能等对端上线超过 7 天）要排除。
             // 测量模式跳过：采样实例不能清理普通实例的暂存目录（`paste_dir` 也做实例隔离）。
             if !config::measure_mode() {
-                paste::sweep();
+                let protected = app
+                    .try_state::<Arc<AppState>>()
+                    .map(|state| {
+                        // 未完成队列引用的暂存路径 + 已持久化聊天文件消息引用的暂存路径
+                        // （发送侧历史气泡的预览/打开/重发都还指着它们）一并保护。
+                        let mut paths = state.push.out.referenced_paths();
+                        paths.extend(state.chat.referenced_paths());
+                        paths
+                    })
+                    .unwrap_or_default();
+                paste::sweep_protecting(&protected);
             }
             // 会话里图片消息的**内容**：清掉没人引用的（消息被裁剪、写了一半进程没了、
             // 旧版本留下的，见 `blobs`）。这一条要排在状态建好之后 —— 它要读两份账本。
@@ -7575,5 +7748,216 @@ mod tests {
 
         stub.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P0-01：`live_extract_static` 失败返回 Err（绝不回传原路径）；落盘失败也显式报错。
+    #[test]
+    fn live_static_result_never_falls_back_to_original_path() {
+        use std::cell::Cell;
+
+        let dir = crate::test_support::TestDir::new("live_static_contract");
+        // 最小可解析 JPEG（无 XMP/EXIF）：SOI + SOS + 熵数据 + EOI。
+        let jpeg: Vec<u8> = vec![
+            0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12, 0x34,
+            0xFF, 0xD9,
+        ];
+        let plain = dir.join("plain.jpg");
+        std::fs::write(&plain, &jpeg).unwrap();
+        let called = Cell::new(false);
+        let err = live_static_result(&plain.to_string_lossy(), |_| {
+            called.set(true);
+            Ok("unused.jpg".to_string())
+        })
+        .unwrap_err();
+        assert!(err.contains("不是可识别的实况照片"), "{err}");
+        assert!(!called.get(), "提取失败不应调用落盘");
+
+        // 合法结构的最小 Live（无 XMP；ftyp + 有效 moov + mdat）。
+        fn boxed(typ: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(&((8 + body.len()) as u32).to_be_bytes());
+            out.extend_from_slice(typ);
+            out.extend_from_slice(body);
+            out
+        }
+        let mut hdlr = vec![0u8; 24];
+        hdlr[8..12].copy_from_slice(b"vide");
+        let mdia = boxed(
+            b"mdia",
+            &[boxed(b"hdlr", &hdlr), boxed(b"mdhd", &[0u8; 24])].concat(),
+        );
+        let trak = boxed(b"trak", &[boxed(b"tkhd", &[0u8; 20]), mdia].concat());
+        let moov = boxed(b"moov", &[boxed(b"mvhd", &[0u8; 100]), trak].concat());
+        let mut video = Vec::new();
+        video.extend_from_slice(&16u32.to_be_bytes());
+        video.extend_from_slice(b"ftyp");
+        video.extend_from_slice(b"isom");
+        video.extend_from_slice(&0u32.to_be_bytes());
+        video.extend_from_slice(&moov);
+        video.extend_from_slice(&16u32.to_be_bytes());
+        video.extend_from_slice(b"mdat");
+        video.extend_from_slice(&[0x33; 8]);
+        let mut live = jpeg.clone();
+        live.extend_from_slice(&video);
+        let live_path = dir.join("live.jpg");
+        std::fs::write(&live_path, &live).unwrap();
+
+        let ok = live_static_result(&live_path.to_string_lossy(), |bytes| {
+            assert_eq!(bytes, &jpeg[..], "无动态元数据的静态图就是原 JPEG");
+            Ok("out-static.jpg".to_string())
+        })
+        .expect("合法 Live 应成功");
+        assert_eq!(ok.path, "out-static.jpg");
+        assert!(ok.extracted);
+        assert_eq!(ok.size, jpeg.len() as u64);
+
+        // 落盘失败必须 Err，绝不回退原路径。
+        let err = live_static_result(&live_path.to_string_lossy(), |_| {
+            Err("disk full".to_string())
+        })
+        .unwrap_err();
+        assert!(err.contains("静态主图落盘失败"), "{err}");
+        assert!(err.contains("disk full"), "{err}");
+    }
+
+    /// P0-N01-B：`live_prepare_static` 一次读取并锁定将要发送的字节：
+    /// still 原样拷贝、live 提取静态主图、源在探测后被替换为 Live 时必须重新提取（不返回原路径）；
+    /// unknown / not_image / 扩展 XMP / 写盘失败都 Err。
+    #[test]
+    fn live_prepare_static_is_atomic_and_never_returns_source_path() {
+        let dir = crate::test_support::TestDir::new("live_prepare_static");
+        // 最小可解析 JPEG（无 XMP/EXIF）：SOI + SOS + 熵数据 + EOI。
+        let jpeg: Vec<u8> = vec![
+            0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12, 0x34,
+            0xFF, 0xD9,
+        ];
+        fn boxed(typ: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(&((8 + body.len()) as u32).to_be_bytes());
+            out.extend_from_slice(typ);
+            out.extend_from_slice(body);
+            out
+        }
+        // 最小合法追加视频（Probe 模式只要求 ftyp + moov + 非空 mdat）。
+        let video = {
+            let mut hdlr = vec![0u8; 24];
+            hdlr[8..12].copy_from_slice(b"vide");
+            let mdia = boxed(
+                b"mdia",
+                &[boxed(b"hdlr", &hdlr), boxed(b"mdhd", &[0u8; 24])].concat(),
+            );
+            let mut tkhd = vec![0u8; 20];
+            tkhd[12..16].copy_from_slice(&1u32.to_be_bytes());
+            let trak = boxed(b"trak", &[boxed(b"tkhd", &tkhd), mdia].concat());
+            let moov = boxed(b"moov", &[boxed(b"mvhd", &[0u8; 100]), trak].concat());
+            let mut out = Vec::new();
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.extend_from_slice(b"ftyp");
+            out.extend_from_slice(b"isom");
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&moov);
+            out.extend_from_slice(&16u32.to_be_bytes());
+            out.extend_from_slice(b"mdat");
+            out.extend_from_slice(&[0x33; 8]);
+            out
+        };
+        let live_with_xmp = |xmp_header: &[u8], xmp_xml: &[u8]| -> Vec<u8> {
+            let mut payload = xmp_header.to_vec();
+            payload.extend_from_slice(xmp_xml);
+            let mut seg = vec![0xFF, 0xE1];
+            seg.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+            seg.extend_from_slice(&payload);
+            let mut out = vec![0xFF, 0xD8];
+            out.extend_from_slice(&seg);
+            out.extend_from_slice(&jpeg[2..]);
+            out.extend_from_slice(&video);
+            out
+        };
+        let xmp = format!(
+            r#"<rdf:Description GCamera:MicroVideo="1" GCamera:MicroVideoOffset="{}" />"#,
+            video.len()
+        );
+        let live = live_with_xmp(b"http://ns.adobe.com/xap/1.0/\0", xmp.as_bytes());
+
+        // still：把读到的同一份字节写入独立暂存文件，不转码。
+        let still_path = dir.join("still.jpg");
+        std::fs::write(&still_path, &jpeg).unwrap();
+        let ok = live_prepare_static_result(&still_path.to_string_lossy(), paste::save_staged)
+            .expect("still 应成功");
+        assert!(!ok.source_live);
+        assert_ne!(ok.path, still_path.to_string_lossy());
+        assert_eq!(ok.size, jpeg.len() as u64);
+        assert_eq!(std::fs::read(&ok.path).unwrap(), jpeg, "暂存文件字节必须与源一致");
+        let _ = std::fs::remove_file(&ok.path);
+
+        // live：严格提取静态主图（去追加视频/动态 XMP）。
+        let live_path = dir.join("live.jpg");
+        std::fs::write(&live_path, &live).unwrap();
+        let ok = live_prepare_static_result(&live_path.to_string_lossy(), |bytes, ext| {
+            assert_eq!(bytes, &jpeg[..], "Live 必须只保留静态主图");
+            assert_eq!(ext, "jpg");
+            Ok("out-live.jpg".to_string())
+        })
+        .expect("Live 应成功");
+        assert!(ok.source_live);
+        assert_eq!(ok.size, jpeg.len() as u64);
+
+        // TOCTOU：同一路径先为 still，随后被替换为 Live；必须重新读取并提取静态主图，
+        // 写独立暂存文件且绝不返回原路径/原字节。
+        let race_path = dir.join("race.jpg");
+        std::fs::write(&race_path, &jpeg).unwrap();
+        std::fs::write(&race_path, &live).unwrap();
+        let ok = live_prepare_static_result(&race_path.to_string_lossy(), paste::save_staged)
+            .expect("替换为 Live 后应提取静态主图并落盘");
+        assert!(ok.source_live);
+        assert_ne!(ok.path, race_path.to_string_lossy());
+        assert_eq!(ok.size, jpeg.len() as u64);
+        assert_eq!(std::fs::read(&ok.path).unwrap(), jpeg);
+        let _ = std::fs::remove_file(&ok.path);
+
+        // not_image / unknown / 扩展 XMP Live → Err，且不调用落盘。
+        let doc_path = dir.join("doc.pdf");
+        std::fs::write(&doc_path, b"%PDF-1.7 document").unwrap();
+        let mut wrote = false;
+        let err = live_prepare_static_result(&doc_path.to_string_lossy(), |_, _| {
+            wrote = true;
+            Ok("unused.jpg".to_string())
+        })
+        .unwrap_err();
+        assert!(err.contains("不是图片文件"), "{err}");
+        assert!(!wrote, "not_image 不应落盘");
+
+        let truncated_path = dir.join("truncated.jpg");
+        std::fs::write(&truncated_path, &live[..live.len() - 8]).unwrap();
+        let err = live_prepare_static_result(&truncated_path.to_string_lossy(), |_, _| {
+            panic!("unknown 不应落盘")
+        })
+        .unwrap_err();
+        assert!(err.contains("无法确认"), "{err}");
+
+        let ext_xmp = live_with_xmp(
+            b"http://ns.adobe.com/xmp/extension/\0",
+            b"0123456789ABCDEF0123456789ABCDEF\0\0\0\0\0\0\0\0<x:xmpmeta>MotionPhoto</x:xmpmeta>",
+        );
+        let ext_path = dir.join("ext.jpg");
+        std::fs::write(&ext_path, &ext_xmp).unwrap();
+        let err = live_prepare_static_result(&ext_path.to_string_lossy(), |_, _| {
+            panic!("扩展 XMP 不应落盘")
+        })
+        .unwrap_err();
+        assert!(err.contains("扩展 XMP"), "{err}");
+
+        // 写盘失败 / 产出路径等于源路径 → Err。
+        let err = live_prepare_static_result(&still_path.to_string_lossy(), |_, _| {
+            Err("disk full".to_string())
+        })
+        .unwrap_err();
+        assert!(err.contains("静态发送文件落盘失败"), "{err}");
+        assert!(err.contains("disk full"), "{err}");
+        let err = live_prepare_static_result(&still_path.to_string_lossy(), |_, _| {
+            Ok(still_path.to_string_lossy().to_string())
+        })
+        .unwrap_err();
+        assert!(err.contains("产出路径非法"), "{err}");
     }
 }

@@ -88,6 +88,15 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!-- 实况照片保存时读取相册包版本号（`ExportFilePlugin.deviceProfile`，用于判断小米
+             HyperOS 相册门槛）：Android 11+ 包可见性过滤下，未声明的具体包名查询会
+             NameNotFoundException。只查版本号，不启动/不访问这些应用的数据。 -->
+        <package android:name="com.miui.gallery" />
+        <package android:name="com.coloros.gallery3d" />
+        <package android:name="com.vivo.gallery" />
+        <package android:name="com.hihonor.photos" />
+        <package android:name="com.sec.android.gallery3d" />
+        <package android:name="com.google.android.apps.photos" />
     </queries>
 
     <application

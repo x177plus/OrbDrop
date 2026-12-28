@@ -1,11 +1,13 @@
 import { listen } from '@tauri-apps/api/event';
 import { formatFileSize } from '$lib/types';
-import { hasContent, isImageName, revokeSegs, type ComposerSeg } from '$lib/composer';
+import { canSendAsImageMessage, hasContent, hasLiveImages, isImageFileMsg, liveStateOf, revokeSegs, type ComposerSeg } from '$lib/composer';
 import type { ChatDelivery, ChatFileMsg, ChatGroup, ChatGroupMsg, ChatQuote, ChatSnapshot, ChatMessage, ChatPeerConvo, ConvoMode, LocalPick, PendingGroup, PushBatch, PushInvite, PushTargetState } from '$lib/types';
 import type { TrayUnreadConvo, TrayUnreadMessage } from '$lib/traySummary';
 import * as api from '$lib/api';
+import { prepareLiveStaticOrThrow } from '$lib/liveSend';
 import { t } from '$lib/i18n.svelte';
 import { playMessageSound } from '$lib/sound';
+import { forgetImage } from '$lib/images';
 import { trimChatFiles } from '$lib/chatFiles';
 import { getDevices, isDeviceBlocked, deviceById, deviceDotState, deviceInteractionChip, deviceRemarkOf, deviceState, devicesById, threadDotState, threadTrusted, peerShortName, type DeviceDotState, type DeviceInteractionChip } from './devices.svelte';
 
@@ -82,6 +84,19 @@ let composerFocusSeq = $state(0);
 let draft = $state<Record<string, ComposerSeg[]>>({});
 /** 输入框上方那块引用预览：按会话存，与草稿同寿命（`null`/缺省 = 没有引用）。 */
 let draftQuotes = $state<Record<string, ChatQuote | null>>({});
+/**
+ * 「发送实况照片」开关（默认开；桌面 / 移动共用）。
+ *
+ * 开：草稿里的 Live Photo 原样走文件传输引擎（不受 8MB 内联上限）；
+ * 关：发提取后的静态主图（≤8MB 走图片消息，>8MB 走文件消息）。
+ */
+let liveSendOn = $state(true);
+export function liveSendEnabled(): boolean {
+  return liveSendOn;
+}
+export function setLiveSendEnabled(on: boolean): void {
+  liveSendOn = on;
+}
 /** 收件人选择框（「新建会话」「编辑参与者」共用一份）。 */
 let recipientReq = $state<RecipientReq | null>(null);
 /** 文件消息：设备 id → 那几条（见文件头说明）。启动时由 `seedFiles` 从快照种下。 */
@@ -173,7 +188,17 @@ function localSendPeer(peerId: string): boolean {
  * 道理。所以"列不列、能不能打开、未读算不算"都认这一条，见 [`directPeerIds`] / [`threadOf`]。
  */
 function hasHistory(peerId: string): boolean {
-  return (convoOf(peerId)?.messages.length ?? 0) > 0 || (files[peerId]?.length ?? 0) > 0;
+  return (convoOf(peerId)?.messages.length ?? 0) > 0 || directFiles(peerId).length > 0;
+}
+
+/**
+ * 单聊能看到的本机文件消息：群文件按设备散落在 `files` 里并带 `groupId`，它们只属于群聊，
+ * 不能混进单聊时间线、最近消息摘要、未读/托盘摘要或搜索。
+ */
+function directFiles(peerId: string): ChatFileMsg[] {
+  const list = files[peerId];
+  if (!list || list.length === 0) return [];
+  return list.some((f) => f.groupId) ? list.filter((f) => !f.groupId) : list;
 }
 
 // ── 会话键 ────────────────────────────────────────────────────────────────
@@ -248,6 +273,21 @@ function groupTitle(g: ChatGroup): string {
 /** 本机已知的那个群（找不到 = `undefined`：退出了、或这条键本来就过期了）。 */
 export function groupOf(id: string): ChatGroup | undefined {
   return snapshot.groups.find((g) => g.id === id);
+}
+
+/**
+ * 群聊名册里不在本机设备表中的成员显示名。
+ *
+ * 文件推送按设备寻址：这些成员在本机没有地址，推不到 —— 调用方据此阻止发送并说明，
+ * 不能静默只发给设备表里剩下的那几台还当作全部成功。
+ */
+export function missingGroupMembers(key: string): string[] {
+  const ref = refOf(key);
+  if (!ref || ref.mode !== 'group') return [];
+  const g = groupOf(ref.id);
+  if (!g) return [];
+  const known = new Set(getDevices().map((d) => d.id));
+  return g.members.filter((m) => !known.has(m.id)).map((m) => m.name.trim() || m.id);
 }
 
 /** 收到但还没确认的群邀请（会话列表那张卡就画它；用户没点「加入」就不算群）。 */
@@ -420,7 +460,7 @@ export function trayUnreadConvos(): TrayUnreadConvo[] {
         };
       }
     }
-    for (const f of files[peerId] ?? []) {
+    for (const f of directFiles(peerId)) {
       if (f.fromMe) continue;
       if (!latest || f.at >= latest.at) {
         latest = { at: f.at, kind: 'file', text: '', sender: title };
@@ -568,7 +608,7 @@ export function itemsOf(key: string): ChatItem[] {
   if (!ref) return [];
   if (ref.mode === 'direct') {
     const texts: ChatItem[] = (convoOf(ref.id)?.messages ?? []).map((m) => ({ kind: 'text' as const, ...m }));
-    const local: ChatItem[] = (files[ref.id] ?? []).map((f) => ({ kind: 'file' as const, ...f }));
+    const local: ChatItem[] = directFiles(ref.id).map((f) => ({ kind: 'file' as const, ...f }));
     return [...texts, ...local].sort((a, b) => a.at - b.at);
   }
   if (ref.mode === 'broadcast') return threadItems(ref.id);
@@ -602,7 +642,7 @@ function lastOf(peerId: string): ChatItem | null {
     const item: ChatItem = { kind: 'text', ...m };
     if (!best || byTime(best, item) <= 0) best = item;
   }
-  for (const f of files[peerId] ?? []) {
+  for (const f of directFiles(peerId)) {
     const item: ChatItem = { kind: 'file', ...f };
     if (!best || byTime(best, item) <= 0) best = item;
   }
@@ -883,7 +923,7 @@ export function searchConvos(): ChatSearchConvo[] {
   for (const peerId of directPeerIds()) {
     const convo = convoMap.get(peerId);
     const msgs = convo?.messages ?? [];
-    const localFiles = fileMap[peerId] ?? [];
+    const localFiles = directFiles(peerId);
     if (msgs.length + localFiles.length === 0) continue;
     const thread = threadOf(deviceKey(peerId));
     if (!thread) continue;
@@ -914,7 +954,7 @@ export function searchConvoOf(key: string | null): ChatSearchConvo | null {
   if (thread.mode === 'direct') {
     const peerId = thread.participants[0] ?? '';
     const convo = snap.convos.find((c) => c.peerId === peerId);
-    return directSearchSource(thread, convo?.messages ?? [], fileMap[peerId] ?? []);
+    return directSearchSource(thread, convo?.messages ?? [], directFiles(peerId));
   }
   if (thread.mode === 'broadcast') {
     const bid = thread.id;
@@ -1471,6 +1511,65 @@ function writeDraft(key: string, segs: ComposerSeg[]) {
   draft = { ...draft, [key]: segs };
 }
 
+/**
+ * 草稿的**外部变更**版本与最近一次失败恢复前缀（按会话键）。
+ *
+ * 输入区自己的 `setDraftSegs` 不递增版本（避免每次输入重画）；只有发送失败把旧分段并回
+ * 当前草稿这类外部变更才递增并记下被恢复的前缀。当前活跃输入区（同会话）消费版本后把
+ * store 最新草稿同步进 DOM，从而不会在下一次输入时用 DOM 覆盖掉被恢复的旧分段。
+ */
+let draftVersions = $state<Record<string, number>>({});
+let draftRestores = $state<Record<string, { version: number; prefix: ComposerSeg[] }>>({});
+
+export function draftVersionOf(key: string): number {
+  return draftVersions[key] ?? 0;
+}
+
+/** 与 `draftVersionOf(key)` 同版本对应的失败恢复前缀（没有则 `null`）。 */
+export function draftRestoreOf(key: string): { version: number; prefix: ComposerSeg[] } | null {
+  return draftRestores[key] ?? null;
+}
+
+/** 正在发送中的会话键：同一会话快速双触发只允许一趟（桌面/移动共用 store 兜底）。 */
+const composerSending = new Set<string>();
+
+/**
+ * 提交发送时立刻把本次分段与引用从草稿移出（进入 pending）：之后用户输入的是全新草稿，
+ * 发送结束成功不触碰新草稿，失败才把失败分段并回；不再按文本内容/图片路径匹配去重。
+ */
+function commitComposerDraft(key: string, quote: ChatQuote | null): void {
+  writeDraft(key, []);
+  if (quote && quoteDraftOf(key) === quote) clearQuoteDraft(key);
+}
+
+/**
+ * 发送收尾：只把**失败项**并回当前草稿（放在发送期间新输入之前，保持原分段顺序），成功
+ * 项不触碰当前草稿/新输入；不按文本或图片路径去重。提交时移出的旧引用只在失败且当前
+ * 没有新引用时恢复，成功或已有新引用不覆盖。
+ */
+function finishComposerDraft(
+  key: string,
+  submitted: readonly ComposerSeg[],
+  failed: readonly ComposerSeg[],
+  quote: ChatQuote | null,
+): void {
+  const current = draftSegsOf(key);
+  if (failed.length) {
+    writeDraft(key, [...failed, ...current]);
+    const version = (draftVersions[key] ?? 0) + 1;
+    draftVersions = { ...draftVersions, [key]: version };
+    draftRestores = { ...draftRestores, [key]: { version, prefix: [...failed] } };
+  }
+  const keptUrls = new Set<string>();
+  for (const s of draftSegsOf(key)) if (s.kind === 'image') keptUrls.add(s.url);
+  const failedSet = new Set(failed);
+  for (const s of submitted) {
+    if (failedSet.has(s)) continue;
+    if (s.kind === 'image' && s.url.startsWith('blob:') && !keptUrls.has(s.url)) URL.revokeObjectURL(s.url);
+  }
+  if (failed.length && quote && !quoteDraftOf(key)) setQuoteDraft(key, quote);
+}
+
 /** 整份换掉这个会话的草稿（输入区每次 `input` 之后叫一次）。 */
 export function setDraftSegs(key: string, segs: ComposerSeg[]) {
   const prev = draft[key];
@@ -1554,6 +1653,11 @@ function flushPendingDraftDrop(key: string | null) {
 /** 这条草稿里有没有值得发的东西（两段空白文字不算）。 */
 export function draftHasContent(key: string): boolean {
   return hasContent(draftSegsOf(key));
+}
+
+/** 这条草稿里有没有实况照片（Live Photo）。 */
+export function draftHasLive(key: string): boolean {
+  return hasLiveImages(draftSegsOf(key));
 }
 
 /**
@@ -1649,8 +1753,14 @@ export function quoteAuthorOf(quote: ChatQuote, item: ChatItem): string {
 export function quoteImagePath(quote: ChatQuote, items: readonly ChatItem[]): string {
   const src = items.find((i) => i.id === quote.id);
   if (!src?.path) return '';
-  if (src.kind === 'file') return src.isDir || !isImageName(src.name) ? '' : src.path;
+  if (src.kind === 'file') return isImageFileMsg(src) ? src.path : '';
   return src.image ? src.path : '';
+}
+
+/** 引用框里那张图是不是实况照片（与 [`quoteImagePath`] 同一套查找）。 */
+export function quoteImageLive(quote: ChatQuote, items: readonly ChatItem[]): boolean {
+  const src = items.find((i) => i.id === quote.id);
+  return src?.kind === 'file' && src.live;
 }
 
 /** 这条会话支不支持引用（LocalSend 没有这套线上协议：菜单里不摆这一项）。 */
@@ -2103,6 +2213,8 @@ export interface ComposerSendResult {
   batchId: string | null;
   texts: number;
   images: number;
+  /** 以实况照片（文件消息）发出去的张数。 */
+  files: number;
   /** 没发出去的那几段（已放回草稿：失败不清空，用户不用重打一遍）。 */
   failed: number;
   /** 第一次失败的原因（后端原话；没有失败 = `null`）。 */
@@ -2130,10 +2242,14 @@ export interface ComposerSendResult {
 export async function sendComposer(key: string): Promise<ComposerSendResult | null> {
   const thread = threadOf(key);
   if (!thread) return null;
+  if (composerSending.has(key)) return null;
   const segs = draftSegsOf(key);
   if (!hasContent(segs)) return null;
   // 这一整条发送共用同一份引用（"图夹在两段文字中间"仍是一条回复）：每一段落成消息都带上。
   const quote = quoteDraftOf(key);
+  // 整条消息只认发送那一刻的「发送实况照片」开关：异步发送期间用户再切换，也不该让同一批
+  // 图片里前面的按实况发、后面的按静态发。
+  const sendLive = liveSendOn;
   // LocalSend 会话有专用发送路径（`sendLocalSendComposer`）；这里拦住误走 OrbDrop
   // `sendComposer` 的调用。草稿原样留着，不写回（用户没发出去的东西不该被这里吞掉）。
   if (thread.mode !== 'group' && thread.participants.length > 0 && thread.participants.every(localSendPeer)) {
@@ -2142,11 +2258,29 @@ export async function sendComposer(key: string): Promise<ComposerSendResult | nu
       batchId: null,
       texts: 0,
       images: 0,
+      files: 0,
       failed: segs.filter((s) => s.kind === 'text').length,
       error: t('LocalSend 会话请使用专用文本输入'),
     };
   }
+  composerSending.add(key);
+  // 提交即从草稿移出本次分段与引用：发送期间输入的是全新草稿，成功不触碰它。
+  commitComposerDraft(key, quote);
+  try {
+    return await sendComposerInner(key, thread, segs, quote, sendLive);
+  } finally {
+    composerSending.delete(key);
+  }
+}
 
+/** `sendComposer` 的实际发送体（调用方已持有 `composerSending` 锁）。 */
+async function sendComposerInner(
+  key: string,
+  thread: ConvoThread,
+  segs: ComposerSeg[],
+  quote: ChatQuote | null,
+  sendLive: boolean,
+): Promise<ComposerSendResult> {
   // 这一整条的时间戳：从"现在"起严格递增，且**排在已有消息之后**（同一毫秒里发第二条时，
   // 不能让它落到上一条前面去）。
   const lastAt = itemsOf(key).reduce((max, i) => Math.max(max, i.at), 0);
@@ -2157,25 +2291,54 @@ export async function sendComposer(key: string): Promise<ComposerSendResult | nu
   // 设备表里的成员寻不到址），以及这份记录挂在哪份群发名单上。
   const peers = getDevices().filter((d) => thread.participants.includes(d.id)).map((d) => d.id);
   const chatBatchId = thread.mode === 'broadcast' ? thread.id : '';
+  const groupId = thread.mode === 'group' ? thread.id : '';
+  const groupMembers = thread.mode === 'group' ? (groupOf(thread.id)?.members ?? []) : [];
 
+  /** 图片消息（群聊走 groupSendImage 不依赖设备表；一对一 / 群发按设备寻址）。 */
+  const ensureImageTargets = () => {
+    if (thread.mode === 'group') return;
+    if (!peers.length) throw new Error(t('这条会话里没有能送达的设备'));
+  };
+  /**
+   * 文件推送需要真实的设备地址：群聊里名册有、本机设备表却没有的成员没法推到，不能悄悄
+   * 当成全都发出去了 —— 当场阻止并把缺失成员写进错误里，草稿保留。
+   */
+  const ensurePushTargets = () => {
+    if (thread.mode === 'group') {
+      const known = new Set(peers);
+      const missing = thread.participants
+        .filter((id) => !known.has(id))
+        .map((id) => groupMembers.find((m) => m.id === id)?.name.trim() || id)
+        .join(t('、'));
+      if (missing) {
+        throw new Error(t('群成员不在设备列表中，无法发送文件：{names}', { names: missing }));
+      }
+    }
+    if (!peers.length) throw new Error(t('这条会话里没有能送达的设备'));
+  };
+  const sendInlineImage = async (path: string, name: string, at: number) => {
+    if (thread.mode === 'group') {
+      const res = await api.groupSendImage(thread.id, path, name, at, quote);
+      replace(res.snapshot);
+    } else {
+      ensureImageTargets();
+      const res = await api.chatSendImage(peers, path, name, at, chatBatchId || null, quote);
+      replace(res.snapshot);
+      result.batchId ??= res.batchId;
+    }
+    result.images += 1;
+  };
   const failedSegs: ComposerSeg[] = [];
   const result: ComposerSendResult = {
     textId: null,
     batchId: null,
     texts: 0,
     images: 0,
+    files: 0,
     failed: 0,
     error: null,
   };
   for (const seg of segs) {
-    // 图片那一段要按设备寻址（一对一 / 群发），一台都找不到就把这张留在草稿里等下一次。
-    // **群聊不算这一档**：群里发图按名册寻址（成员不必在本机设备表里）。
-    if (seg.kind === 'image' && thread.mode !== 'group' && !peers.length) {
-      result.failed += 1;
-      result.error ??= t('这条会话里没有能送达的设备');
-      failedSegs.push(seg);
-      continue;
-    }
     try {
       if (seg.kind === 'text') {
         // 空白的文字段（比如两张图之间用户多敲了个空格）不该落成一条空消息。
@@ -2190,25 +2353,66 @@ export async function sendComposer(key: string): Promise<ComposerSendResult | nu
       }
       // 图片那一段：这里是"路径 + 名字"两条信息，后端把字节读进来、落成会话内容再发出去。
       const at = nextStamp();
-      if (thread.mode === 'group') {
-        // 群聊：与一对一同一套（图片走会话协议，对端直接就能看）。
-        const res = await api.groupSendImage(thread.id, seg.path, seg.name, at, quote);
-        replace(res.snapshot);
-      } else {
-        // 图片走**会话协议**（`chat_send_image`）：对端直接就能看，没有同意那一步。
-        const res = await api.chatSendImage(
+      const state = liveStateOf(seg);
+      // 每张 Live 图片上的 LIVE 徽标单独决定这张是否发实况；缺省（旧草稿/测试）沿用全局开关。
+      const explicitChoice = typeof seg.sendLive === 'boolean';
+      const wantsLive = explicitChoice ? seg.sendLive === true : sendLive;
+      const strictStatic = explicitChoice ? !wantsLive && state === 'live' : !sendLive;
+      if (state === 'live' && wantsLive) {
+        // 发送实况：原始 JPEG+MP4 原样走文件传输引擎（push_paths live=true），
+        // 不受 8MB 内联图片上限限制；双端文件消息气泡带 LIVE 标记。
+        ensurePushTargets();
+        const batch = await api.pushPaths([seg.path], peers, at, undefined, true, groupId || undefined, quote);
+        noteOutgoingFiles(
           peers,
-          seg.path,
-          seg.name,
+          [{ path: seg.path, name: seg.name, isDir: false, size: seg.size, live: true }],
+          batch,
+          chatBatchId,
+          groupId,
           at,
-          chatBatchId || null,
+          true,
           quote,
         );
-        replace(res.snapshot);
-        // 界面上那句"群发战果"读的是**最后一条文本**的消息 id；这一条是图，就不动它。
-        result.batchId ??= res.batchId;
+        result.files += 1;
+      } else if (strictStatic) {
+        // 这张 Live 关闭了实况（或未显式选择且沿用旧的全局关闭策略）：不信任草稿缓存的
+        // liveState——经 live_prepare_static 原子锁定静态字节；reject/回原路径即拦截并保留草稿。
+        const st = await prepareLiveStaticOrThrow(seg.path, seg.name);
+        if (canSendAsImageMessage(seg.name, st.size)) {
+          await sendInlineImage(st.path, seg.name, at);
+        } else {
+          ensurePushTargets();
+          const batch = await api.pushPaths([st.path], peers, at, [seg.name], false, groupId || undefined, quote);
+          noteOutgoingFiles(
+            peers,
+            [{ path: st.path, name: seg.name, isDir: false, size: st.size, live: false }],
+            batch,
+            chatBatchId,
+            groupId,
+            at,
+            false,
+            quote,
+          );
+          result.files += 1;
+        }
+      } else if (state !== 'not_image' && canSendAsImageMessage(seg.name, seg.size)) {
+        await sendInlineImage(seg.path, seg.name, at);
+      } else {
+        // 普通静态图（不显示 LIVE 开关）/非图片：保持原有普通文件发送路径，live=false。
+        ensurePushTargets();
+        const batch = await api.pushPaths([seg.path], peers, at, [seg.name], false, groupId || undefined, quote);
+        noteOutgoingFiles(
+          peers,
+          [{ path: seg.path, name: seg.name, isDir: false, size: seg.size, live: false }],
+          batch,
+          chatBatchId,
+          groupId,
+          at,
+          false,
+          quote,
+        );
+        result.files += 1;
       }
-      result.images += 1;
     } catch (e) {
       result.failed += 1;
       result.error ??= e instanceof Error ? e.message : String(e);
@@ -2216,17 +2420,9 @@ export async function sendComposer(key: string): Promise<ComposerSendResult | nu
     }
   }
 
-  // 发出去的那几段连同它们的预览 URL 一起丢掉；没发出去的**原样留着**（图还在草稿里，
-  // 它的暂存文件也还在盘上，直接再点一次发送就能重发）。
-  // 回收的判据用**开始时捕获的 `segs`**（不是此刻的 `draft[key]`）：发送是异步的，期间用户
-  // 若又粘了一张图，那张不在 `segs` 里、也不该被这里回收 —— 所以这里只 `writeDraft`，回收交给
-  // 上面那趟显式循环（按 `segs` 逐段判），不用 `setDraftSegs` 的"按当前草稿差值回收"。
-  for (const seg of segs) {
-    if (!failedSegs.includes(seg)) revokeSegs([seg]);
-  }
-  writeDraft(key, failedSegs);
-  // 引用跟着这一整条走：全都发出去了才收掉；有段落留在草稿里就留着它，重发时还是同一条回复。
-  if (!failedSegs.length) clearQuoteDraft(key);
+  // 提交时已从草稿移出；这里只把失败分段并回发送期间的新草稿，成功不触碰新输入
+  // （见 `finishComposerDraft`）。
+  finishComposerDraft(key, segs, failedSegs, quote);
   return result;
 }
 
@@ -2297,11 +2493,28 @@ export async function sendLocalSendImages(
 export async function sendLocalSendComposer(key: string): Promise<ComposerSendResult | null> {
   const thread = threadOf(key);
   if (!thread || thread.mode !== 'direct') return null;
+  if (composerSending.has(key)) return null;
   const segs = draftSegsOf(key);
   if (!hasContent(segs)) return null;
   const peerId = thread.participants[0];
   if (!peerId) return null;
+  const quote = quoteDraftOf(key);
+  composerSending.add(key);
+  commitComposerDraft(key, quote);
+  try {
+    return await sendLocalSendComposerInner(key, peerId, segs, quote);
+  } finally {
+    composerSending.delete(key);
+  }
+}
 
+/** `sendLocalSendComposer` 的实际发送体（调用方已持有 `composerSending` 锁）。 */
+async function sendLocalSendComposerInner(
+  key: string,
+  peerId: string,
+  segs: ComposerSeg[],
+  quote: ChatQuote | null,
+): Promise<ComposerSendResult> {
   const lastAt = itemsOf(key).reduce((max, i) => Math.max(max, i.at), 0);
   let stamp = Math.max(Date.now(), lastAt + 1);
   const nextStamp = () => stamp++;
@@ -2312,6 +2525,7 @@ export async function sendLocalSendComposer(key: string): Promise<ComposerSendRe
     batchId: null,
     texts: 0,
     images: 0,
+    files: 0,
     failed: 0,
     error: null,
   };
@@ -2335,13 +2549,8 @@ export async function sendLocalSendComposer(key: string): Promise<ComposerSendRe
     }
   }
 
-  // 发出去的那几段连同预览 URL 一起丢掉；没发出去的留在草稿里。
-  for (const seg of segs) {
-    if (!failedSegs.includes(seg)) revokeSegs([seg]);
-  }
-  writeDraft(key, failedSegs);
-  // LocalSend 不支持引用；万一还挂着一条（切换过会话类型），发完就把它收掉。
-  if (!failedSegs.length) clearQuoteDraft(key);
+  // 提交时已从草稿移出；这里只把失败分段并回发送期间的新草稿，成功不触碰新输入。
+  finishComposerDraft(key, segs, failedSegs, quote);
   return result;
 }
 
@@ -2372,11 +2581,28 @@ export async function clearPeer(peerId: string): Promise<void> {
   dropDraft(deviceKey(peerId));
 }
 
-/** 丢掉一台设备的本机文件消息（清空聊天记录时用）。 */
+/**
+ * 清空单聊时丢掉这台设备的**单聊/群发**本机文件消息，保留 `groupId` 非空的群文件记录
+ * （与后端 `chat::clear_peer` 同一口径），并把剩下的那份写回后端，避免重启后群文件记录丢失。
+ */
 function dropLocalFiles(peerId: string) {
-  if (!(peerId in files)) return;
-  const { [peerId]: _drop, ...rest } = files;
-  files = rest;
+  const list = files[peerId];
+  if (!list) return;
+  const kept: ChatFileMsg[] = [];
+  let dropped = false;
+  for (const f of list) {
+    if (f.groupId) {
+      kept.push(f);
+    } else {
+      dropped = true;
+      forgetImage(f.path);
+    }
+  }
+  const next = { ...files };
+  if (kept.length) next[peerId] = kept;
+  else delete next[peerId];
+  files = next;
+  if (dropped) persistFiles([peerId]);
 }
 
 /** 丢掉发到某一个群的本机文件消息记录（清空群聊天记录时用；只按 `groupId` 匹配）。 */
@@ -2390,6 +2616,9 @@ function dropGroupFiles(groupId: string) {
       next[peerId] = list;
     } else {
       hit = true;
+      for (const f of list) {
+        if (f.groupId === groupId) forgetImage(f.path);
+      }
       if (kept.length) next[peerId] = kept;
     }
   }
@@ -2442,15 +2671,25 @@ function persistFiles(peerIds: Iterable<string>) {
  * `at` = 这条气泡在时间线上的位置。0（默认）= 当场取现在；输入区那条"图文混排"的路会点名给它
  * （见 `sendComposer`）—— 那时图片夹在前后两段文字中间，位置必须由界面统一排。
  */
-export function noteOutgoingFiles(peerIds: string[], items: LocalPick[], push: PushBatch, chatBatchId: string, groupId = '', at = 0) {
+export function noteOutgoingFiles(
+  peerIds: string[],
+  items: LocalPick[],
+  push: PushBatch,
+  chatBatchId: string,
+  groupId = '',
+  at = 0,
+  live = false,
+  quote: ChatQuote | null = null,
+) {
   const pushBatchId = push.batchId;
   // 逐台状态当场就有了（`push_paths` 回来的那份快照）——不等 `push://batch` 再回一条：
   // 未绑定的对端停在"等待同意"时不会有下一条事件，那条记录下面就会一直空着。
   const perTargets = push.targets.map((t) => ({ peerId: t.peerId, inviteId: t.inviteId, state: t.state }));
-  const live = peerIds.filter(known);
-  if (!live.length) return;
+  const livePeers = peerIds.filter(known);
+  if (!livePeers.length) return;
   const base = at || Date.now();
-  for (const peerId of live) {
+  const liveFlag = live || !!push.live;
+  for (const peerId of livePeers) {
     const added: ChatFileMsg[] = items.map((it, i) => ({
       id: `file:${pushBatchId}:${i}`,
       at: base + i,
@@ -2459,7 +2698,7 @@ export function noteOutgoingFiles(peerIds: string[], items: LocalPick[], push: P
       isDir: it.isDir,
       peerId: '',
       size: it.isDir ? t('文件夹') : formatFileSize(it.size),
-      targets: live.length,
+      targets: livePeers.length,
       failed: 0,
       pct: 0,
       sending: true,
@@ -2475,10 +2714,12 @@ export function noteOutgoingFiles(peerIds: string[], items: LocalPick[], push: P
       // 源文件本来就在这台机器上：点这条气泡开的就是它（零拷贝，与文件标签页双击一格同一落点）。
       path: it.path,
       count: 0,
+      live: liveFlag || !!it.live,
+      quote: quote ?? null,
     }));
     patchFiles(peerId, (list) => [...list, ...added]);
   }
-  persistFiles(live);
+  persistFiles(livePeers);
 }
 
 /** 推送批次快照 → 那一批文件消息的进度与成败（右下角那张卡是唯一的数据来源）。 */
@@ -2530,7 +2771,7 @@ export function noteInboundInvite(inv: PushInvite) {
     sending: false,
     batchId: '',
     chatBatchId: '',
-    groupId: '',
+    groupId: inv.groupId ?? '',
     perTargets: [],
     inviteId: inv.inviteId,
     // 上传到共享项：收完的文案是"写入共享项"，不是"保存到下载目录"。
@@ -2543,6 +2784,8 @@ export function noteInboundInvite(inv: PushInvite) {
     // 落在哪只有后端知道：收完那一刻由 `push://done` 的 `dest` 补上（见 `noteInviteDone`）。
     path: '',
     count: inv.count,
+    live: !!inv.live,
+    quote: inv.quote ?? null,
   };
   patchFiles(peerId, (list) => (list.some((f) => f.inviteId === inv.inviteId) ? list : [...list, msg]));
   persistFiles([peerId]);

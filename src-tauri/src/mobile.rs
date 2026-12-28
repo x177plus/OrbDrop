@@ -162,35 +162,115 @@ pub struct SavedFile {
 /// `name` 是界面上那一份的**显示名**（收件项的文件名 / 会话里那张图的名字）。它决定共享存储
 /// 里叫什么、也决定 MIME 与落点（相册还是下载），所以不能拿路径的文件名顶替 —— 会话图片的
 /// 路径是 `chat-vault/blobs/<消息 id>.bin`（见下一段）。
+///
+/// **实况照片**：Android 10+ 且设备在安全支持范围（Google/Pixel 与满足门槛的小米 HyperOS，
+/// 见 [`crate::live_convert::resolve_target`]）时，把源 Live 容器转换成目标相册可播放的
+/// Motion Photo 容器（`_MP.jpg`）再写 MediaStore，并把 `live = true` 传给原生那一跳；不在
+/// 范围、拿不到设备 profile、转换失败或源带 GainMap 时一律按原文件保存，保存流程不失败。
 #[cfg(mobile)]
-pub async fn save_file_to_phone(path: String, name: Option<String>) -> Result<SavedFile, String> {
+pub async fn save_file_to_phone(
+    path: String,
+    name: Option<String>,
+    cache_root: Option<PathBuf>,
+) -> Result<SavedFile, String> {
     let Some(handle) = EXPORT_HANDLE.get() else {
         return Err("保存到手机插件没注册上（内部错误）".into());
     };
-    let temp_root = crate::config::data_dir().join("export");
+    // 设备 profile 只用来判断是否自动转换实况容器；读不到就按原文件保存（低风险回退）。
+    let profile = fetch_device_profile(handle).await;
+    let data_root = crate::config::data_dir();
+    let temp_root = data_root.join("export");
     let source = PathBuf::from(&path);
-    // 读盘/解封装挪到阻塞池：一份 8 MB 的图在慢存储上也会占住一个 runtime 线程。
-    let prepared = tauri::async_runtime::spawn_blocking(move || {
-        crate::export::prepare_export(&source, name.as_deref(), &temp_root)
+    // 与 Live 解析共用同一个并发闸（移动端 1 个/桌面 2 个）：转换同样会读整份源并持有
+    // 源 + 去 XMP 主图 + 输出，不共用闸时多张 Live 并发保存会把峰值内存顶爆。
+    let parse_permit = crate::live::acquire_parse_permit()
+        .await
+        .map_err(|e| format!("准备保存失败：{e}"))?;
+    // 读盘/解封装/转换挪到阻塞池：一份 8 MB 的图在慢存储上也会占住一个 runtime 线程。
+    // 原始路径先按与 Kotlin `AppFiles.requireOwned` 同口径做 canonical 归属校验，再读/解/转换。
+    let (prepared, converted) = tauri::async_runtime::spawn_blocking(move || {
+        let _parse_permit = parse_permit;
+        let source = crate::export::ensure_owned_source(&source, &data_root, cache_root.as_deref())?;
+        let prepared = crate::export::prepare_export(&source, name.as_deref(), &temp_root)?;
+        let mut converted = None;
+        if let Some(profile) = profile.as_ref() {
+            if let Some(c) =
+                crate::live_convert::convert_for_save(&prepared.path, &prepared.name, profile)
+            {
+                match prepared.with_replaced_bytes(c.name, &c.bytes, &temp_root) {
+                    Ok(copy) => converted = Some(copy),
+                    Err(e) => {
+                        warn!("实况转换文件落盘失败，回退原文件：{e}");
+                    }
+                }
+            }
+        }
+        Ok::<_, String>((prepared, converted))
     })
     .await
     .map_err(|e| format!("准备保存失败：{e}"))??;
-    let value = handle
-        .run_mobile_plugin_async::<serde_json::Value>(
-            "saveToPublic",
-            serde_json::json!({
-                "path": prepared.path.to_string_lossy(),
-                "name": prepared.name.clone(),
-            }),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    // `prepared` 在这里析构：解封装用的临时目录（如果真的解了）随之删掉。
+    let converted_present = converted.is_some();
+    let converted_args = converted
+        .as_ref()
+        .map(|c| (c.path.to_string_lossy().into_owned(), c.name.clone()));
+    let original_args = (
+        prepared.path.to_string_lossy().into_owned(),
+        prepared.name.clone(),
+    );
+    // 转换副本保存失败且 Kotlin 已确认清理占位（未发布）时，回退用原文件再保存一次；
+    // 两次都失败如实报错。避免重复相册项。
+    let value = crate::export::save_with_live_fallback(converted_present, move |use_converted| {
+        let handle = handle;
+        let (path, name) = if use_converted {
+            converted_args
+                .clone()
+                .expect("converted_present 时一定有转换副本参数")
+        } else {
+            original_args.clone()
+        };
+        async move {
+            handle
+                .run_mobile_plugin_async::<serde_json::Value>(
+                    "saveToPublic",
+                    serde_json::json!({
+                        "path": path,
+                        "name": name,
+                        "live": use_converted,
+                    }),
+                )
+                .await
+                .map_err(|e| crate::export::LiveSaveError::from_plugin_error(&e.to_string()))
+        }
+    })
+    .await?;
+    // 两份 `PreparedExport` 在这里析构：解封装/转换用的临时目录（如果建了）随之删掉。
+    drop(converted);
     drop(prepared);
     Ok(SavedFile {
         saved: value["saved"].as_bool().unwrap_or(false),
         place: value["place"].as_str().unwrap_or_default().to_string(),
     })
+}
+
+/// 读设备 profile（`ExportFilePlugin.deviceProfile`，只读）。失败返回 `None` 并记日志 ——
+/// 调用方据此回退原文件保存，不因为拿不到设备信息而让保存失败。
+#[cfg(mobile)]
+async fn fetch_device_profile(
+    handle: &PluginHandle<tauri::Wry>,
+) -> Option<crate::live_convert::DeviceProfile> {
+    match handle
+        .run_mobile_plugin_async::<crate::live_convert::DeviceProfile>(
+            "deviceProfile",
+            serde_json::json!({}),
+        )
+        .await
+    {
+        Ok(profile) => Some(profile),
+        Err(e) => {
+            warn!("读取设备 profile 失败，按原文件保存：{e}");
+            None
+        }
+    }
 }
 
 // ── 「把输入法剪贴板里的那张图拷成暂存文件」（`resolve_image_uri`）─────────────────

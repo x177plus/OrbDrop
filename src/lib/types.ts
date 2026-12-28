@@ -543,6 +543,8 @@ export interface LocalPick {
   path: string;
   isDir: boolean;
   size: number;
+  /** 这一项是不是实况照片（选了/拖入 Live Photo 时带上；推送批次按它标 live）。 */
+  live?: boolean;
 }
 
 /**
@@ -669,6 +671,12 @@ export interface PushInvite {
    * 0 = 退回"收到的那一刻"。
    */
   at?: number;
+  /** 这批文件是不是实况照片（Live Photo）：原始 JPEG+MP4 经文件通道发送，气泡显示 LIVE。 */
+  live?: boolean;
+  /** 这批文件发到哪个群（群聊里发 Live / 大文件时携带；接收端据此归入群聊天记录）。 */
+  groupId?: string;
+  /** 发送方随这批文件带的引用回复快照（Live / 文件消息引用）。 */
+  quote?: ChatQuote | null;
   /**
    * 发送方走哪套协议：缺省 = `orbdrop`。`localsend` 时通知卡要带 LocalSend 徽标，
    * 且对方是未配对设备 —— 必须问用户收不收。
@@ -707,6 +715,14 @@ export interface PushBatch {
   count: number;
   /** 清单里被跳过的项数（链接 / 读不到的项）。>0 时卡片要说出来，别再让用户以为"就这些"。 */
   skipped: number;
+  /** 这一批是不是实况照片（Live Photo）。 */
+  live?: boolean;
+  /** 逐项覆盖名（与 `sourcePaths` 逐位对齐，空串 = 不改名）；「仅重试失败设备」原样复用。 */
+  sourceNames?: string[];
+  /** 这批文件发到哪个群（空 = 不是群文件推送）；重试时原样带上。 */
+  groupId?: string;
+  /** 这批文件带的引用回复快照（重试时原样带上）。 */
+  quote?: ChatQuote | null;
   /** 成功 / 等待（含传输中）/ 失败（含被拒、被取消）—— 卡片上「成功 x · 等待 y」那行就是它。 */
   done: number;
   waiting: number;
@@ -887,10 +903,9 @@ export interface ChatFileMsg {
   path: string;
   /** 接收侧：发送方这次选了几项（>1 = 多选合并成的一条推送）；落盘路径的判据，见 `landingPath`。 */
   count: number;
-  /**
-   * 文件消息本身不携带引用（引用跟着**新的**文本/图片消息走）；这一格只为 `ChatItem`
-   * 三种成员都能统一读 `item.quote` 而保留。永远缺省/`null`。
-   */
+  /** 这条文件消息是不是**实况照片**（Live Photo）：气泡上显示 LIVE 徽标。 */
+  live: boolean;
+  /** 文件消息的引用回复快照（Live / 文件消息引用；缺省/`null` = 不是引用回复）。 */
   quote?: ChatQuote | null;
 }
 

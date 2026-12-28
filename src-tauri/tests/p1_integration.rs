@@ -1026,6 +1026,8 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
         ],
         None,
         None,
+        false,
+        false,
     )
     .await
     .expect("两台在线：整批该发出去");
@@ -1195,6 +1197,8 @@ async fn multi_device_push_isolates_targets_and_shares_one_manifest() {
         vec!["device-missing".into(), "device-missing-2".into()],
         None,
         None,
+        false,
+        false,
     )
     .await
     .expect_err("都收不了就不该建卡片");
@@ -1260,6 +1264,8 @@ async fn offline_file_push_queues_survives_restart_and_sends_when_peer_comes_onl
         vec![id_b.clone()],
         None,
         None,
+        false,
+        false,
     )
     .await
     .expect("离线目标应排队，不该报错");
@@ -1354,6 +1360,8 @@ async fn offline_file_push_cancels_when_source_changes_before_peer_online() {
         vec![id_b.clone()],
         None,
         None,
+        false,
+        false,
     )
     .await
     .expect("离线目标应排队");
@@ -1429,6 +1437,8 @@ async fn an_undelivered_invite_falls_back_to_the_offline_queue() {
         vec![id_b.clone()],
         None,
         None,
+        false,
+        false,
     )
     .await
     .expect("在线目标照常建批");
@@ -1571,7 +1581,16 @@ async fn push_invite(
     paths: Vec<String>,
     peer_id: &str,
 ) -> Result<transfer::push_job::BatchView, String> {
-    transfer::push_paths(state, paths, vec![peer_id.to_string()], None, None).await
+    transfer::push_paths(
+        state,
+        paths,
+        vec![peer_id.to_string()],
+        None,
+        None,
+        false,
+        false,
+    )
+    .await
 }
 
 /// 「同意 → 等这批文件全部落地 → 等发送方收到完成回执」——多选用例的两批都走这一套。
@@ -2400,6 +2419,9 @@ fn button_tasks_without_a_tokio_runtime_do_not_panic() {
             size: 11,
             is_dir: false,
             count: 1,
+            live: false,
+            group_id: String::new(),
+            quote: None,
             files: vec![],
             // 老对端那条路（不带能力位）：这个用例测的是"没有 reactor 也不能 panic"。
             caps: Vec::new(),

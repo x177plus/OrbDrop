@@ -113,6 +113,9 @@ sys-locale = "0.3"
 
 # 剪贴板同步：只做文本 / 图片的解码、缩放与重编码（PNG/JPEG）。
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# JPEG 缩略图/预览：直接按原生缩放比例（1/2、1/4、1/8）解码，不解 1200 万像素原图。
+zune-core = "0.5"
+zune-jpeg = "0.5"
 
 [dev-dependencies]
 # 集成测试里那个"老版本对端"桩要自己起一个 **TLS** 服务端（对端那一跳已经全是 TLS，
@@ -201,6 +204,20 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 # metadata hash 的产物，两三个月能堆出几十 GB。改成 1（行号表）后体积明显下降，panic 仍能定位到
 # 源码行；需要逐变量调试时临时改回 2 再构建。
 debug = 1
+
+# 图片解码/缩放依赖在 dev 下也优化：zune-jpeg/image 的 IDCT 与缩放在未优化构建里比 release
+# 慢一个数量级，会让开发模式下首次缩略图/看大图明显卡顿。只优化这几个依赖，不影响本 crate 调试。
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+
+[profile.dev.package.zune-core]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
 
 [profile.release]
 # 每个 ABI 的 cargo 编译:1m56s/2m13s(fat + 1 CGU)→ 37.6s/38.9s/39.6s/39.8s(thin + 16),四 ABI 全量
