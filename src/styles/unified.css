@@ -1388,6 +1388,60 @@ button.ua-addrbtn:hover { color: var(--accent-deep); }
   font-size: var(--fs-caption);
   white-space: nowrap;
 }
+/* 设置页「手机端下载」：hover / 键盘聚焦时显示静态二维码，fixed 定位避免被滚动容器裁切。 */
+.qr-hover { position: relative; display: inline-flex; }
+.qr-pop {
+  position: fixed;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 196px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 28px -10px rgba(14, 18, 23, 0.3), 0 2px 8px -2px rgba(14, 18, 23, 0.12);
+  pointer-events: none;
+  visibility: hidden;
+}
+.qr-pop.ready { visibility: visible; }
+.qr-pop::after {
+  content: "";
+  position: absolute;
+  left: var(--qr-arrow, 50%);
+  width: 10px;
+  height: 10px;
+  background: var(--surface);
+  transform: translateX(-50%) rotate(45deg);
+}
+.qr-pop.above::after {
+  bottom: -6px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.qr-pop.below::after {
+  top: -6px;
+  border-left: 1px solid var(--border);
+  border-top: 1px solid var(--border);
+}
+.qr-pop img {
+  display: block;
+  width: 168px;
+  height: 168px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  image-rendering: pixelated;
+}
+.qr-pop > span {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-compact);
+  text-align: center;
+}
 
 /* tabbar is measured by App; keep the notification/toast stack just above it. */
 .panel > .ua-tabbar { box-sizing: border-box; }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import { wipeCredentials, relayTraffic, setLanguage } from '$lib/api';
   import { t, setLanguagePreference, adoptLanguagePreference, normalizePreference, type Locale } from '$lib/i18n.svelte';
@@ -11,7 +11,7 @@
   import GitHubMark from '$lib/components/GitHubMark.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import ShortcutRecorder from '$lib/components/ShortcutRecorder.svelte';
-  import { openProjectGitHub, openProjectWebsite } from '$lib/project';
+  import { openProjectAndroidDownload, openProjectGitHub, openProjectWebsite } from '$lib/project';
   import { getSettings, loadSettings, updateSettings } from '$lib/stores/settings.svelte';
   import { getBlockedDevices, getDevices, loadDevices } from '$lib/stores/devices.svelte';
   import { clipboardSyncState } from '$lib/stores/clipboardSync.svelte';
@@ -198,6 +198,13 @@
   /** 滚动区还在下面有内容时画一道底部渐隐；滚到底就撤掉（不留永久阴影）。 */
   let bodyEl = $state<HTMLDivElement | null>(null);
   let moreBelow = $state(false);
+  /** 「手机端下载」二维码弹层：fixed 定位，避免被设置滚动容器裁切；hover / 聚焦打开。 */
+  let qrOpen = $state(false);
+  let qrReady = $state(false);
+  let qrPlacement = $state<'above' | 'below'>('above');
+  let qrStyle = $state('');
+  let qrWrap: HTMLDivElement | undefined = $state();
+  let qrEl: HTMLDivElement | undefined = $state();
 
   /**
    * 设置页是按标签**条件渲染**的：从别的页切回来时组件是新建的，`orbShape` 等表单状态
@@ -217,6 +224,47 @@
     const el = bodyEl;
     if (!el) return;
     moreBelow = el.scrollHeight - el.scrollTop - el.clientHeight > 2;
+  }
+
+  /** 在按钮上方紧贴定位「手机端下载」二维码（按弹层实际高度算，空间不够才放下方）。 */
+  function placeMobileQr(): void {
+    const btn = qrWrap?.querySelector('button');
+    if (!btn) return;
+    const r = btn.getBoundingClientRect();
+    const W = qrEl?.offsetWidth || 196;
+    const H = qrEl?.offsetHeight || 218;
+    const gap = 8;
+    const edge = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const left = Math.max(edge, Math.min(vw - W - edge, r.right - W));
+    let top = r.top - H - gap;
+    let placement: 'above' | 'below' = 'above';
+    if (top < edge) {
+      const below = r.bottom + gap;
+      if (below + H <= vh - edge) {
+        top = below;
+        placement = 'below';
+      } else {
+        top = Math.max(edge, vh - H - edge);
+      }
+    }
+    const arrowX = Math.max(14, Math.min(W - 14, r.left + r.width / 2 - left));
+    qrPlacement = placement;
+    qrStyle = `left:${Math.round(left)}px;top:${Math.round(top)}px;--qr-arrow:${Math.round(arrowX)}px;`;
+  }
+  async function showMobileQr(): Promise<void> {
+    if (qrOpen) return;
+    qrOpen = true;
+    qrReady = false;
+    await tick();
+    if (!qrOpen) return;
+    placeMobileQr();
+    qrReady = true;
+  }
+  function hideMobileQr(): void {
+    qrOpen = false;
+    qrReady = false;
   }
   /** 「清空全部凭据」的二次确认：点一下变成确认条，再点才真删。 */
   let wipeArmed = $state(false);
@@ -279,6 +327,16 @@
     } catch (e) {
       console.error('Open official website failed:', e);
       onToast(t('打开官网失败：{error}', { error: String(e) }));
+    }
+  }
+
+  /** 用系统默认浏览器打开官网 Android 下载区。 */
+  async function openMobileDownload() {
+    try {
+      await openProjectAndroidDownload();
+    } catch (e) {
+      console.error('Open Android download page failed:', e);
+      onToast(t('打开下载页失败：{error}', { error: String(e) }));
     }
   }
 
@@ -585,6 +643,7 @@
   }
 </script>
 
+<svelte:window onresize={hideMobileQr} />
 <section class="sheet" class:embedded class:open aria-label={t('设置')}>
   <header class="sheet-head">
     <span class="panel-brand" style="margin-right:auto">
@@ -596,7 +655,7 @@
       </svg>
     </button>
   </header>
-  <div class="sheet-body" bind:this={bodyEl} onscroll={updateMoreBelow}>
+  <div class="sheet-body" bind:this={bodyEl} onscroll={() => { updateMoreBelow(); hideMobileQr(); }}>
     {#if saveState === 'error'}
       <div class="ua-set-error" role="status">
         <span>{t('保存失败')}</span>
@@ -1170,6 +1229,49 @@
           {updateStatusText(update)}
         </span>
       {/if}
+    </div>
+    <!-- 手机端下载：hover / 键盘聚焦显示静态二维码，点击在浏览器打开官网 Android 下载区。 -->
+    <div class="field field-split">
+      <div class="field-main">
+        <label>{t('手机端下载')}<Hint>
+          {t('二维码指向 OrbDrop 官网的 Android 下载区：手机扫码后可选择 arm64 或通用版 APK，链接始终跟随最新版本。')}
+        </Hint></label>
+        <p class="field-note">{t('用 Android 手机扫码打开官网下载页')}</p>
+      </div>
+      <div class="field-side">
+        <div class="qr-hover" bind:this={qrWrap}>
+          <button
+            class="btn btn-secondary btn-sm"
+            type="button"
+            aria-label={t('手机端下载')}
+            aria-describedby="mobile-download-qr"
+            title={t('手机端下载')}
+            onclick={openMobileDownload}
+            onpointerenter={showMobileQr}
+            onpointerleave={hideMobileQr}
+            onfocusin={showMobileQr}
+            onfocusout={hideMobileQr}
+          >
+            <Icon name="phone" />
+          </button>
+          {#if qrOpen}
+            <div
+              class="qr-pop"
+              class:ready={qrReady}
+              class:above={qrPlacement === 'above'}
+              class:below={qrPlacement === 'below'}
+              id="mobile-download-qr"
+              role="tooltip"
+              aria-label={t('手机端下载二维码')}
+              style={qrStyle}
+              bind:this={qrEl}
+            >
+              <img src="/android-download-qr.svg" width="168" height="168" alt={t('手机端下载二维码')} />
+              <span>{t('扫码打开 Android 下载页')}</span>
+            </div>
+          {/if}
+        </div>
+      </div>
     </div>
     <!-- 项目链接：GitHub 仓库与官网并排一行，只保留按钮；`open_url` 的权限（`opener:default`）已在 capabilities/default.json 里。 -->
     <div class="field field-split">
