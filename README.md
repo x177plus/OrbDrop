@@ -37,7 +37,7 @@ LAN only: no NAT traversal, no relay servers, no cloud, no accounts.
 ## Download
 
 Pick your platform, then take the file in the “Download this” column; `<version>` is the release
-version (for example `0.4.5`). Release pages:
+version (for example `0.4.6`). Release pages:
 [GitHub latest](https://github.com/x177plus/OrbDrop/releases/latest) ·
 [Gitee latest](https://gitee.com/x177plus/OrbDrop/releases) · [Website](https://app.177.plus/OrbDrop/).
 
@@ -190,7 +190,7 @@ npm run android:build:arm64  # Android release APK for arm64 only
 
 Quality gates: `npm run check:i18n`, `npm run tokens:check`, `npm run legacy:check`, `npm run check:compat`, `npm run version:check`, `npm test`, `npm run test:smoke`, and Rust `cargo test -- --test-threads=1`; GitHub Actions runs them on Windows ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)).
 
-Packaging: `npm run build` (Windows standalone exe, no installer), `npm run mac:build` (macOS .app/.dmg), `npm run linux:artifact` (Linux AppImage + deb), `npm run android:release` (arm64 APK, installed to the device), `npm run release` (build + publish to both release remotes; bump first with `npm run bump -- 0.4.5`; pass `--macos-zip`/`--macos-dmg` and `--linux-appimage`/`--linux-deb` so every desktop platform ships). `npm run mirror` runs the local mirror harness used to test the updater.
+Packaging: `npm run build` (Windows standalone exe, no installer), `npm run mac:build` (macOS .app/.dmg), `npm run linux:artifact` (Linux AppImage + deb), `npm run android:release` (arm64 APK, installed to the device), `npm run release` (build + publish to both release remotes; bump first with `npm run bump -- 0.4.6`; pass `--macos-zip`/`--macos-dmg` and `--linux-appimage`/`--linux-deb` so every desktop platform ships). `npm run mirror` runs the local mirror harness used to test the updater.
 
 Running several instances on one machine (useful for testing against yourself) needs a distinct data directory and port per instance: set `ORBDROP_ALLOW_MULTI=1` and `ORBDROP_DATA_DIR` accordingly. In this mode mDNS is loopback-only by default, so the extra instances are invisible to other machines on the LAN (the release app on the same machine won't see them either). Set `ORBDROP_MDNS_SCOPE=lan` on an instance to expose it deliberately, or `off` to disable mDNS entirely (manual add still works).
 
