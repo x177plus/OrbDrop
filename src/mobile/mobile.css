@@ -2092,6 +2092,16 @@ body {
 .node.is-static { cursor: default; }
 .node.is-static:hover { background: transparent; }
 
+/* 实况照片（Live Photo）：消息气泡 LIVE 徽标（移动端按 --u 缩放） */
+.live-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none; width: calc(16 * var(--u)); height: calc(16 * var(--u));
+  vertical-align: calc(-3 * var(--u)); margin-right: calc(4 * var(--u));
+  border-radius: 50%; background: var(--accent); color: var(--surface);
+  line-height: 0;
+}
+.live-badge .ic { width: calc(12 * var(--u)); height: calc(12 * var(--u)); stroke-width: 2; }
+
 /* ↓↓↓ 生成区：高保真颜色（Chrome 111+），老引擎整块跳过 —— 见 scripts/gen-color-tokens.mjs ↓↓↓ */
 /* 规则级的 color-mix 为什么也在这里：老引擎**能解析**它（CSSOM 里留得住），失败发生在**计算期**，
    按规范属于 invalid at computed-value time → 结果是 unset，**不会回退到前一条声明**
@@ -2135,12 +2145,3 @@ body {
   .state-chip.unbound { background: var(--fg-soft); color: var(--muted); }
 }
 /* ↑↑↑ 生成区结束 ↑↑↑ */
-/* 实况照片（Live Photo）：消息气泡 LIVE 徽标（移动端按 --u 缩放） */
-.live-badge {
-  display: inline-flex; align-items: center; justify-content: center;
-  flex: none; width: calc(16 * var(--u)); height: calc(16 * var(--u));
-  vertical-align: calc(-3 * var(--u)); margin-right: calc(4 * var(--u));
-  border-radius: 50%; background: var(--accent); color: var(--surface);
-  line-height: 0;
-}
-.live-badge .ic { width: calc(12 * var(--u)); height: calc(12 * var(--u)); stroke-width: 2; }
