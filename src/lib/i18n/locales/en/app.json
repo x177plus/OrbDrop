@@ -392,7 +392,6 @@
   "写回失败：{error}": "Write-back failed: {error}",
   "{pending} 个待处理 · {shares} 项共享": "{pending} to handle · {shares} shares",
   "本机 · {addr}": "This device · {addr}",
-  "OrbDrop 遨桌": "OrbDrop",
   "{brand} v{version} · 局域网文件共享": "{brand} v{version} · LAN file sharing",
   "已刷新": "Refreshed",
   "浏览设备": "Browse devices",

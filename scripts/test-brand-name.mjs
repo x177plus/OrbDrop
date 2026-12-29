@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// 中英文应用显示名的回归测试：
-//   - 简体中文界面 / Android zh-rCN / macOS zh-Hans 显示 `OrbDrop 遨桌`
-//   - 英文与其他语言仍显示 `OrbDrop`
-//   - 打包身份（productName）保持 `OrbDrop`，不能为了本地化显示名去改它
+// 应用显示名的回归测试（B 方案）：
+//   - 桌面端与中英文应用内界面统一显示 `OrbDrop`
+//   - Android zh-rCN 系统应用标签保留 `OrbDrop 遨桌`（供系统语音与 DroidCue 识别「遨桌」）
+//   - macOS zh-Hans 也显示 `OrbDrop`；打包身份（productName）保持 `OrbDrop`
 // 跑法：node scripts/test-brand-name.mjs（`npm test` 自动发现并运行）
 import { readFileSync } from 'node:fs';
 import { createServer } from 'vite';
@@ -27,12 +27,12 @@ try {
   const currentVersion = JSON.parse(read('src-tauri/tauri.conf.json')).version;
 
   i18n.setLanguagePreference('zh-CN');
-  check('中文界面显示名 = OrbDrop 遨桌', i18n.appBrandName() === 'OrbDrop 遨桌', i18n.appBrandName());
+  check('中文界面显示名 = OrbDrop', i18n.appBrandName() === 'OrbDrop', i18n.appBrandName());
   const zhSub = i18n.t('{brand} v{version} · 局域网文件共享', {
     brand: i18n.appBrandName(),
     version: currentVersion,
   });
-  check('中文设置副标题带中文名', zhSub === `OrbDrop 遨桌 v${currentVersion} · 局域网文件共享`, zhSub);
+  check('中文设置副标题 = OrbDrop', zhSub === `OrbDrop v${currentVersion} · 局域网文件共享`, zhSub);
 
   i18n.setLanguagePreference('en');
   check('英文界面显示名 = OrbDrop', i18n.appBrandName() === 'OrbDrop', i18n.appBrandName());
@@ -42,7 +42,8 @@ try {
   });
   check('英文设置副标题保持 OrbDrop', enSub === `OrbDrop v${currentVersion} · LAN file sharing`, enSub);
 
-  // Android：默认（非中文）与 zh-rCN 资源分别对应 OrbDrop / OrbDrop 遨桌。
+  // Android：默认（非中文）与 zh-rCN 资源分别对应 OrbDrop / OrbDrop 遨桌；
+  // 中文系统标签保留「遨桌」，供系统语音助手与 DroidCue 的 launch_app 识别。
   const androidBase = read('src-tauri/gen/android/app/src/main/res/values/strings.xml');
   check(
     'Android 默认 app_name = OrbDrop',
@@ -62,15 +63,15 @@ try {
     /<string name="main_activity_title">"OrbDrop 遨桌"<\/string>/.test(androidZh),
   );
 
-  // macOS：Finder / 启动台通过 zh-Hans.lproj/InfoPlist.strings 取本地化显示名。
+  // macOS：Finder / 启动台通过 zh-Hans.lproj/InfoPlist.strings 取本地化显示名；桌面端统一 OrbDrop。
   const macStrings = read('src-tauri/infoplist/zh-Hans.lproj/InfoPlist.strings');
   check(
-    'macOS zh-Hans CFBundleDisplayName = OrbDrop 遨桌',
-    /CFBundleDisplayName\s*=\s*"OrbDrop 遨桌";/.test(macStrings),
+    'macOS zh-Hans CFBundleDisplayName = OrbDrop',
+    /CFBundleDisplayName\s*=\s*"OrbDrop";/.test(macStrings),
   );
   check(
-    'macOS zh-Hans CFBundleName = OrbDrop 遨桌',
-    /CFBundleName\s*=\s*"OrbDrop 遨桌";/.test(macStrings),
+    'macOS zh-Hans CFBundleName = OrbDrop',
+    /CFBundleName\s*=\s*"OrbDrop";/.test(macStrings),
   );
   const macConf = JSON.parse(read('src-tauri/tauri.macos.conf.json'));
   const macFiles = macConf?.bundle?.macOS?.files ?? {};

@@ -159,11 +159,11 @@ export function getLocale(): Locale {
 }
 
 /**
- * 应用显示名：简体中文界面显示 `OrbDrop 遨桌`，英文界面只显示 `OrbDrop`。
- * 中文名跟着界面语言走，与系统安装名（Android/macOS 的本地化资源）保持同一口径。
+ * 应用显示名：桌面端与应用内界面统一显示 `OrbDrop`。
+ * 中文副名「遨桌」只保留在 Android 中文系统应用标签（供系统语音/DroidCue 识别）与文档/官网中。
  */
 export function appBrandName(): string {
-  return t('OrbDrop 遨桌');
+  return 'OrbDrop';
 }
 
 /**
