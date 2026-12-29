@@ -1,5 +1,9 @@
 # 更新日志
 
+## v0.4.6 — 2026-12-29
+
+修复：**大文件发送中断与并发限制**。/push/stream 分块数据面改用独立 64 路并发许可池（满槽排队等待而非 429），并移除该接口 60 次/分钟的公开邀请限流，修复默认 4 MiB 块传到第 60 块（约 240 MiB）后全部 429 卡死大文件的问题；接收端正常最多 2 会话 × 8 worker = 16 路并发，64 路留 4 倍余量。修复：**取消文件发送业务大小上限**。移除单文件 1 TiB / 单批 10 TiB 业务上限，改为按接收端实际分块大小校验块数安全上限 MAX_INVITE_BLOCKS = 4,194,304（默认 4 MiB 块 = 16 TiB，最小 1 MiB 块 = 4 TiB，最大 32 MiB 块 = 128 TiB；保留 128 TiB 防畸形清单护栏），超限时明确拒绝并提示增大分块大小或分批发送；stream::block_count 块数超出 u32 时返回错误而非静默回绕，续传、发送与接收调用方显式处理；LocalSend 接收取消单文件 1 TiB / 单批 10 TiB 上限并拒绝声明值累加溢出。调整：**品牌显示**。桌面端（Windows/macOS/Linux 托盘、tooltip、设置副标题）与中英文应用内界面统一显示 OrbDrop；简体中文 Android 启动器名保留「OrbDrop 遨桌」，便于系统语音与 DroidCue 识别。工程：补充 docs/file-send-limits.md 与回归测试（/push/stream 连续 70 次无 429、16 路并发无 429、邀请 2 TiB 通过 / 20 TiB 拒绝、block_count 溢出）；修复移动端样式表生成区边界使 tokens:check 通过；Windows/Android 版本号升至 0.4.6（versionCode 4006）。
+
 ## v0.4.5 — 2026-12-28
 
 新增：**实况照片（Live Photo）**。桌面端与 Android 端输入区支持识别 Android 实况照片（Google Motion Photo v1/v2、OPPO MPF、JPEG 追加 MP4 等常见形态）；每张 Live 图片芯片上显示可点击的同心圆 Live 图标，可按单张切换发送原文件实况或仅静态主图（关闭时显示斜线，非 Live 图片不显示）。大图查看器支持按住原图位置播放追加视频、松手暂停回到静态封面，不显示额外视频框与控制条；缩略图与显示预览改走静态主图与原生缩放解码，首次加载显著加速。接收端保存到相册时按设备自动转换为 Google Motion Photo V2（Pixel/类原生、小米 HyperOS），其他品牌或转换异常回退原文件；静态照片保存到相册时显式写入 EXIF DATE_TAKEN，保持原拍摄时间线。
