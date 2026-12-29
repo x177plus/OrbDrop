@@ -1,8 +1,11 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use axum::body::Body;
 use axum::extract::{ConnectInfo, Query, State, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -96,13 +99,24 @@ const MANIFEST_BODY_LIMIT: usize = 64 << 20;
 const REPORT_BODY_LIMIT: usize = 256 << 10;
 
 /// 同进程同时解析的公开大 body 上限（仅局域网来源；回环本机/测试不限）。
+/// 只给邀请/上传邀请的 64 MiB 清单解析用；`/push/stream` 走独立许可池，两者互不挤占。
 const MAX_LARGE_PUBLIC_BODIES: usize = 8;
+
+/// `/push/stream` 同时保持的流式响应上限（独立于邀请清单的 8 个许可）。
+///
+/// 正常接收端最多 `MAX_RECEIVE_SESSIONS(2) × transfer_workers 上限(8) = 16` 路块请求
+/// 同时在飞；64 是 4 倍余量（重试/暂停恢复/多个来源同时来拉）。超出的请求**排队等待**
+/// 而不是 429，许可覆盖整个响应体写出过程（由 [`PermitHeldBodyStream`] 持有到 body 结束），
+/// 既给正常块请求背压，又把并发流数量有界地限制在可防滥用的范围。
+const MAX_PUBLIC_STREAM_INFLIGHT: usize = 64;
 
 /// 单层目录列表（`/tree`、DAV `PROPFIND`/目录 `GET`）最多返回多少项。
 /// 正常共享目录远低于这个数；超限时明确报错，避免把整棵大目录拼进内存/响应。
 pub(crate) const MAX_DIR_LIST_ENTRIES: usize = 10_000;
 static LARGE_PUBLIC_BODY_PERMITS: LazyLock<tokio::sync::Semaphore> =
     LazyLock::new(|| tokio::sync::Semaphore::new(MAX_LARGE_PUBLIC_BODIES));
+static PUBLIC_STREAM_PERMITS: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_PUBLIC_STREAM_INFLIGHT)));
 
 struct PublicWindowRate {
     per_minute: u32,
@@ -150,7 +164,10 @@ pub(crate) fn allow_public_relay_verify(ip: IpAddr) -> bool {
     RELAY_VERIFY_RATE.allow(ip)
 }
 
-/// 公开大 body 路由（邀请/流式数据面）在解析正文前的按来源限流；正常推送远低于 60/分钟。
+/// 公开大 body 邀请路由在解析正文前的按来源限流；一次传输只发一条邀请，正常远低于 60/分钟。
+///
+/// **不要套到 `/push/stream` 上**：流式数据面每个 4 MiB 块就是一条 POST，大文件在局域网
+/// 一秒能发几十条；60/分钟会在第 60 块（约 240 MiB）后把后续请求全部 429，直接卡死传输。
 static LARGE_BODY_RATE: LazyLock<PublicWindowRate> = LazyLock::new(|| PublicWindowRate {
     per_minute: 60,
     buckets: parking_lot::Mutex::new(HashMap::new()),
@@ -177,6 +194,59 @@ async fn limit_large_public_body(
             .into_response();
     };
     next.run(req).await
+}
+
+/// 持有流式数据面并发许可的响应体：许可活到响应体被完全写出/丢弃为止。
+struct PermitHeldBodyStream {
+    inner: axum::body::BodyDataStream,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl futures_util::Stream for PermitHeldBodyStream {
+    type Item = Result<axum::body::Bytes, axum::Error>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        futures_util::Stream::poll_next(Pin::new(&mut self.inner), cx)
+    }
+}
+
+/// `/push/stream` 的并发闸：独立许可池 + **等待许可**，不按每分钟请求数限流、也不因
+/// 正常并发直接 429。
+///
+/// 流式数据面的请求数随文件大小线性增长（4 MiB/块），必须让局域网高速传输通过；正常
+/// 接收端最多 2 会话 × 8 workers = 16 路同时在飞（旧实现与邀请路由共用 8 个许可并
+/// `try_acquire`，正常并发也会偶发 429）。这里：
+/// - 用独立于邀请清单解析的 64 个许可，互不挤占；
+/// - 槽位满时排队等待（背压），不会把合法块请求打成 429；
+/// - 许可随响应体一起释放，真正限制同时存在的流式响应数量（有界防滥用）；
+/// - 请求体仍受 `DefaultBodyLimit::max(MANIFEST_BODY_LIMIT)`（64 MiB）、30s 空闲超时与
+///   handler 里的认证/邀请白名单约束；回环本机/测试直接放行。
+async fn limit_public_stream(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if addr.ip().is_loopback() {
+        return next.run(req).await;
+    }
+    let Ok(permit) = PUBLIC_STREAM_PERMITS.clone().acquire_owned().await else {
+        // 信号量只在进程关闭时关闭；给一个明确的 503 而不是 429。
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "服务暂不可用，请稍后再试",
+        )
+            .into_response();
+    };
+    let resp = next.run(req).await;
+    let (parts, body) = resp.into_parts();
+    let guarded = PermitHeldBodyStream {
+        inner: body.into_data_stream(),
+        _permit: permit,
+    };
+    Response::from_parts(parts, Body::from_stream(guarded))
 }
 
 /// `/push/upload/invite` 只允许已配对设备，认人只看 Authorization 头 —— 在开始流式读取/解析
@@ -384,9 +454,11 @@ fn build_router_with_body_idle_timeout(
         .route(
             // 新数据面：一批块任务 + 分帧记录流（老对端不会来，见 `InboundInvite::supports_stream`）。
             "/push/stream",
+            // 数据面不能套 60/分钟的邀请限流（否则第 60 块 ≈ 240 MiB 后 429 卡死）；
+            // 只保留并发闸与请求体上限，见 `limit_public_stream`。
             axum::routing::post(routes_push::push_stream_handler)
                 .layer(axum::extract::DefaultBodyLimit::max(MANIFEST_BODY_LIMIT))
-                .layer(axum::middleware::from_fn(limit_large_public_body)),
+                .layer(axum::middleware::from_fn(limit_public_stream)),
         )
         // 会话（聊天）没有长连接时的那一跳：同样挂在公开路由上、自己认人
         // （未绑定设备没有 token 可带），判断规则与 `/push/invite` 一模一样。
@@ -2044,6 +2116,83 @@ mod tests {
             allow_public_invite("127.0.0.1".parse().unwrap()),
             "回环本机/测试不受限"
         );
+    }
+
+    /// 回归：`/push/stream` 是逐块数据面，不能套 60 次/分钟的公开邀请限流。
+    /// 旧实现第 61 次请求起返回 429，4 MiB 块正好在第 60 块（约 240 MiB）后卡死大文件传输。
+    #[tokio::test]
+    async fn push_stream_is_not_subject_to_the_public_invite_rate_limit() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let root = temp_share_dir();
+        let state = make_state(root.clone());
+        let app = build_router_with_body_idle_timeout(state, Duration::from_secs(5));
+        let ip: IpAddr = "203.0.113.202".parse().unwrap();
+
+        for n in 1..=70u16 {
+            let req = axum::http::Request::builder()
+                .method("POST")
+                .uri("/push/stream")
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .extension(axum::extract::ConnectInfo(SocketAddr::new(ip, 50_000 + n)))
+                .body(Body::from("{}"))
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_ne!(
+                resp.status(),
+                StatusCode::TOO_MANY_REQUESTS,
+                "第 {n} 次 /push/stream 不该被邀请限流 429"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 回归：正常并发（接收端上限 2 会话 × 8 worker = 16 路）的 `/push/stream` 不能因
+    /// 并发闸只有 8 个许可而返回 429；独立许可池 64 路 + 等待语义下全部请求都应被受理
+    /// （`{}` 是非法请求体 → 400，但绝不能是 429/503）。
+    #[tokio::test]
+    async fn push_stream_allows_sixteen_concurrent_chunk_requests_without_429() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let root = temp_share_dir();
+        let state = make_state(root.clone());
+        let app = build_router_with_body_idle_timeout(state, Duration::from_secs(5));
+        let ip: IpAddr = "203.0.113.203".parse().unwrap();
+
+        let mut handles = Vec::new();
+        for n in 0..16u16 {
+            let app = app.clone();
+            handles.push(tokio::spawn(async move {
+                let req = axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/push/stream")
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .extension(axum::extract::ConnectInfo(SocketAddr::new(
+                        ip,
+                        51_000 + n,
+                    )))
+                    .body(Body::from("{}"))
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                (n, resp.status())
+            }));
+        }
+        for h in handles {
+            let (n, status) = h.await.unwrap();
+            assert_ne!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS,
+                "第 {n} 路并发 /push/stream 不该返回 429"
+            );
+            assert_ne!(
+                status,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "正常并发下 /push/stream 不该被并发闸拒绝"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// F-71：拉黑后本机对旧 token 的入站请求按「本机离线」503，不暴露 401/403；

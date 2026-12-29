@@ -309,7 +309,11 @@ pub async fn handle_inbound(state: &Arc<AppState>, peer_id: &str, event: WsEvent
                 responder: None,
                 accepted: false,
             };
-            if let Err(reason) = transfer::push_job::validate_invite(&invite) {
+            let block_size = crate::config::clamp_transfer_block_mb(state.config.lock().transfer_block_mb)
+                * 1024 * 1024;
+            if let Err(reason) =
+                transfer::push_job::validate_invite_for_block_size(&invite, block_size)
+            {
                 warn!(%invite_id, %reason, "WS 推送邀请被拒：清单超出上限");
                 let _ = state.ws.send(
                     peer_id,

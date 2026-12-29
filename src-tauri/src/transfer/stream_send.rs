@@ -143,7 +143,19 @@ pub async fn serve(
 
         let size = meta.len();
         let mtime = stream::mtime_secs(&meta);
-        let count = stream::block_count(size, req.block_size);
+        let count = match stream::block_count(size, req.block_size) {
+            Ok(count) => count,
+            Err(e) => {
+                warn!(path = %task.path, size, block_size = req.block_size, %e, "块布局非法，拒绝发送");
+                if send_err(tx, &mut header, &task.path, &format!("无法切块: {e}"))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
+        };
         let Some((offset, len)) = stream::block_range(size, req.block_size, task.index) else {
             // 对端按旧的大小算出来的块，现在这个文件已经没有那么长了。
             header.clear();

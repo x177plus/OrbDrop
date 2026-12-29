@@ -30,11 +30,11 @@ use crate::localsend::{self, paths};
 use crate::state::AppState;
 
 /// 一条 `prepare-upload` 最多带多少个文件（LocalSend 自己也不设上限）。
+///
+/// 这是**清单内存护栏**，不是文件大小限制：清单在 `prepare-upload` 里整份反序列化后
+/// 存进会话表，条数必须有界（请求体另有 `MANIFEST_BODY_LIMIT` 64 MiB 上限）。
+/// 单个文件与整批总字节数不设业务上限（LocalSend 的 `size` 只是声明，落盘按流式写）。
 const MAX_FILES: usize = 10_000;
-/// 单个文件上限。LocalSend 允许任意大；接收侧必须有闸门。
-const MAX_FILE_BYTES: u64 = 1 << 40; // 1 TiB
-/// 一次会话总量上限。
-const MAX_TOTAL_BYTES: u64 = 10 * (1 << 40); // 10 TiB
 /// 文本消息的 `preview` 上限（LocalSend 的文本消息正文就塞在这里）。
 pub(crate) const MAX_PREVIEW_BYTES: usize = 256 * 1024;
 /// 自动接收图片的单张上限。比 OrbDrop 聊天图片的 8 MB 宽一点（手机照片常见更大），
@@ -270,19 +270,22 @@ fn validate_files(
             format!("文件太多（上限 {MAX_FILES}）"),
         ));
     }
-    let mut total: u64 = 0;
+    // 大小本身不设业务上限；只挡住声明值累加溢出 u64（后续 `sum()` 会回绕/panic）。
+    if files
+        .values()
+        .try_fold(0u64, |acc, f| acc.checked_add(f.size))
+        .is_none()
+    {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "总大小超出可表示范围".into(),
+        ));
+    }
     let mut out = HashMap::with_capacity(files.len());
     for (id, f) in files.iter() {
         if id.is_empty() || id.len() > MAX_KEY_LEN || f.id.is_empty() || f.id.len() > MAX_KEY_LEN {
             return Err((StatusCode::BAD_REQUEST, "文件 id 不合法".into()));
         }
-        if f.size > MAX_FILE_BYTES {
-            return Err((StatusCode::PAYLOAD_TOO_LARGE, "单个文件太大".into()));
-        }
-        total = total
-            .checked_add(f.size)
-            .filter(|t| *t <= MAX_TOTAL_BYTES)
-            .ok_or_else(|| (StatusCode::PAYLOAD_TOO_LARGE, "总大小超限".to_string()))?;
         // 文件名是唯一的落点来源：不安全就整条拒绝（静默改名会让两边的清单对不上）。
         if paths::safe_relative(&f.file_name).is_none() {
             return Err((StatusCode::BAD_REQUEST, "文件名不合法".into()));
@@ -979,10 +982,45 @@ mod tests {
 
     #[test]
     fn manifest_limits_are_enforced() {
-        let mut too_big = HashMap::new();
-        too_big.insert("f".to_string(), file("a.bin", MAX_FILE_BYTES + 1, "application/octet-stream", None));
+        // 单文件 / 总字节不再有业务上限（1 TiB 以上照收）。
+        let mut huge = HashMap::new();
+        huge.insert(
+            "f".to_string(),
+            file(
+                "a.bin",
+                (1u64 << 40) + 1,
+                "application/octet-stream",
+                None,
+            ),
+        );
+        assert!(
+            validate_files(&huge).is_ok(),
+            "1 TiB 以上文件不再被业务上限拒绝"
+        );
+        // 声明值累加溢出 u64 必须明确拒绝，不能回绕。
+        let mut overflow = HashMap::new();
+        overflow.insert(
+            "a".to_string(),
+            file("a.bin", u64::MAX, "application/octet-stream", None),
+        );
+        overflow.insert(
+            "b".to_string(),
+            file("b.bin", 1, "application/octet-stream", None),
+        );
         assert_eq!(
-            validate_files(&too_big).unwrap_err().0,
+            validate_files(&overflow).unwrap_err().0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        // 文件数仍是清单内存护栏。
+        let mut many = HashMap::new();
+        for i in 0..=MAX_FILES {
+            many.insert(
+                format!("f{i}"),
+                file("a.bin", 1, "application/octet-stream", None),
+            );
+        }
+        assert_eq!(
+            validate_files(&many).unwrap_err().0,
             StatusCode::PAYLOAD_TOO_LARGE
         );
     }

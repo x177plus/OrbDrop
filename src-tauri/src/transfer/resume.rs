@@ -778,7 +778,11 @@ impl FileResume {
 
     /// 这个文件已经落好多少字节（按位图算）。
     pub fn done_bytes(&self) -> u64 {
-        let count = crate::transfer::stream::block_count(self.size, self.block_size);
+        // 损坏/篡改的续传记录（块大小 0、size 离谱到块数溢出）按"什么都没落好"处理，
+        // 不能因为一个旧记录让接收流程 panic 或回绕块数。
+        let Ok(count) = crate::transfer::stream::block_count(self.size, self.block_size) else {
+            return 0;
+        };
         let mut total = 0u64;
         for i in 0..count {
             if bitmap_has(&self.blocks, i) {
@@ -791,7 +795,9 @@ impl FileResume {
     }
 
     pub fn is_complete(&self) -> bool {
-        let count = crate::transfer::stream::block_count(self.size, self.block_size);
+        let Ok(count) = crate::transfer::stream::block_count(self.size, self.block_size) else {
+            return false;
+        };
         (0..count).all(|i| bitmap_has(&self.blocks, i))
     }
 }
@@ -1106,7 +1112,7 @@ mod bitmap_tests {
     #[test]
     fn done_bytes_counts_only_set_blocks() {
         let size = DEFAULT_BLOCK_SIZE as u64 * 2 + 10;
-        let count = block_count(size, DEFAULT_BLOCK_SIZE);
+        let count = block_count(size, DEFAULT_BLOCK_SIZE).unwrap();
         assert_eq!(count, 3);
         let mut rec = FileResume::new(size, 1, DEFAULT_BLOCK_SIZE, "x.part".into());
         assert_eq!(rec.done_bytes(), 0);

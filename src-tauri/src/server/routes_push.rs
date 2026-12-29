@@ -386,8 +386,13 @@ pub async fn push_invite_handler(
     };
 
     // 清单数值先过闸：`download::run` 会按 size 分配块位图/任务队列，不能让远端
-    // 用一个伪造的巨大 size 在真正传输前把接收端内存打满。
-    if let Err(reason) = crate::transfer::push_job::validate_invite(&invite) {
+    // 用一个伪造的巨大 size 在真正传输前把接收端内存打满。按本机实际分块大小校验
+    // 块数（单文件大小本身不设业务上限，见 `push_job::MAX_INVITE_BLOCKS`）。
+    let block_size =
+        crate::config::clamp_transfer_block_mb(state.config.lock().transfer_block_mb) * 1024 * 1024;
+    if let Err(reason) =
+        crate::transfer::push_job::validate_invite_for_block_size(&invite, block_size)
+    {
         warn!(%invite_id, %reason, "推送邀请被拒：清单超出上限");
         return Err((StatusCode::PAYLOAD_TOO_LARGE, reason));
     }
@@ -612,7 +617,11 @@ pub async fn push_upload_invite_handler(
         responder: None,
         accepted: false,
     };
-    if let Err(reason) = crate::transfer::push_job::validate_invite(&invite) {
+    let block_size =
+        crate::config::clamp_transfer_block_mb(state.config.lock().transfer_block_mb) * 1024 * 1024;
+    if let Err(reason) =
+        crate::transfer::push_job::validate_invite_for_block_size(&invite, block_size)
+    {
         warn!(%invite_id, %reason, "上传邀请被拒：清单超出上限");
         return Err((StatusCode::PAYLOAD_TOO_LARGE, reason));
     }
@@ -1365,6 +1374,50 @@ mod tests {
         assert_eq!(parsed.invite_id, "inv-limit");
         assert_eq!(parsed.count, 1);
         assert!(parsed.files.is_empty());
+    }
+
+    /// 业务大小上限移除回归：2 TiB 单文件（默认 4 MiB 块 = 524,288 块）能正常收下邀请；
+    /// 20 TiB（5,242,880 块）超过 `MAX_INVITE_BLOCKS` 安全护栏时在邀请入口明确回 413，
+    /// 而不是接受后卡死/回绕。
+    #[tokio::test]
+    async fn invite_accepts_multi_tib_and_rejects_block_budget_overflow() {
+        let st = state();
+        let body = |size: u64| {
+            serde_json::json!({
+                "invite_id": format!("inv-big-{size}"),
+                "sender": {"id": "peer-x", "name": "PC-X"},
+                "port": 40000,
+                "name": "big.bin",
+                "size": size,
+                "is_dir": true,
+                "count": 1,
+                "files": [{"path": "big.bin", "size": size, "mtime": 0}],
+                "caps": [crate::transfer::push_job::CAP_AWAIT]
+            })
+        };
+        let call = |value: serde_json::Value| {
+            let st = st.clone();
+            async move {
+                push_invite_handler(
+                    State(st),
+                    ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40123))),
+                    HeaderMap::new(),
+                    json_request(&value),
+                )
+                .await
+            }
+        };
+
+        let ok = call(body(2 * 1024 * 1024 * 1024 * 1024))
+            .await
+            .expect("2 TiB 单文件不再被旧 1 TiB 业务上限拦住");
+        assert!(ok.0.pending, "await1 邀请投递即回 pending");
+
+        let err = call(body(20 * 1024 * 1024 * 1024 * 1024))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(err.1.contains("块数超过安全上限"), "{}", err.1);
     }
 
     /// HTTP 邀请体就是线上 `WsEvent::PushInvite` + `port`（见 `transfer::deliver_invite_http`）。

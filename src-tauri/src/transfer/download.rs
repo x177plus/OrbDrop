@@ -109,12 +109,13 @@ struct FileWork {
 }
 
 impl FileWork {
-    fn remaining_blocks(&self) -> Vec<u32> {
+    fn remaining_blocks(&self) -> Result<Vec<u32>, String> {
         // **一把锁只取一次**：`parking_lot::Mutex` 不可重入，先在锁里把块大小读出来再用，
         // 别在持有 `record` 的时候再调一个"顺手也去锁 `record`"的小函数（那是死锁，
         // 而且表现为"进程不占 CPU、什么都不发生"）。
         let rec = self.record.lock();
         stream::missing_blocks(self.size, rec.block_size, &rec.blocks)
+            .map_err(|e| format!("分块布局非法: {e}"))
     }
 }
 
@@ -873,6 +874,10 @@ async fn run(
     // 取值域 —— 配置文件是可以手改的，越界的值不能让传输行为失控。
     let block_size = crate::config::clamp_transfer_block_mb(config.transfer_block_mb) * 1024 * 1024;
     let workers = crate::config::clamp_transfer_workers(config.transfer_workers) as usize;
+    // 按**本机实际块大小**校验块数安全上限：清单字节数不设业务上限，但接收端要为每个块
+    // 建任务项/位图/哈希记录，块数必须有界（见 `push_job::MAX_INVITE_BLOCKS`）。
+    crate::transfer::push_job::validate_invite_for_block_size(&invite, block_size)
+        .map_err(|e| format!("清单超出上限: {e}"))?;
     let callback = invite.callback.clone();
     // 数据面拨谁：优先地址簿里此刻的拨号地址（可能是中转端点，F-106），
     // 拿不到才用邀请里带来的那个（对端自报的旧地址）。
@@ -950,7 +955,8 @@ async fn run(
         } else {
             part_name
         });
-        let total_blocks = stream::block_count(entry.size, block_size);
+        let total_blocks = stream::block_count(entry.size, block_size)
+            .map_err(|e| format!("「{}」分块布局非法: {e}", entry.path))?;
 
         // 续传：只有"身份（含大小与时间戳）+ 块大小都一致"才认这条旧记录，
         // 否则那份位图指的是另一个文件。
@@ -1060,7 +1066,9 @@ async fn run(
         if fw.done_blocks.load(Ordering::Relaxed) == fw.total_blocks {
             continue; // 已在 `pending_finalize` 里
         }
-        let remaining = fw.remaining_blocks();
+        let remaining = fw
+            .remaining_blocks()
+            .map_err(|e| format!("「{}」{e}", fw.rel))?;
         let small = fw.total_blocks == 1 && fw.size <= BUNDLE_FILE_MAX;
         if small {
             bundle.push((fw.clone(), 0));

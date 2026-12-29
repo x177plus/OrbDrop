@@ -511,8 +511,11 @@ ODBF 2                                   ← 魔数 + 十进制版本（版本�
 > `/push/invite`、`/push/upload/invite`、`/push/stream` 的 64 MiB 清单 JSON 走
 > `server::json_stream` 流式解析：请求体经有界通道送进 `spawn_blocking` 里的
 > `serde_json::Deserializer::from_reader`，不再把整份原始 64 MiB 缓冲进内存；清单文件数、
-> 路径长度、单文件大小与总量上限在反序列化阶段提前触发（仍回 413），提前中止读取。
+> 路径长度与防伪造清单的字节护栏在反序列化阶段提前触发（仍回 413），提前中止读取。
 > `/push/upload/invite` 的 token 校验与 `/push/stream` 的字节上限仍在解析前由中间件/流上闸门把关。
+> 文件发送的业务大小上限（旧 1 TiB/10 TiB）已取消，保留的上限是按接收端块大小折算的
+> `MAX_INVITE_BLOCKS` 等安全护栏；`/push/stream` 并发使用独立许可池并等待而非 429，
+> 完整数值、理由与大文件已知性能/内存事实见 [`docs/file-send-limits.md`](file-send-limits.md)。
 
 ### 状态机
 
@@ -1485,7 +1488,7 @@ Windows 只把菜单项的**文字**画灰，位图不跟着灰（muda 走原生
 ### 状态在**不打开菜单**时也看得见（消歧义的关键）
 
 - **托盘图标**：离线时整颗转灰（与球心 logo 离线转 `--muted` 同一套语言，形状不动只换色）；
-- **tooltip**：`OrbDrop 遨桌 · 在线` / `OrbDrop 遨桌 · 离线（对局域网隐身）`（英文界面仍为 `OrbDrop`）。
+- **tooltip**：`OrbDrop · 在线` / `OrbDrop · 离线（对局域网隐身）`（中英文界面均显示 `OrbDrop`；Android 中文系统应用标签仍为 `OrbDrop 遨桌`，供系统语音与 DroidCue 识别「遨桌」）。
 
 状态有这三处一致的外显，菜单里那两行才敢纯当选项用 —— 否则"只显示另一个状态"必然被读成
 "点我变成它"还是"我现在是它"，两种读法都成立。

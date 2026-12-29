@@ -15,6 +15,7 @@
 | [orb-functional-design.md](orb-functional-design.md) | 悬浮球形态提案：形态与状态机、条目盘布局、手势消歧、贴边/角标/多显示器 | **提案** —— 方向已定、细节待评审；§9 的需求增量**未并入** `requirements.md` | `src/lib/components/Orb.svelte`、`RectOrb.svelte`、`src/lib/orbShape.ts` |
 | [p0-implementation.md](p0-implementation.md) | P0（单机 MVP）实现起点：脚手架、Rust 依赖与模块布局、Tauri 配置要点、构建顺序、校验清单 | **历史阶段记录**（P0 已完成；现行实现见 `p1-implementation.md`） | — |
 | [p1-implementation.md](p1-implementation.md) | 实现主记录（§1–§54）：发现、配对、会话文件消息传输与续传、变更通知、长连接、群聊与图片消息、桌面/安卓 UI、共享写回、自更新、表情包、防火墙……（文中的“推送”为早期/内部命名） | **现行**；文首有「后续改动」更正块，逐条标出已失效的旧结论 | 全仓 —— 代码注释按 `§节号` 引用本文，**节序是接口** |
+| [file-send-limits.md](file-send-limits.md) | 文件发送大小上限与安全护栏：业务上限 vs 防伪造清单 OOM/DoS 护栏的准确数值、理由、`block_count` u32 截断修复、大文件路径已知性能/内存事实 | **现行**（2026-12-29） | `transfer/{push_job,stream,stream_send,download,resume}.rs`、`server/mod.rs`、`server/routes_push.rs`、`localsend/server.rs`、`server/routes_dav.rs` |
 | [cfapi-mirror.md](cfapi-mirror.md) | F-46 拖拽下载的第二条实现：CFAPI 占位符（0.22 ms / 0 字节）+ 目标进程真读时才从对端拉字节 | **现行**；核心链路已端到端验证，**实机拖放手势未验证**（§6） | `src-tauri/src/mirror/` |
 | [p2-beyondcompare.md](p2-beyondcompare.md) | Beyond Compare 集成：`BCProfiles.xml` 注入与密码信封、回环代理与命名空间改写、写回 | **现行**；读路径已实测，**写回未用真机 BC 验证**（§4） | `src-tauri/src/bc.rs`、`src-tauri/src/server/proxy.rs` |
 | [relay.md](relay.md) | 局域网中转：盲转（F-106）、跨网段中转记忆与失效转移（F-107）、锚点与反向传播、安卓当锚点 | **现行**（已实现；与设计的偏离与未验部分见 §17） | `src-tauri/src/relay.rs`、`server/routes_relay.rs`、`server/routes_discover.rs`、`config.rs` |
@@ -34,7 +35,7 @@
 4. [design-system.md](design-system.md) —— 动 UI 之前先看：行高、间距、圆角、行内对齐、动效与无障碍只有一个标准。
 5. [orb-functional-design.md](orb-functional-design.md) —— 悬浮球的形态与手势为什么是现在这样。
 6. [p1-implementation.md](p1-implementation.md) —— 实现怎么长起来的；最大的一份，按需要挑节读，别通读。
-7. 三个专题：[cfapi-mirror.md](cfapi-mirror.md)（拖出）、[p2-beyondcompare.md](p2-beyondcompare.md)（BC）、[relay.md](relay.md)（中转）。
+7. 三个专题：[cfapi-mirror.md](cfapi-mirror.md)（拖出）、[p2-beyondcompare.md](p2-beyondcompare.md)（BC）、[relay.md](relay.md)（中转）。文件发送的大小/并发上限见 [file-send-limits.md](file-send-limits.md)。
 8. [update.md](update.md) —— 发一版要动什么（发布链路与信任链）。
 9. [macos.md](macos.md) —— 动 macOS 的窗口/拖出/BC/自更新之前先看这里的平台映射与真机验证清单。
 10. [linux.md](linux.md) —— 动 Linux 平台适配/打包/自更新之前先看这里，以及平台差异与使用说明。

@@ -215,15 +215,37 @@ pub const CAP_STREAM: &str = "stream1";
 /// 发送方还会在源文件/目录变化时自己取消）。
 pub const CAP_AWAIT: &str = "await1";
 
-/// 一条入站邀请的硬上限。**正常使用远低于这些值**（README 的基准是 3000 个文件），
+/// 一条入站邀请的结构硬上限。**正常使用远低于这些值**（README 的基准是 3000 个文件），
 /// 它们只用来挡住"远端报一个 9PB 的 size 让接收端自己分配位图/任务队列"这类攻击。
 pub const MAX_INVITE_FILES: usize = 100_000;
-pub const MAX_INVITE_TOTAL_BYTES: u64 = 10 * 1024 * 1024 * 1024 * 1024; // 10 TiB
-pub const MAX_INVITE_FILE_BYTES: u64 = 1 * 1024 * 1024 * 1024 * 1024; // 1 TiB
 pub const MAX_INVITE_PATH_BYTES: usize = 4096;
 
-/// 校验远端清单。**在 insert/accept 之前调用**：`download::run` 会按清单里的 size
-/// 分配块位图与任务队列，一个伪造的巨大 size 就能在真正传输前把内存打满。
+/// 接收端可配置的最大分块大小（与 `config::clamp_transfer_block_mb` 的 32 MiB 对齐）。
+pub const MAX_TRANSFER_BLOCK_BYTES: u32 = 32 * 1024 * 1024;
+/// 单次邀请/接收会话最多允许的**块数**（安全护栏，不是业务大小上限）。
+///
+/// 接收端按块建任务队列（每项约 24–32 字节）、位图（1 bit/块）与每块 64 字节哈希记录：
+/// 不设上限的话，伪造清单里的 `size = u64::MAX` 会让 `download::run` 在真正传输前就把内存
+/// 打满。块数而不是字节数才是内存的量纲：
+/// - 4,194,304 块在默认 4 MiB 块大小下 = 16 TiB；最小 1 MiB 块 = 4 TiB；最大 32 MiB 块 = 128 TiB；
+/// - 最坏情况下队列约 128 MiB、位图约 1 MiB（每会话），仍是可回收的有界值（旧上限 10 TiB
+///   在 4 MiB 块下是 2,621,440 块，同一量级）；
+/// - 超过时明确拒绝（HTTP 413 / 下载前报错），`stream::block_count` 也绝不回绕。
+pub const MAX_INVITE_BLOCKS: u64 = 4 * 1024 * 1024;
+
+/// 清单字节数的**安全护栏**（= `MAX_INVITE_BLOCKS × 最大块大小` = 128 TiB）。
+///
+/// 它不是业务大小限制：真正的可用上限按接收端实际 `transfer_block_mb` 折算（默认 4 MiB
+/// 时为 16 TiB，见 [`validate_invite_for_block_size`]）；这里只是让反序列化阶段能提前
+/// 拒绝 `u64::MAX` 级别的伪造清单。常量名保留给 `/push/*` 的流式反序列化护栏使用。
+pub const MAX_INVITE_TOTAL_BYTES: u64 = MAX_INVITE_BLOCKS * MAX_TRANSFER_BLOCK_BYTES as u64;
+pub const MAX_INVITE_FILE_BYTES: u64 = MAX_INVITE_TOTAL_BYTES;
+
+/// 校验远端清单的结构/字节护栏。**在 insert/accept 之前调用**：`download::run` 会按
+/// 清单里的 size 分配块位图与任务队列，一个伪造的巨大 size 就能在真正传输前把内存打满。
+///
+/// 字节数这里只挡 `MAX_INVITE_TOTAL_BYTES`（128 TiB，反序列化阶段同一条护栏）；按块数
+/// 的精确校验由 [`validate_invite_for_block_size`] 用接收端实际的 `block_size` 完成。
 pub fn validate_invite(inv: &InboundInvite) -> Result<(), String> {
     if inv.count > MAX_INVITE_FILES || inv.files.len() > MAX_INVITE_FILES {
         return Err(format!(
@@ -233,7 +255,7 @@ pub fn validate_invite(inv: &InboundInvite) -> Result<(), String> {
     }
     if !inv.is_dir && inv.size > MAX_INVITE_FILE_BYTES {
         return Err(format!(
-            "单文件大小超过上限（{} > {MAX_INVITE_FILE_BYTES}）",
+            "单文件大小超出协议可表示范围（{} > {MAX_INVITE_FILE_BYTES}）",
             inv.size
         ));
     }
@@ -244,7 +266,7 @@ pub fn validate_invite(inv: &InboundInvite) -> Result<(), String> {
         }
         if f.size > MAX_INVITE_FILE_BYTES {
             return Err(format!(
-                "单文件大小超过上限（{} > {MAX_INVITE_FILE_BYTES}）",
+                "单文件大小超出协议可表示范围（{} > {MAX_INVITE_FILE_BYTES}）",
                 f.size
             ));
         }
@@ -252,8 +274,58 @@ pub fn validate_invite(inv: &InboundInvite) -> Result<(), String> {
     }
     if total > MAX_INVITE_TOTAL_BYTES {
         return Err(format!(
-            "单批总大小超过上限（{total} > {MAX_INVITE_TOTAL_BYTES}）"
+            "单批总大小超出协议可表示范围（{total} > {MAX_INVITE_TOTAL_BYTES}）"
         ));
+    }
+    Ok(())
+}
+
+/// 按接收端**实际块大小**校验每条文件与整批的块数（`u32` 块号 + 内存安全护栏）。
+///
+/// 必须在 `download::run` 按 `block_size` 组队列之前调用；`/push/invite`、
+/// `/push/upload/invite` 与 WS 邀请入口也用本机配置的块大小提前拒绝（413 / 拒绝回执），
+/// 避免用户点接收后才发现这批文件无法分块。
+pub fn validate_invite_for_block_size(
+    inv: &InboundInvite,
+    block_size: u32,
+) -> Result<(), String> {
+    validate_invite(inv)?;
+    if block_size == 0 {
+        return Err("块大小非法（0）".into());
+    }
+    let mut total_blocks: u64 = 0;
+    let count_one = |label: &str, size: u64, total: &mut u64| -> Result<(), String> {
+        let blocks = crate::transfer::stream::block_count(size, block_size)
+            .map_err(|e| format!("「{label}」{e}"))?;
+        *total = total.saturating_add(blocks as u64);
+        if *total > MAX_INVITE_BLOCKS {
+            return Err(format!(
+                "块数超过安全上限（{} > {MAX_INVITE_BLOCKS}，块大小 {block_size} 字节）；请增大设置里的分块大小或分批发送",
+                *total
+            ));
+        }
+        Ok(())
+    };
+    if inv.files.is_empty() {
+        if !inv.is_dir {
+            count_one(&inv.name, inv.size, &mut total_blocks)?;
+        }
+    } else {
+        for f in &inv.files {
+            count_one(&f.path, f.size, &mut total_blocks)?;
+        }
+        if !inv.is_dir {
+            // 单文件推送的 `size` 是同一份文件的第二个说法：不重复计入总量（正常清单里与
+            // `files[0]` 相同），但自身也必须能装进 u32 块数且不超过块数护栏。
+            let blocks = crate::transfer::stream::block_count(inv.size, block_size)
+                .map_err(|e| format!("「{}」{e}", inv.name))?;
+            if blocks as u64 > MAX_INVITE_BLOCKS {
+                return Err(format!(
+                    "「{}」块数超过安全上限（{blocks} > {MAX_INVITE_BLOCKS}）",
+                    inv.name
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -2748,7 +2820,26 @@ mod reconcile_tests {
     }
 
     #[test]
-    fn invite_limits_reject_oversized_and_overlong_manifests() {
+    fn invite_limits_reject_forged_oversized_and_overlong_manifests() {
+        // 旧的 1 TiB 单文件 / 10 TiB 单批业务上限已取消：2 TiB 走默认 4 MiB 块照常放行。
+        let big = 2u64 * 1024 * 1024 * 1024 * 1024;
+        let mut inv = invite_of("big", "pc");
+        inv.is_dir = true;
+        inv.files = vec![crate::ws::events::FileEntry {
+            path: "a.bin".into(),
+            size: big,
+            mtime: 0,
+        }];
+        assert!(
+            validate_invite(&inv).is_ok(),
+            "1 TiB 以上的业务文件不能再被小上限拦住"
+        );
+        assert!(
+            validate_invite_for_block_size(&inv, 4 * 1024 * 1024).is_ok(),
+            "2 TiB / 4 MiB = 524288 块，在安全护栏内"
+        );
+
+        // 伪造清单的字节护栏仍有效（128 TiB = MAX_INVITE_BLOCKS × 32 MiB）。
         let mut inv = invite_of("i", "pc");
         inv.is_dir = true;
         inv.files = vec![crate::ws::events::FileEntry {
@@ -2756,7 +2847,37 @@ mod reconcile_tests {
             size: MAX_INVITE_FILE_BYTES + 1,
             mtime: 0,
         }];
-        assert!(validate_invite(&inv).is_err(), "单文件超过上限必须拒绝");
+        assert!(validate_invite(&inv).is_err(), "超过协议可表示范围必须拒绝");
+
+        // 块数安全护栏按接收端实际块大小校验：同样是 128 TiB，4 MiB 块超 8 倍，
+        // 32 MiB 块正好 4,194,304 块（上限本身）放行。
+        let mut inv = invite_of("range", "pc");
+        inv.is_dir = true;
+        inv.files = vec![crate::ws::events::FileEntry {
+            path: "a.bin".into(),
+            size: MAX_INVITE_TOTAL_BYTES,
+            mtime: 0,
+        }];
+        assert!(
+            validate_invite_for_block_size(&inv, 4 * 1024 * 1024).is_err(),
+            "4 MiB 块下 128 TiB 超过块数安全上限"
+        );
+        assert!(
+            validate_invite_for_block_size(&inv, MAX_TRANSFER_BLOCK_BYTES).is_ok(),
+            "32 MiB 块下正好落在块数上限内"
+        );
+
+        let mut inv = invite_of("u64max", "pc");
+        inv.is_dir = true;
+        inv.files = vec![crate::ws::events::FileEntry {
+            path: "a.bin".into(),
+            size: u64::MAX,
+            mtime: 0,
+        }];
+        assert!(
+            validate_invite(&inv).is_err() && validate_invite_for_block_size(&inv, 4 * 1024 * 1024).is_err(),
+            "u64::MAX 伪造清单必须拒绝，不能靠块数回绕混过去"
+        );
 
         let mut inv = invite_of("i", "pc");
         inv.is_dir = true;
@@ -2780,7 +2901,7 @@ mod reconcile_tests {
 
         let mut inv = invite_of("i", "pc");
         inv.size = MAX_INVITE_FILE_BYTES + 1;
-        assert!(validate_invite(&inv).is_err(), "单文件推送超过上限必须拒绝");
+        assert!(validate_invite(&inv).is_err(), "单文件推送超过护栏必须拒绝");
 
         let ok = invite_of("i", "pc");
         assert!(validate_invite(&ok).is_ok(), "正常小清单必须放行");

@@ -92,25 +92,66 @@ pub struct StreamTask {
     pub index: u32,
 }
 
+/// `block_count` 的计算错误：块布局非法或块数超出协议 `u32` 字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockCountError {
+    /// 块大小为 0（非空文件无法切块）。
+    ZeroBlockSize,
+    /// 块数超过 `u32::MAX`：`FILE` 记录的 `block_count` 字段放不下。
+    TooManyBlocks {
+        size: u64,
+        block_size: u32,
+        blocks: u64,
+    },
+}
+
+impl std::fmt::Display for BlockCountError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BlockCountError::ZeroBlockSize => write!(f, "块大小非法（0）"),
+            BlockCountError::TooManyBlocks {
+                size,
+                block_size,
+                blocks,
+            } => write!(
+                f,
+                "块数超出协议上限（{size} 字节 / {block_size} 字节 = {blocks} 块 > {}）",
+                u32::MAX
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BlockCountError {}
+
 /// 把一个文件的块布局算出来（两边**必须**用同一个算法）。
 ///
 /// `size == 0` 时 `block_count == 0`：空文件没有块，接收端直接建一个空文件就当收完了
 /// （不走网络 —— 请求一个 0 字节的块只会平白多一次往返）。
-pub fn block_count(size: u64, block_size: u32) -> u32 {
-    if size == 0 || block_size == 0 {
-        return 0;
+///
+/// **块数超过 `u32::MAX` 时返回 `Err`，绝不回绕**：`FILE` 记录的 `block_count` 字段是
+/// u32，老写法 `as u32` 会把超大文件（或极小 block_size）的块数截成一个很小的数，
+/// 后续按错误布局算区间/排队，最终只会传出坏文件或卡死。
+pub fn block_count(size: u64, block_size: u32) -> Result<u32, BlockCountError> {
+    if size == 0 {
+        return Ok(0);
     }
-    size.div_ceil(block_size as u64) as u32
+    if block_size == 0 {
+        return Err(BlockCountError::ZeroBlockSize);
+    }
+    let blocks = size.div_ceil(block_size as u64);
+    u32::try_from(blocks).map_err(|_| BlockCountError::TooManyBlocks {
+        size,
+        block_size,
+        blocks,
+    })
 }
 
 /// 第 `index` 块的 `(offset, len)`。
 ///
 /// `None` = 这个序号根本不存在（越界）—— 接收端拿它校验对端发回来的块头。
 pub fn block_range(size: u64, block_size: u32, index: u32) -> Option<(u64, u32)> {
-    if block_size == 0 {
-        return None;
-    }
-    let count = block_count(size, block_size);
+    let count = block_count(size, block_size).ok()?;
     if index >= count {
         return None;
     }
@@ -121,11 +162,15 @@ pub fn block_range(size: u64, block_size: u32, index: u32) -> Option<(u64, u32)>
 
 /// 还缺哪些块（位图里没置位的）。**续传的全部逻辑就在这一句里**：队列只排它返回的块，
 /// 已经落盘并校验过的那些一块都不会再要。
-pub fn missing_blocks(size: u64, block_size: u32, bits: &str) -> Vec<u32> {
-    let count = block_count(size, block_size);
-    (0..count)
+pub fn missing_blocks(
+    size: u64,
+    block_size: u32,
+    bits: &str,
+) -> Result<Vec<u32>, BlockCountError> {
+    let count = block_count(size, block_size)?;
+    Ok((0..count)
         .filter(|i| !crate::transfer::resume::bitmap_has(bits, *i))
-        .collect()
+        .collect())
 }
 
 /// 这条路径的稳定身份（**不含邀请 id**）：同一台对端的同一个文件，跨邀请、跨会话都是它。
@@ -450,10 +495,15 @@ mod tests {
 
     #[test]
     fn block_math_and_layout() {
-        assert_eq!(block_count(0, 1024), 0, "空文件没有块");
-        assert_eq!(block_count(1, 1024), 1);
-        assert_eq!(block_count(1024, 1024), 1, "正好一整块还是一块");
-        assert_eq!(block_count(1025, 1024), 2);
+        assert_eq!(block_count(0, 1024), Ok(0), "空文件没有块");
+        assert_eq!(block_count(1, 1024), Ok(1));
+        assert_eq!(block_count(1024, 1024), Ok(1), "正好一整块还是一块");
+        assert_eq!(block_count(1025, 1024), Ok(2));
+        assert_eq!(
+            block_count(1025, 0),
+            Err(BlockCountError::ZeroBlockSize),
+            "非空文件块大小 0 必须报错"
+        );
 
         assert_eq!(block_range(1025, 1024, 0), Some((0, 1024)));
         assert_eq!(block_range(1025, 1024, 1), Some((1024, 1)));
@@ -461,13 +511,36 @@ mod tests {
         assert_eq!(block_range(0, 1024, 0), None);
     }
 
+    /// `block_count` 的 `u32` 截断回归：超过 `u32::MAX` 块必须明确报错，不能回绕。
+    #[test]
+    fn block_count_rejects_u32_overflow_instead_of_wrapping() {
+        let bs = 1024u32;
+        let max = u32::MAX as u64 * bs as u64;
+        assert_eq!(block_count(max, bs), Ok(u32::MAX), "正好 u32::MAX 块合法");
+        assert_eq!(
+            block_count(max + 1, bs),
+            Err(BlockCountError::TooManyBlocks {
+                size: max + 1,
+                block_size: bs,
+                blocks: u32::MAX as u64 + 1,
+            }),
+            "多一块就要明确报错"
+        );
+        assert!(
+            block_count(u64::MAX, DEFAULT_BLOCK_SIZE).is_err(),
+            "u64::MAX 在 4MiB 块下绝不能回绕成一个很小的块数"
+        );
+        assert!(block_range(u64::MAX, DEFAULT_BLOCK_SIZE, 0).is_none());
+        assert!(missing_blocks(u64::MAX, DEFAULT_BLOCK_SIZE, "").is_err());
+    }
+
     #[test]
     fn missing_blocks_skips_what_is_already_there() {
         let size = DEFAULT_BLOCK_SIZE as u64 * 4;
-        let count = block_count(size, DEFAULT_BLOCK_SIZE);
+        let count = block_count(size, DEFAULT_BLOCK_SIZE).unwrap();
         assert_eq!(count, 4);
         assert_eq!(
-            missing_blocks(size, DEFAULT_BLOCK_SIZE, ""),
+            missing_blocks(size, DEFAULT_BLOCK_SIZE, "").unwrap(),
             vec![0, 1, 2, 3],
             "空位图 = 全都要"
         );
@@ -476,7 +549,7 @@ mod tests {
         crate::transfer::resume::bitmap_set(&mut bits, 0);
         crate::transfer::resume::bitmap_set(&mut bits, 2);
         assert_eq!(
-            missing_blocks(size, DEFAULT_BLOCK_SIZE, &bits),
+            missing_blocks(size, DEFAULT_BLOCK_SIZE, &bits).unwrap(),
             vec![1, 3],
             "已置位的块不再要（这才是续传省钱的地方）"
         );
@@ -485,7 +558,9 @@ mod tests {
             crate::transfer::resume::bitmap_set(&mut bits, i);
         }
         assert!(
-            missing_blocks(size, DEFAULT_BLOCK_SIZE, &bits).is_empty(),
+            missing_blocks(size, DEFAULT_BLOCK_SIZE, &bits)
+                .unwrap()
+                .is_empty(),
             "全齐了就不再排队"
         );
     }
