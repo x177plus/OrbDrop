@@ -1,11 +1,19 @@
 name: CI
 
 # Windows 上的静态检查、前端回归 / 双端构建与 Rust 测试。
-# 推送与 PR 都跑；也可以手动触发。
+# 覆盖：PR、代码分支 push、workflow_dispatch 手动触发（门禁语义不变）。
+#  - 仅修改 update.json / CHANGELOG.md 的发布提交不跑：release.mjs 只提交这两处，
+#    对应代码在更早的提交已随分支 push 跑过同一套测试。
+#  - tag 推送不重复跑：tag 指向的提交已经作为分支 push 跑过；需要时在 Actions 页面手动 workflow_dispatch。
 # Rust 测试串行（--test-threads=1）：部分集成用例绑定固定端口段，并行会互相抢端口
 # 并共享进程级凭据环境（见 docs/p1-implementation.md / tests/ 里的说明）。
 on:
   push:
+    branches:
+      - "**"
+    paths-ignore:
+      - "update.json"
+      - "CHANGELOG.md"
   pull_request:
   workflow_dispatch:
 

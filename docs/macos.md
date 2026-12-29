@@ -256,21 +256,36 @@ DMG 不走 Tauri 自带的 dmg bundler：那个 bundler 会调 Finder/AppleScrip
 }
 ```
 
-发布时在 Windows 发布机上执行：
+发布时在 Windows 发布机上执行（推荐 `--ci-artifacts`：触发 `macos.yml` 与 `linux.yml` 并自动
+下载产物，要求当前发布提交已推送到 GitHub）：
+
+```bash
+node scripts/release.mjs --version X.Y.Z --notes "..." --ci-artifacts
+# 可选：--ci-ref master（触发用的远端分支/标签，默认当前分支）、--ci-timeout 90（分钟）
+```
+
+也可手动传入已有产物（本机构建或从 Actions artifact 下载）：
 
 ```bash
 node scripts/release.mjs --version X.Y.Z --notes "..." \
   --macos-zip assets/vX.Y.Z/OrbDrop_X.Y.Z_macos_universal.app.zip \
-  --macos-dmg assets/vX.Y.Z/OrbDrop_X.Y.Z_macos_universal.dmg
+  --macos-dmg assets/vX.Y.Z/OrbDrop_X.Y.Z_macos_universal.dmg \
+  --linux-appimage assets/vX.Y.Z/OrbDrop_X.Y.Z_linux_x86_64.AppImage \
+  --linux-deb assets/vX.Y.Z/OrbDrop_X.Y.Z_linux_x86_64.deb
 ```
 
 `--macos-zip` 是自更新单元，会写进 `update.json` 并被客户端校验/解压；`--macos-dmg` 只随
 Release 上传（GitHub/Gitee 各一份）并落进 `assets/vX.Y.Z/`，**不进清单**，供用户首次安装。
-正式发布（非 `--local`）**两个参数都必填**，缺一个 `release.mjs` 会直接失败；发布后的回读校验
-还会检查清单是否包含 Windows / macOS / Android 四个档位，避免再出现某一版漏发 macOS 的情况。
+正式发布（非 `--local`、未用 `--ci-artifacts`）**两个参数都必填**，缺一个 `release.mjs` 会直接
+失败；发布后的回读校验还会检查清单是否包含 Windows / macOS / Linux / Android 全部档位，避免
+再出现某一版漏发 macOS 的情况。
 
-macOS 包只能在 Mac 上构建：用 `macos-artifact.mjs` 或
-`.github/workflows/macos.yml`（手动触发，上传 `OrbDrop_<版本>_macos_universal.app.zip` 与 dmg）。
+macOS 包可由 Mac 本机用 `macos-artifact.mjs` 构建，也可由 `.github/workflows/macos.yml` 构建：
+该工作流为 `workflow_dispatch` 触发（发布脚本 `--ci-artifacts` 经 REST API 触发，或到 Actions
+页面手动触发），runner 为 `macos-latest`（Apple Silicon；仍同时编 aarch64 与 x86_64 的
+universal 包），带 `Swatinem/rust-cache@v2` Rust 构建缓存（`workspaces: src-tauri -> target`、
+`cache-on-failure: true`）与 60 分钟超时；artifact `orbdrop-macos` 含 zip、dmg 与
+`SHA256SUMS.txt`，发布脚本会自动下载解压到 `assets/vX.Y.Z/`。
 
 ## 6. 构建
 

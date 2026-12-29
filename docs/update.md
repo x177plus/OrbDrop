@@ -234,6 +234,12 @@ Linux 的更新产物是 `OrbDrop_<版本>_linux_x86_64.AppImage`（有 minisign
 从工作树构建的。
 
 ```bash
+# 推荐：推完发布准备提交后一条命令，macOS / Linux 产物由 GitHub Actions 构建并下载
+node scripts/release.mjs --version 0.2.0 --notes "…" --ci-artifacts
+# 可选：指定触发工作流的远端分支/标签（默认当前分支）与等待上限（默认 90 分钟）
+node scripts/release.mjs --version 0.2.0 --notes "…" --ci-artifacts --ci-ref master --ci-timeout 90
+
+# 仍支持手动传入产物（本机构建或从 Actions artifact 下载后传路径）
 node scripts/release.mjs --version 0.2.0 --notes "…" \
   --macos-zip assets/v0.2.0/OrbDrop_0.2.0_macos_universal.app.zip \
   --macos-dmg assets/v0.2.0/OrbDrop_0.2.0_macos_universal.dmg \
@@ -242,12 +248,35 @@ node scripts/release.mjs --version 0.2.0 --notes "…" \
 # 本机演练：--local --skip-build（不联网、不 push），配套 `scripts/dev-mirror.mjs` 起镜像台
 ```
 
+`--ci-artifacts` 通过 GitHub REST `workflow_dispatch` 按 `--ci-ref`（默认当前分支）触发
+`macos.yml` 与 `linux.yml`，不需要再临时给工作流加 push 触发器、提交、跑完再 revert。它要求
+本地 HEAD 已推送到 GitHub 且与 ref 指向同一提交（脚本先核对远端提交 SHA 与本地 HEAD，并核对
+HEAD 里 `tauri.conf.json` 的版本与 `--version` 一致；工作流构建的是远端提交，不包含未提交改动）。
+`--ci-artifacts` 不能与 `--local`、`--verify-only` 或四个手动产物参数混用。触发后脚本先在本机
+构建 Windows exe 与两个 Android APK（`--skip-build` 可跳过），同时等待两个工作流（并行）完成，
+再把 `orbdrop-macos` / `orbdrop-linux-x86_64` artifact 下载解压到 `assets/v<版本>/` 并核对
+`SHA256SUMS.txt`，后续签名、生成清单、上传 Release 与回读校验和手动路径完全相同。工作流失败、
+超时或缺少 artifact 时会给出运行页面 URL 与手动传四个路径的方法；已经推送过 tag 后失败可加
+`--republish` 复用 tag / Release 重传。
+
+构建工作流：`macos.yml` 使用 `macos-latest`（Apple Silicon runner，参照 0.4.3 已验证配置）编
+universal 包，`linux.yml` 固定 `ubuntu-22.04`（glibc 2.35 基线）；两者都启用
+`Swatinem/rust-cache@v2`（`workspaces: src-tauri -> target`、release cache key、
+`cache-on-failure: true`）和 `timeout-minutes: 60`。0.4.6 在 `macos-15-intel` 上实测
+45m38s、Linux 7m05s；0.4.3 的 `macos-latest` macOS job 为 25m20s（含排队约 5m）。
+
+`ci.yml` 仍覆盖 PR、代码分支 push 与手动 `workflow_dispatch`；仅修改 `update.json` /
+`CHANGELOG.md` 的发布提交（`release.mjs` 的 `Released vX` 提交）不再触发完整 Windows CI，
+tag 推送也不重复跑（tag 指向的提交已作为分支 push 跑过同一套测试；需要时在 Actions 页面手动
+`workflow_dispatch`）。PR 与代码 push 的门禁语义不变。
+
 更新说明只来自 `--notes`（或 `scripts/release.local.json` 的 `notes`），它会进 `update.json`、
 两个 Release 页面和 `CHANGELOG.md`。`CHANGELOG.md` 里的 `## 未发布` **不会自动改名**：把那段正文
 作为 `--notes` 传入并从文件里删掉，否则发布后会同时留下 `## 未发布` 和 `## vX` 两段。
 macOS 包用 `--macos-zip` / `--macos-dmg` 显式传入，Linux 包用 `--linux-appimage` / `--linux-deb`
-显式传入；**正式发布这四项都必填**，缺任何一个 `release.mjs` 会直接拒绝发布（`--local` 演练可
-省略）。AppImage 进清单 `desktop.linux-x86_64` 并签名；deb 与 macOS DMG 一样只作为 Release 附件。
+显式传入；**非 `--ci-artifacts` 的正式发布这四项都必填**，缺任何一个 `release.mjs` 会直接拒绝
+并提示可用 `--ci-artifacts` 或手动传入（`--local` 演练可省略）。AppImage 进清单
+`desktop.linux-x86_64` 并签名；deb 与 macOS DMG 一样只作为 Release 附件。
 别用 `--skip-build` 复用旧产物（APK 有内部版本校验，桌面 exe 没有）。每次发版都必须同时更新
 `update.json` 里的 `desktop.windows-x86_64`、`desktop.macos-universal`、`desktop.linux-x86_64`、
 `android.universal` 与 `android.arm64-v8a`；发布后的回读校验会核对这五个档位（0.4.2 及更早的
@@ -266,6 +295,9 @@ macOS 包用 `--macos-zip` / `--macos-dmg` 显式传入，Linux 包用 `--linux-
 `scripts/release.local.env`**（已 gitignore，一行一个 `KEY=VALUE`，模板里写了去哪申请与要勾的权限；
 整体换路径用 `ORBDROP_RELEASE_SECRETS`）。脚本只会 `git add` 清单与 `CHANGELOG.md` 两处 ——
 本仓工作树里常年有源码改动，它们不会被卷进 `Released vX` 那个提交；token 只给这一个仓的写权限就够。
+`--ci-artifacts` 还要求 `GITHUB_TOKEN` 有触发 Actions 工作流的权限（fine-grained token 需
+Actions 读写；classic token 需 `repo`，要改工作流文件另需 `workflow`）；缺权限时 dispatch 返回
+HTTP 403 并提示，不会触发任何工作流，可先按手动路径传四个产物。
 随时复核某个已发布的版本：`node scripts/release.mjs --verify-only --version 0.0.1`（只读远端，
 不构建、不 push、不调 API）。
 
@@ -288,6 +320,11 @@ README/发行版页的下载链接）；要让老客户端自己升上来，只�
 回读校验里 **任何"本机够不着"只报警告、不算失败**：发布是从你本机发起的，而国内直连 github.com
 时通时不通（实测同一条命令上一秒 200、下一秒 connect timeout），Gitee raw 的 CDN 也可能被按 SNI
 重置——那说明这台机器此刻的网络不通，不是发布发错了。HTTP 层的问题（404、版本对不上）照旧硬失败。
+回读校验的清单请求 15s 超时、资产请求 12s 超时并以 4 路并发检查；同一域名第一次网络失败后，
+该域后续地址直接跳过并列出待人工确认的 URL，不再每条白等 60s。
+GitHub/Gitee 的 GET/PATCH/DELETE API 请求遇到网络失败或 408/425/429/5xx 会自动重试（最多 3 次）；
+建 Release 与上传附件（POST）不自动重放，请求失败时会提示先确认远端状态，再用 `--republish`
+复用 / 重建 Release 重传。
 
 **Gitee 只保留最新版本**：GitHub 保留完整历史，Gitee 只保留最新版本的 Release 与附件。每次远端发布
 在本次附件全部上传成功后，`scripts/release.mjs` 会自动删除 Gitee 上除本次 Release 以外的所有旧

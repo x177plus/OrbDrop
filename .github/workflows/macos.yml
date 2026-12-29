@@ -1,7 +1,9 @@
 name: macOS
 
 # 在 Mac（或 GitHub 的 macOS runner）上编通用 .app，并打成自更新用的 zip。
-# 手动触发；产物在 Actions 的 Artifacts 里，交给 `release.mjs --macos-zip` 发布。
+# workflow_dispatch 触发（发布机 `node scripts/release.mjs --ci-artifacts` 通过 REST API，
+# 或到 Actions 页面手动触发）；产物在 Actions 的 Artifacts（orbdrop-macos）里，
+# 由 release.mjs 自动下载，或用 `--macos-zip` / `--macos-dmg` 手动传入发布。
 #
 # 签名/公证是可选的：在仓库 Secrets 里放好下面几项，构建步骤会自动带上：
 #   APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD / APPLE_SIGNING_IDENTITY
@@ -13,9 +15,11 @@ on:
 
 jobs:
   build:
-    # 产物是 universal（同时含 Intel 与 Apple Silicon），Intel runner 可避开 arm64 队列的容量阻塞。
-    # `tauri.conf.json` 的 `minimumSystemVersion = 11.0` 决定产物最低系统。
-    runs-on: macos-15-intel
+    # 用 Apple Silicon 的 macos-latest（0.4.3 实测 25m20s）；macos-15-intel 上交叉编 arm64
+    # 0.4.6 实测 45m38s。产物仍是 universal（同时含 aarch64 与 x86_64），最低系统由
+    # `tauri.conf.json` 的 `minimumSystemVersion = 11.0` 决定。
+    runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -27,6 +31,14 @@ jobs:
       - name: Install Rust targets
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Tauri 的 Cargo 工作区在 src-tauri，产物在 src-tauri/target（release profile 也在这里）
+          workspaces: "src-tauri -> target"
+          key: macos-universal-release
+          cache-on-failure: true
 
       - name: Import Apple certificate (optional)
         env:

@@ -51,10 +51,14 @@ npm run linux:artifact  # 构建并收集到 assets/v<版本>/OrbDrop_<版本>_l
 node scripts/linux-artifact.mjs --dry-run
 ```
 
-GitHub Actions 上新增了手动工作流 [`.github/workflows/linux.yml`](../.github/workflows/linux.yml)：
+GitHub Actions 上的手动工作流 [`.github/workflows/linux.yml`](../.github/workflows/linux.yml)：
 在 `ubuntu-22.04` runner 上装依赖、执行 `npm run linux:artifact`，上传
-`orbdrop-linux-x86_64` artifact（含 AppImage、deb、SHA256SUMS.txt）。**该工作流需要提交/
-推送后到 Actions 页面手动触发**，本地未提交的工作区无法直接触发。
+`orbdrop-linux-x86_64` artifact（含 AppImage、deb、SHA256SUMS.txt）。它是 `workflow_dispatch`
+触发：发布脚本 `--ci-artifacts` 通过 REST API 按已推送到 GitHub 的当前分支/提交触发并自动
+下载，**不再需要临时修改工作流提交再 revert**；也可以在 Actions 页面手动触发。工作流带
+`Swatinem/rust-cache@v2` Rust 缓存（`workspaces: src-tauri -> target`、`cache-on-failure: true`）
+与 60 分钟超时，runner 仍固定 `ubuntu-22.04`（glibc 2.35 基线）。本地未提交的工作区无法
+直接触发，需先推送提交或手动传入本机构建的产物。
 
 ## 3. Linux 平台实现说明
 
@@ -105,7 +109,15 @@ GitHub Actions 上新增了手动工作流 [`.github/workflows/linux.yml`](../.g
 
 ## 4. 发布
 
-`release.mjs` 正式远端发布现在要求同时传入 macOS 与 Linux 产物（Windows/Android 仍由发布机
+`release.mjs` 正式远端发布推荐加 `--ci-artifacts`：先按已推送到 GitHub 的当前提交（或
+`--ci-ref`）触发 `macos.yml` 与 `linux.yml`，等待期间本机照常构建 Windows/Android，完成后
+把 `orbdrop-macos` / `orbdrop-linux-x86_64` artifact 下载解压到 `assets/v<版本>/` 再发布：
+
+```bash
+node scripts/release.mjs --version 0.4.6 --notes "..." --ci-artifacts
+```
+
+不带 `--ci-artifacts` 时仍要求显式传入 macOS 与 Linux 四个产物路径（Windows/Android 仍由发布机
 本机构建）：
 
 ```bash

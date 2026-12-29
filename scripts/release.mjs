@@ -5,8 +5,11 @@
  *   （远端）commit + tag → GitHub 推 master/tag；Gitee 推 gitee-mirror 快照与镜像 tag
  *   → 建 Release 传附件 → 回读校验 → 同步官网发布数据并推送（Vercel 自动部署）。
  *
- * 两种模式：
+ * 两种模式（另加 --ci-artifacts：macOS/Linux 桌面端产物交给 GitHub Actions 构建并下载）：
  *   默认（远端）：上面全走。需要配置里的 owner/repo，以及环境变量 GITHUB_TOKEN / GITEE_TOKEN。
+ *               macOS / Linux 产物用 --macos-zip/--macos-dmg/--linux-appimage/--linux-deb 显式传入，
+ *               或加 `--ci-artifacts` 用 REST workflow_dispatch 触发 macos.yml + linux.yml，
+ *               等待期间本机照常构建 Windows/Android，完成后自动下载 artifact 到 assets/<tag>/。
  *   `--local`：不联网、不 push、不调任何 API，只把产物与清单落到本仓根目录，
  *              清单里的 mirrors 指向本机镜像台（scripts/dev-mirror.mjs），
  *              并在 stdout 打印可直接照抄的客户端启动命令。
@@ -28,7 +31,8 @@
  *
  * 用法：
  *   node scripts/release.mjs --local --skip-build --version 0.0.1        # 本机演练（不联网）
- *   node scripts/release.mjs --version 0.0.2 --notes "修了 xxx"           # 正式发布
+ *   node scripts/release.mjs --version 0.0.2 --notes "修了 xxx" --ci-artifacts  # 正式发布（CI 出 macOS/Linux）
+ *   node scripts/release.mjs --version 0.0.2 --notes "修了 xxx" --macos-zip ... # 正式发布（手动传四端产物）
  *   npm run release:local -- --version 0.0.1
  */
 import fs from "node:fs";
@@ -63,6 +67,8 @@ import {
 } from "./lib/release-common.mjs";
 import { ensureRepoFiles, listTracked, upsertChangelog } from "./lib/releases-repo.mjs";
 import { syncWebsiteRelease } from "./lib/website-sync.mjs";
+import { fetchWithRetry } from "./lib/http-retry.mjs";
+import { runCiDesktopArtifacts } from "./lib/gh-actions.mjs";
 
 const USAGE = `用法：node scripts/release.mjs [选项]
 
@@ -71,29 +77,52 @@ const USAGE = `用法：node scripts/release.mjs [选项]
   --local              本机演练：不联网、不 push、不调 API，mirrors 指向本机镜像台
   --verify-only        只回读校验某个已发布的版本（全部清单地址 + 每个资产 URL），不构建、不 push、不调 API
   --skip-build         不构建，直接发布现有产物（本机演练、或刚手动构建过）
+  --ci-artifacts       自动从 GitHub Actions 获取 macOS / Linux 产物（远端模式推荐）：
+                       对 --ci-ref 指定的远端分支/标签（默认当前分支）用 REST workflow_dispatch
+                       触发 macos.yml 与 linux.yml，等待期间本机照常构建 Windows exe + Android APK
+                       （--skip-build 可跳过），完成后下载 artifact、解压到 assets/<tag>/ 再走原有
+                       签名 / 清单 / 发布流程。要求本地 HEAD 已推送到 GitHub 且与 ref 是同一提交。
+                       不能与 --local、--verify-only 或下面四个手动产物参数同时使用。
+  --ci-ref <ref>       配合 --ci-artifacts：触发工作流用的远端分支或标签（默认当前分支）
+  --ci-timeout <分钟>  配合 --ci-artifacts：等待工作流完成的最长时间（默认 90 分钟）
   --macos-zip <文件>   macOS 通用 .app zip（在 Mac 上用 npm run mac:artifact 生成）。
-                       **正式发布必填**：不给就不允许发布，清单里必须有 macos-universal。
+                       **正式发布必填**（用 --ci-artifacts 时自动下载，不用传）：清单里必须有 macos-universal。
   --macos-dmg <文件>   macOS 安装 DMG（同一个 mac:artifact 产物）。
-                       **正式发布必填**；只上传到 Release 与本地 assets/，**不写进 update.json**
-                       —— 自更新只认 --macos-zip，DMG 是给用户首次安装用的。
+                       **正式发布必填**（用 --ci-artifacts 时自动下载）；只上传到 Release 与本地 assets/，
+                       **不写进 update.json** —— 自更新只认 --macos-zip，DMG 是给用户首次安装用的。
   --linux-appimage <文件>  Linux x86_64 AppImage（在 Linux 上用 npm run linux:artifact 生成）。
-                       **正式发布必填**：不给就不允许发布，清单里必须有 linux-x86_64，客户端
-                       用它做应用内自更新。
+                       **正式发布必填**（用 --ci-artifacts 时自动下载）：清单里必须有 linux-x86_64，
+                       客户端用它做应用内自更新。
   --linux-deb <文件>   Linux x86_64 .deb 安装包（同一个 linux:artifact 产物）。
-                       **正式发布必填**；只上传到 Release 与本地 assets/，**不写进 update.json**
-                       —— 自更新用 AppImage，deb 是给 Debian/Ubuntu 用户首次安装用的。
+                       **正式发布必填**（用 --ci-artifacts 时自动下载）；只上传到 Release 与本地 assets/，
+                       **不写进 update.json** —— 自更新用 AppImage，deb 是给 Debian/Ubuntu 用户首次安装用的。
   --republish          同版本重发：复用已发布的 tag/Release，只把清单与各附件换成这次构建的
                        （给"版本号没变、但产物必须换掉"的补发用，比如发布后才发现的客户端缺陷）。
                        仓库里 tag 不动，所以 tag 指向的提交与 Release 附件会不一致 —— 见 docs/update.md
 
 示例：
   node scripts/release.mjs --local --skip-build --version 0.0.1
-  node scripts/release.mjs --version 0.0.2 --notes "新增 xxx"
+  node scripts/release.mjs --version 0.0.2 --notes "新增 xxx" --ci-artifacts
+  node scripts/release.mjs --version 0.0.2 --notes "新增 xxx" --ci-artifacts --ci-ref master --ci-timeout 90
+  node scripts/release.mjs --version 0.0.2 --notes "新增 xxx" \\
+    --macos-zip assets/v0.0.2/OrbDrop_0.0.2_macos_universal.app.zip \\
+    --macos-dmg assets/v0.0.2/OrbDrop_0.0.2_macos_universal.dmg \\
+    --linux-appimage assets/v0.0.2/OrbDrop_0.0.2_linux_x86_64.AppImage \\
+    --linux-deb assets/v0.0.2/OrbDrop_0.0.2_linux_x86_64.deb
   node scripts/release.mjs --version 0.0.1 --republish --notes "修 xxx（同版本重发）"
   node scripts/release.mjs --verify-only --version 0.0.1`;
 
 /** Release 阶段失败时，git 侧（代码 + 清单）已经推上去了：说清这一点，别让人以为什么都没发生。 */
-const PUSHED_HINT = "git 侧已经推送完成（本仓的提交与 tag 都在远端了）：修好之后重跑发布；若 tag 已存在，先删本地和远端的 tag 再发。";
+const PUSHED_HINT = "git 侧已经推送完成（本仓的提交与 tag 都在远端了）：修好之后重跑发布；若 tag 已存在，加 --republish 复用 tag/Release 重传（或先删本地和远端的 tag 再按普通发布重来）。";
+
+/**
+ * 回读校验的单条超时与并发：放在主流程之前 —— `verifyRemote` / `readManifest` 是在主流程里
+ * 调用的，函数声明会提升，但 `const` 在初始化前访问会抛 ReferenceError（同 githubHeaders 的注释）。
+ * 网络不通时最多白等一条清单超时 + 一条资产超时，同域后续地址直接跳过，不再每条等 60s。
+ */
+const VERIFY_MANIFEST_TIMEOUT_MS = 15_000;
+const VERIFY_ASSET_TIMEOUT_MS = 12_000;
+const VERIFY_ASSET_CONCURRENCY = 4;
 
 const argv = process.argv.slice(2);
 const flag = (n) => argv.includes(n);
@@ -109,11 +138,11 @@ if (flag("--help") || flag("-h")) {
   log(USAGE);
   process.exit(0);
 }
-const KNOWN_FLAGS = ["--local", "--skip-build", "--verify-only", "--republish", "--help", "-h", "--version", "--notes", "--macos-zip", "--macos-dmg", "--linux-appimage", "--linux-deb"];
+const KNOWN_FLAGS = ["--local", "--skip-build", "--verify-only", "--republish", "--ci-artifacts", "--help", "-h", "--version", "--notes", "--ci-ref", "--ci-timeout", "--macos-zip", "--macos-dmg", "--linux-appimage", "--linux-deb"];
 // 跳过带值选项后面的那个值：更新说明/路径里以 `-` 开头也不该被当成未知参数
 // （只有这些选项真的出现时才登记下标，否则 indexOf 返回 -1，+1 会误把 argv[0] 排除）
 const valueIdx = new Set();
-for (const name of ["--version", "--notes", "--macos-zip", "--macos-dmg", "--linux-appimage", "--linux-deb"]) {
+for (const name of ["--version", "--notes", "--ci-ref", "--ci-timeout", "--macos-zip", "--macos-dmg", "--linux-appimage", "--linux-deb"]) {
   const i = argv.indexOf(name);
   if (i >= 0) valueIdx.add(i + 1);
 }
@@ -138,17 +167,48 @@ const VERIFY_ONLY = flag("--verify-only");
  *    Gitee 上其他旧版本 Release 也会在本次上传成功后自动清理（只保留最新）。
  */
 const REPUBLISH = flag("--republish");
-/** 在 Mac 上构建好的 macOS 通用包 zip（见 `scripts/macos-artifact.mjs`）；正式发布必填。 */
-const MACOS_ZIP = opt("--macos-zip");
+const CI_ARTIFACTS = flag("--ci-artifacts");
+const CI_REF = opt("--ci-ref");
+const CI_TIMEOUT_RAW = opt("--ci-timeout");
+let ciTimeoutMin = 90;
+if (CI_TIMEOUT_RAW !== undefined) {
+  if (!/^\d+$/.test(CI_TIMEOUT_RAW) || Number(CI_TIMEOUT_RAW) <= 0) {
+    die(`--ci-timeout 要跟正整数（分钟）：${JSON.stringify(CI_TIMEOUT_RAW)}`, USAGE);
+  }
+  ciTimeoutMin = Number(CI_TIMEOUT_RAW);
+}
+/** 在 Mac 上构建好的 macOS 通用包 zip（见 `scripts/macos-artifact.mjs`）；正式发布必填（或由 --ci-artifacts 填充）。 */
+let MACOS_ZIP = opt("--macos-zip");
 /** 同一个 mac:artifact 产出的 DMG；正式发布必填，只随 Release 上传，不进 update.json。 */
-const MACOS_DMG = opt("--macos-dmg");
+let MACOS_DMG = opt("--macos-dmg");
 /** 在 Linux 上构建好的 AppImage（见 `scripts/linux-artifact.mjs`）；正式发布必填，进清单。 */
-const LINUX_APPIMAGE = opt("--linux-appimage");
+let LINUX_APPIMAGE = opt("--linux-appimage");
 /** 同一个 linux:artifact 产出的 .deb；正式发布必填，只随 Release 上传，不进 update.json。 */
-const LINUX_DEB = opt("--linux-deb");
+let LINUX_DEB = opt("--linux-deb");
 if (REPUBLISH && LOCAL) die("--republish 只在远端模式有意义", "本机演练直接覆盖本仓根目录的清单即可，不用它。");
-// 每次正式发版都必须带齐所有桌面端与移动端产物：macOS / Linux 不再允许缺席。
-if (!LOCAL && !VERIFY_ONLY) {
+if (CI_REF !== undefined && !CI_ARTIFACTS) {
+  die("--ci-ref 只能和 --ci-artifacts 一起用", "不加 --ci-artifacts 时，macOS / Linux 产物来自 --macos-zip/--macos-dmg/--linux-appimage/--linux-deb。");
+}
+if (CI_TIMEOUT_RAW !== undefined && !CI_ARTIFACTS) {
+  die("--ci-timeout 只能和 --ci-artifacts 一起用", USAGE);
+}
+if (CI_ARTIFACTS) {
+  if (LOCAL) die("--ci-artifacts 不能和 --local 一起用", "本机演练不联网、不调 GitHub API；演练直接跑 --local --skip-build。");
+  if (VERIFY_ONLY) die("--ci-artifacts 不能和 --verify-only 一起用", "--verify-only 只回读已发布版本，不构建也不触发工作流。");
+  const manual = [
+    MACOS_ZIP !== undefined && "--macos-zip",
+    MACOS_DMG !== undefined && "--macos-dmg",
+    LINUX_APPIMAGE !== undefined && "--linux-appimage",
+    LINUX_DEB !== undefined && "--linux-deb",
+  ].filter(Boolean);
+  if (manual.length) {
+    die(
+      `--ci-artifacts 与手动产物参数不能混用：${manual.join("、")}`,
+      "要么只加 --ci-artifacts（四个桌面端产物全部从 GitHub Actions 下载），要么去掉它并显式传齐四个路径。",
+    );
+  }
+} else if (!LOCAL && !VERIFY_ONLY) {
+  // 每次正式发版都必须带齐所有桌面端与移动端产物：macOS / Linux 不再允许缺席。
   const missing = [];
   if (!MACOS_ZIP) missing.push("--macos-zip");
   if (!MACOS_DMG) missing.push("--macos-dmg");
@@ -157,7 +217,7 @@ if (!LOCAL && !VERIFY_ONLY) {
   if (missing.length) {
     die(
       `正式发布必须包含全部桌面端产物：缺少 ${missing.join("、")}`,
-      "在 Mac 或 GitHub Actions 的 macos.yml 里跑 npm run mac:artifact，拿到 .app.zip 与 .dmg；在 Linux 或 linux.yml 里跑 npm run linux:artifact，拿到 AppImage 与 .deb，再随发布一起传入；Windows / macOS / Linux / Android 每个端都要发。",
+      "推荐加 --ci-artifacts：按已推送到 GitHub 的当前提交触发 macos.yml + linux.yml 并自动下载四个产物；或手动在 Mac / Linux / Actions 里跑 npm run mac:artifact / npm run linux:artifact，再传 --macos-zip <zip> --macos-dmg <dmg> --linux-appimage <AppImage> --linux-deb <deb>。Windows / macOS / Linux / Android 每个端都要发。",
     );
   }
 }
@@ -169,12 +229,13 @@ const git = (args, opts = {}) => run("git", ["-C", cfg.repoPath, ...args], opts)
 const ver = parseVersion(opt("--version") ?? tauriVersion());
 /** 本次发布的统一附件名（`OrbDrop_<版本>_<平台>_<架构>.<扩展名>`）。 */
 const NAMES = assetNames(ver.raw);
+const tag = tagOf(cfg, ver.raw);
 const versions = readVersions();
 const drifted = Object.entries(versions).filter(([, v]) => v !== ver.raw);
 
 step(`发布 OrbDrop ${ver.raw}（versionCode ${ver.code}）· ${LOCAL ? "本机演练（--local）" : "远端发布"}`);
 note(`配置 ${rel(cfg.__source)} · 本仓 ${cfg.repoPath} · 私钥 ${keyPath}`);
-note(`模式 ${VERIFY_ONLY ? "只回读校验（不构建 / 不 push / 不调 API）" : LOCAL ? "不联网 / 不 push / mirrors 指向本机镜像台" : "构建 + push GitHub + Gitee 快照 + 调 API + 回读校验"}${SKIP_BUILD ? " · --skip-build（用现有产物）" : ""}${REPUBLISH ? " · --republish（同版本重发：复用已发布的 tag 与 Release）" : ""}`);
+note(`模式 ${VERIFY_ONLY ? "只回读校验（不构建 / 不 push / 不调 API）" : LOCAL ? "不联网 / 不 push / mirrors 指向本机镜像台" : "构建 + push GitHub + Gitee 快照 + 调 API + 回读校验"}${SKIP_BUILD ? " · --skip-build（用现有产物）" : ""}${CI_ARTIFACTS ? " · --ci-artifacts（macOS / Linux 由 GitHub Actions 构建并下载）" : ""}${REPUBLISH ? " · --republish（同版本重发：复用已发布的 tag 与 Release）" : ""}`);
 
 if (drifted.length) {
   const detail = drifted.map(([f, v]) => `${f}=${v}`).join("、");
@@ -199,12 +260,14 @@ if (VERIFY_ONLY) {
   process.exit(0);
 }
 
-/* ---------- 构建 ---------- */
+/* ---------- 构建（本机 Windows / Android；--ci-artifacts 时同时由 GitHub Actions 构建 macOS / Linux） ---------- */
 
 let buildStart = null;
-if (SKIP_BUILD) {
-  step("跳过构建（--skip-build）：直接用现有产物");
-} else {
+function buildLocal() {
+  if (SKIP_BUILD) {
+    step("跳过构建（--skip-build）：直接用现有产物");
+    return;
+  }
   step("构建：桌面端 exe + 两个安卓 APK（时间较长，中途别 Ctrl+C）");
   buildStart = Date.now();
   run("npm", ["run", "tauri", "--", "build", "--no-bundle"], { inherit: true, label: "桌面端构建（tauri build --no-bundle）" });
@@ -222,6 +285,62 @@ if (SKIP_BUILD) {
     label: "Android 分 ABI 构建（tauri android build --apk --split-per-abi）",
   });
   ok(`Android arm64：${cfg.artifacts.androidArm64Apk}`);
+}
+
+if (CI_ARTIFACTS) {
+  const branch = branchOfRepo(cfg);
+  if (branch !== cfg.gitee.manifestBranch) {
+    die(
+      `本仓当前分支是 ${branch}，但 Gitee 清单地址固定是 raw/${cfg.gitee.manifestBranch}/update.json`,
+      `git -C "${cfg.repoPath}" checkout -B ${cfg.gitee.manifestBranch} 之后再发版（--ci-artifacts 默认按当前分支触发工作流）。`,
+    );
+  }
+  const headSha = git(["rev-parse", "HEAD"]).stdout.trim();
+  let headVersion = null;
+  try {
+    headVersion = JSON.parse(git(["show", "HEAD:src-tauri/tauri.conf.json"]).stdout).version;
+  } catch {
+    headVersion = null;
+  }
+  if (headVersion !== ver.raw) {
+    die(
+      `HEAD 提交里的版本号是 ${headVersion ?? "(读不出)"}，与本次要发布的 ${ver.raw} 不一致`,
+      "CI 构建的是远端提交，不包含工作区未提交改动：先把版本号 bump 与代码提交并推送到 GitHub，再发版。",
+    );
+  }
+  const ref = CI_REF ?? branch;
+  step(`GitHub Actions：触发 macos.yml + linux.yml（ref=${ref}），等待期间本机构建 Windows / Android`);
+  let ciResult;
+  try {
+    ciResult = await runCiDesktopArtifacts({
+      owner: cfg.github.owner,
+      repo: cfg.github.repo,
+      token: tokens.github,
+      ref,
+      headSha,
+      destDir: path.join(cfg.repoPath, "assets", tag),
+      workflows: [
+        { key: "macos", label: "macOS", workflow: "macos.yml", artifact: "orbdrop-macos", expectedFiles: [NAMES.macos, NAMES.macosDmg] },
+        { key: "linux", label: "Linux", workflow: "linux.yml", artifact: "orbdrop-linux-x86_64", expectedFiles: [NAMES.linux, NAMES.linuxDeb] },
+      ],
+      timeoutMs: ciTimeoutMin * 60_000,
+      onDispatched: async () => {
+        // 两个工作流已在远端排队/构建：趁等待期间编本机 Windows exe 与 Android APK。
+        // 本机构建只碰本地 dist/ 与 src-tauri/target（Windows / Android 目录），与远端 CI 无共享状态。
+        buildLocal();
+      },
+      log: { step, note, ok, warn },
+    });
+  } catch (e) {
+    die(e.message, e.hint);
+  }
+  // expectedFiles 的顺序：macOS = [zip, dmg]；Linux = [AppImage, deb]
+  [MACOS_ZIP, MACOS_DMG] = ciResult.macos;
+  [LINUX_APPIMAGE, LINUX_DEB] = ciResult.linux;
+  ok(`macOS 产物：${rel(MACOS_ZIP)}、${rel(MACOS_DMG)}`);
+  ok(`Linux 产物：${rel(LINUX_APPIMAGE)}、${rel(LINUX_DEB)}`);
+} else {
+  buildLocal();
 }
 
 /* ---------- 产物定位与核对 ---------- */
@@ -359,7 +478,6 @@ function signFile(file, keyPath, password) {
 
 /* ---------- 生成 update.json ---------- */
 
-const tag = tagOf(cfg, ver.raw);
 const pubDate = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
 step("生成 update.json（size + sha256 + sig + mirrors）");
@@ -690,6 +808,7 @@ async function publishGithub(cfg, token, tag, notes, files) {
         timeoutMs: 120_000,
       },
       "GitHub 建 Release",
+      "POST 不会自动重放（避免重复建 Release）：到 Releases 页面确认该 tag 是否已经建好；若已存在，重跑时加 --republish 复用并重传附件。",
     );
     if (res.status !== 201) die(`GitHub 建 Release 失败（HTTP ${res.status}）`, [await bodySnippet(res), PUSHED_HINT].join("\n"));
     release = await res.json();
@@ -708,6 +827,7 @@ async function publishGithub(cfg, token, tag, notes, files) {
         timeoutMs: 15 * 60 * 1000,
       },
       `GitHub 上传附件 ${file.name}`,
+      "上传不会自动重放（大文件重传代价高，且同名附件会 422）：先到 Release 页面确认该附件是否已上传；有残缺就删掉它，或重跑并加 --republish（复用 Release、清掉旧附件后重传全部附件）。",
     );
     if (up.status !== 201) {
       const hint = up.status === 422 ? "同名附件已存在：先在 Release 页面删掉旧附件再重跑。" : undefined;
@@ -777,6 +897,7 @@ async function publishGitee(cfg, token, tag, notes, branch, files) {
       timeoutMs: 120_000,
     },
     "Gitee 建 Release",
+    "POST 不会自动重放：到 Gitee 发行版页面确认该 tag 是否已经建好；若已存在，重跑时加 --republish 会删掉旧 Release 后重建。",
   );
   if (res.status !== 201 && res.status !== 200) {
     die(`Gitee 建 Release 失败（HTTP ${res.status}）`, [await bodySnippet(res), PUSHED_HINT].join("\n"));
@@ -794,6 +915,7 @@ async function publishGitee(cfg, token, tag, notes, branch, files) {
       `https://gitee.com/api/v5/repos/${gt.owner}/${gt.repo}/releases/${release.id}/attach_files`,
       { method: "POST", body: form, timeoutMs: 30 * 60 * 1000 },
       `Gitee 上传附件 ${file.name}`,
+      "上传不会自动重放：Gitee 不能删单个附件，重跑时加 --republish 会删除并重建该 tag 的整个 Release 后重传全部附件。",
     );
     if (up.status !== 201 && up.status !== 200) {
       die(`Gitee 上传附件失败（HTTP ${up.status}）：${file.name}`, [await bodySnippet(up), PUSHED_HINT].join("\n"));
@@ -966,9 +1088,27 @@ async function verifyRemote(cfg, ver) {
   // 资产 URL 从**清单本身**取：这样 `--verify-only` 也能校验 macOS 等所有已发布的档位，
   // 不依赖本次命令行有没有带 `--macos-zip`。
   const assetUrls = new Set();
+  // 同域第一次网络失败后，后续地址不再每条等满超时（国内直连 github.com 经常整域不通）。
+  const unreachableHosts = new Map();
+  const hostOf = (url) => {
+    try {
+      return new URL(url).host;
+    } catch {
+      return url;
+    }
+  };
+  const skipUnreachable = (url, host) => {
+    warn(`本机够不着 ${url}（${host} 已判定不可达：${unreachableHosts.get(host)}；跳过重复等待）`);
+  };
   for (const url of manifestUrls(cfg)) {
+    const host = hostOf(url);
+    if (unreachableHosts.has(host)) {
+      skipUnreachable(url, host);
+      continue;
+    }
     const got = await readManifest(url, 3);
     if (got.netError) {
+      unreachableHosts.set(host, got.netError);
       unreachable(url, got.netError);
       continue;
     }
@@ -1015,11 +1155,17 @@ async function verifyRemote(cfg, ver) {
   if (assetUrls.size === 0) {
     die("清单里没有任何资产地址", "所有清单地址都读不到内容？检查 Release 附件与 Gitee master 分支。");
   }
-  for (const url of assetUrls) {
-    const got = await fetchSoft(url, { headers: { Range: "bytes=0-0" }, timeoutMs: 60_000 });
+  const checkAsset = async (url) => {
+    const host = hostOf(url);
+    if (unreachableHosts.has(host)) {
+      skipUnreachable(url, host);
+      return;
+    }
+    const got = await fetchSoft(url, { headers: { Range: "bytes=0-0" }, timeoutMs: VERIFY_ASSET_TIMEOUT_MS });
     if (got.netError) {
+      if (!unreachableHosts.has(host)) unreachableHosts.set(host, got.netError);
       unreachable(url, got.netError);
-      continue;
+      return;
     }
     const res = got.res;
     if (res.status !== 200 && res.status !== 206) {
@@ -1031,14 +1177,21 @@ async function verifyRemote(cfg, ver) {
       /* 只取了一个字节就断开，cancel 报错无所谓 */
     }
     ok(`HTTP ${res.status} ${url}`);
-  }
+  };
+  // 有限并发 + 同域短路：最坏情况只等 1 条清单超时 + 1 条资产超时（约 27s），而不是每条都等 60s。
+  const queue = [...assetUrls];
+  await Promise.all(
+    Array.from({ length: Math.min(VERIFY_ASSET_CONCURRENCY, queue.length) }, async () => {
+      while (queue.length) await checkAsset(queue.shift());
+    }),
+  );
 }
 
 /** 读清单：HTTP 层失败重试（GitHub 的 `latest/download` 别名刚建完 Release 有缓存延迟）。 */
 async function readManifest(url, attempts) {
   let last = "";
   for (let i = 1; i <= attempts; i++) {
-    const got = await fetchSoft(url, { timeoutMs: 60_000 });
+    const got = await fetchSoft(url, { timeoutMs: VERIFY_MANIFEST_TIMEOUT_MS });
     if (got.netError) return { netError: got.netError }; // 网络不通：重试也没有意义，交给调用方降级
     if (got.res.ok) return { body: await got.res.text() };
     last = `HTTP ${got.res.status} ${await bodySnippet(got.res)}`;
@@ -1052,16 +1205,28 @@ async function readManifest(url, attempts) {
 
 /* ---------- HTTP 小工具 ---------- */
 
-async function fetchOrDie(url, { timeoutMs = 60_000, ...init } = {}, label) {
+async function fetchOrDie(url, { timeoutMs = 60_000, retries, retryDelayMs = 2000, ...init } = {}, label, hint) {
+  const method = String(init.method ?? "GET").toUpperCase();
+  // 幂等请求（GET/HEAD/PATCH/DELETE）走有限重试（网络失败与 408/425/429/5xx）；
+  // POST（建 Release、上传附件）不自动重放 —— 第一次可能已在服务端生效、只是响应丢了，
+  // 自动重试会重复建 Release / 传附件；失败时通过 hint 给出明确的确认与恢复路径。
+  const attempts = retries ?? (["GET", "HEAD", "PATCH", "DELETE"].includes(method) ? 3 : 1);
   try {
-    return await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(timeoutMs), ...init });
+    return await fetchWithRetry(url, init, {
+      attempts,
+      timeoutMs,
+      retryDelayMs,
+      onRetry: ({ attempt, attempts: total, reason, retryInMs }) => {
+        warn(`${label} 第 ${attempt}/${total} 次失败（${reason}），${Math.round(retryInMs / 1000)}s 后重试…`);
+      },
+    });
   } catch (e) {
     const cause = e.cause?.message ? ` / ${e.cause.message}` : "";
     die(
       `${label} 请求失败：${url}`,
       `${e.name === "TimeoutError" ? `超时（${timeoutMs}ms）` : e.message}${cause}${
         process.env.HTTPS_PROXY || process.env.https_proxy ? `（当前代理 ${process.env.HTTPS_PROXY ?? process.env.https_proxy}）` : "（github.com 本机连不上时，只有配了代理才能走远端模式）"
-      }`,
+      }${hint ? `\n${hint}` : ""}`,
     );
   }
 }
