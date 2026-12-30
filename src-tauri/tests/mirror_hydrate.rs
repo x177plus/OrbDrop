@@ -817,15 +817,17 @@ async fn placeholder_hydrates_from_peer_and_leaves_nothing_behind() {
 
     // ---- 7. 拖放这条入口：对端项交出去的就是镜像里的本地路径 ----
     let drag_req = |path: &str, name: &str, is_dir: bool| orbdrop_lib::drag::DragOutRequest {
+        kind: orbdrop_lib::drag::DragSourceKind::Share,
         peer_id: Some(peer.clone()),
         share_id: share_id.clone(),
         path: path.into(),
         name: name.into(),
         is_dir,
     };
+    let drag_root = data_dir.join("drag");
     let ticket = state
         .drag
-        .prepare(&state, &drag_req("small.txt", "small.txt", false))
+        .prepare(&state, &drag_req("small.txt", "small.txt", false), &drag_root)
         .expect("登记拖拽");
     let paths = wait_payload(&state, &ticket.ticket).await;
     let handed_out = paths[0].clone();
@@ -845,7 +847,7 @@ async fn placeholder_hydrates_from_peer_and_leaves_nothing_behind() {
     // 这里把文件说成目录，镜像必须仍按文件建占位符（报真实大小），否则目标会拷出 0 字节。
     let ticket = state
         .drag
-        .prepare(&state, &drag_req("small.txt", "small.txt", true))
+        .prepare(&state, &drag_req("small.txt", "small.txt", true), &drag_root)
         .expect("登记拖拽");
     let paths = wait_payload(&state, &ticket.ticket).await;
     let stale = paths[0].clone();
@@ -860,7 +862,7 @@ async fn placeholder_hydrates_from_peer_and_leaves_nothing_behind() {
     // ---- 7.6 空文件走拖放准备：整份水合 0 字节也必须是成功，而不是把拖拽卡失败 ----
     let empty_ticket = state
         .drag
-        .prepare(&state, &drag_req("empty.bin", "empty.bin", false))
+        .prepare(&state, &drag_req("empty.bin", "empty.bin", false), &drag_root)
         .expect("登记空文件拖拽");
     let empty_paths = wait_payload(&state, &empty_ticket.ticket).await;
     assert!(empty_paths[0].exists(), "空文件占位符应当存在");
@@ -928,7 +930,7 @@ async fn placeholder_hydrates_from_peer_and_leaves_nothing_behind() {
     std::fs::write(share_root.join("prehyd.bin"), vec![0x5Au8; HOVER_LEN]).unwrap();
     let prehyd_ticket = state
         .drag
-        .prepare(&state, &drag_req("prehyd.bin", "prehyd.bin", false))
+        .prepare(&state, &drag_req("prehyd.bin", "prehyd.bin", false), &drag_root)
         .expect("登记 prehyd 拖拽");
     let prehyd_paths = wait_payload(&state, &prehyd_ticket.ticket).await;
     let prehyd_local = prehyd_paths[0].clone();
