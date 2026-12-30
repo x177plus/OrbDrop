@@ -1,52 +1,52 @@
 {
-  "version": "0.4.6",
-  "versionCode": 4006,
-  "notes": "修复：**大文件发送中断与并发限制**。/push/stream 分块数据面改用独立 64 路并发许可池（满槽排队等待而非 429），并移除该接口 60 次/分钟的公开邀请限流，修复默认 4 MiB 块传到第 60 块（约 240 MiB）后全部 429 卡死大文件的问题；接收端正常最多 2 会话 × 8 worker = 16 路并发，64 路留 4 倍余量。修复：**取消文件发送业务大小上限**。移除单文件 1 TiB / 单批 10 TiB 业务上限，改为按接收端实际分块大小校验块数安全上限 MAX_INVITE_BLOCKS = 4,194,304（默认 4 MiB 块 = 16 TiB，最小 1 MiB 块 = 4 TiB，最大 32 MiB 块 = 128 TiB；保留 128 TiB 防畸形清单护栏），超限时明确拒绝并提示增大分块大小或分批发送；stream::block_count 块数超出 u32 时返回错误而非静默回绕，续传、发送与接收调用方显式处理；LocalSend 接收取消单文件 1 TiB / 单批 10 TiB 上限并拒绝声明值累加溢出。调整：**品牌显示**。桌面端（Windows/macOS/Linux 托盘、tooltip、设置副标题）与中英文应用内界面统一显示 OrbDrop；简体中文 Android 启动器名保留「OrbDrop 遨桌」，便于系统语音与 DroidCue 识别。工程：补充 docs/file-send-limits.md 与回归测试（/push/stream 连续 70 次无 429、16 路并发无 429、邀请 2 TiB 通过 / 20 TiB 拒绝、block_count 溢出）；修复移动端样式表生成区边界使 tokens:check 通过；Windows/Android 版本号升至 0.4.6（versionCode 4006）。",
-  "pubDate": "2026-12-29T04:05:41Z",
+  "version": "0.4.7",
+  "versionCode": 4007,
+  "notes": "新增：**会话文件/图片快速拖出**。桌面端会话气泡中的文件/目录与图片消息可直接拖出到资源管理器、微信等其他应用，复用文件页原生拖出机制（`prepare_drag_out`/`start_drag_out`）：普通文件/目录直接使用本机真实路径零拷贝拖出（含 Live 文件消息的原文件），普通会话图片从 `chat-vault/blobs` 解封装为真实图片文件落到拖出缓存（按显示名与文件头真实扩展名命名、同消息复用、过期清理），目标应用可直接读取。点击打开/看大图、右键菜单、Live 查看器与输入区行为不受影响；仅桌面端（Windows/macOS/Linux）支持，移动端不支持桌面拖出。",
+  "pubDate": "2026-12-30T09:38:52Z",
   "desktop": {
     "windows-x86_64": {
-      "size": 22040576,
-      "sha256": "b77edae4b6d53a408933690a8c0d3cf4447036460e65c39f838e9870c7857a46",
-      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NGtUdEJEeTBxa2JDMGRoY0VycDMyU25TSyswZklvVjhnS0YwUTJMQllqbERNODBlZ3NtSWNpL1VHTEMzbmJzNTIvOGJqdmVlY0ZqbTdQQTdsK1NsK1FrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTE3MTM5CWZpbGU6b3JiZHJvcC5leGUKcFE1ODFrUVlWY2F2dVBLdmplNndLb1EvSEQ1a2w3RnYrc2Q0ZFZCdEw1QnBZdkVBaDQrazJSdlp0NFhlSldZdTdJeWpPM2laTExaUmFkVExNaENiRGc9PQo=",
+      "size": 22163968,
+      "sha256": "bbb7b8de36d398f5e369b2ec41d0166be03f99ed7e0c4270eb0c705b8e38dce6",
+      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NG9UNWdTbkQ3NzI4RDh4MTJ5Y3Jrb05rMlI3Yy9mUGowU2tvU1dnaUtWNXQyd216UVV1bTBLSHlQcnBONytjWGRteG5RWG9ydFV0bzF2cDBaR1lRU2c0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjIzNTMxCWZpbGU6b3JiZHJvcC5leGUKeFdnOVlweVllSVo3Ynh0YmlUZ2dNaXNvN21JME9ZRGNxOURKOE5ZSkFFcnZZa2t6U1QzNEJOaW1iS0gvMStnZkF3RnlvVWQzRTZnbW9TYWFQRDdXQmc9PQo=",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.6/OrbDrop_0.4.6_windows_x64.exe",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.6/OrbDrop_0.4.6_windows_x64.exe"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.7/OrbDrop_0.4.7_windows_x64.exe",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.7/OrbDrop_0.4.7_windows_x64.exe"
       ]
     },
     "macos-universal": {
-      "size": 18479344,
-      "sha256": "145647b4e1cdfc0eb9d90bafea3ed4f8f86d1cac5ccc5950f64238b0145bf832",
-      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NHVIMFdSQnI1b1JsN2JBMnFvUTNtWW5tY0xxMUw3WmJyOVU4dzUvbERUcDdsazMrandjYXprMmVGTUZnNkQ3MGVrWXFxcXdrNHozckpOeVM4bFFUM2c0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTE3MTQwCWZpbGU6T3JiRHJvcF8wLjQuNl9tYWNvc191bml2ZXJzYWwuYXBwLnppcApjb0VwRzZjWGlUNUQ0U1FvRGROMHo5M1MzV2NnL1VZSDBmaEJ6a2h6anVSM0d4cktpMUNxTnRuTjQzcHhzcDBxNU1ZTHdBM2FCNTlDVjhIeTh6TDFBQT09Cg==",
+      "size": 18484803,
+      "sha256": "1d19a36ca10a123682b165d96e5ec7d81bbb47e6795d14b017a631f121549028",
+      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NHFnTDFWUFNRUGYwams3bzV5SDNFZ2FzZTJkM0VZOTlYV3Z5WSsxY1BXYVFQWFY2N2J5dERYTWp0QXZoUUt3UGtiVkNneTkwWjg2T0svOFNQL1Yrd0FnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjIzNTMxCWZpbGU6T3JiRHJvcF8wLjQuN19tYWNvc191bml2ZXJzYWwuYXBwLnppcApxaFFXMlo0M2wyZTJsb1h2dWVSVXVFcVgxa293ZHBubWdhVUVSRkNsT3NNWHF2UHYxRGFwazZ5Nk16cDFBaUszRGdjcDJtQkloY3RKdXhpb2Q4dWZEUT09Cg==",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.6/OrbDrop_0.4.6_macos_universal.app.zip",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.6/OrbDrop_0.4.6_macos_universal.app.zip"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.7/OrbDrop_0.4.7_macos_universal.app.zip",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.7/OrbDrop_0.4.7_macos_universal.app.zip"
       ]
     },
     "linux-x86_64": {
-      "size": 88320504,
-      "sha256": "976d8beb4c5be82ea10afa8ce4b7013667d0654af5fc5490ac21a26489ff344e",
-      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NGhsS2hrUzFTSFJRWThaZG5MY1lxZzhJMHQ3L0RYMGI2T012dmhlRjBFZ0ZMWkdwTFYvS3FIeXFCVzQ5NUppY0Z2a3oxME4yQ0Z0dnZ2TFVrck4welFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTE3MTQxCWZpbGU6T3JiRHJvcF8wLjQuNl9saW51eF94ODZfNjQuQXBwSW1hZ2UKdVJwWEhpT1h2emJYTUlkWUk1NTNrakU0VXJjNGdRMXBITGVoM0RZVWcwUXNST3Rzdk9IZTBhRjJHWDFiWWh2MHNWSW05WFdRTmp0dSswa0Y1OThhQmc9PQo=",
+      "size": 88369656,
+      "sha256": "82731029c9176c5b47944260ccb96fc871655ad8646b0faa35e5c6a1fb4502cb",
+      "sig": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWHoyZHp5WHU0NGlqTzlCN3RzT0YvRjV5U3pVd1h5bzBTYTZCMFVpM2JGL3VaYk12Zko5ZkEvZk1QdzdaMk45cFlySStMMzZTTzdtNEpKUXFxTUkwbm5UTy9OUTlSb3dFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjIzNTMyCWZpbGU6T3JiRHJvcF8wLjQuN19saW51eF94ODZfNjQuQXBwSW1hZ2UKK0Fsb1hSL3VKSzNtZ09JNjhCL1RYUDVSdGxZMUREbnhoWk5lc2k0TFlyRjI4QUx5WlVkMFB6Z3cybHBQWTFjcVdYWmZnOHdsalErclF5cUduRC9QQkE9PQo=",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.6/OrbDrop_0.4.6_linux_x86_64.AppImage",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.6/OrbDrop_0.4.6_linux_x86_64.AppImage"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.7/OrbDrop_0.4.7_linux_x86_64.AppImage",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.7/OrbDrop_0.4.7_linux_x86_64.AppImage"
       ]
     }
   },
   "android": {
     "universal": {
-      "size": 37015039,
-      "sha256": "26b5c4890c58a7e66b977fa749bdd462a37f31113bc58d514a278e3ece9b4548",
+      "size": 37052475,
+      "sha256": "01569fecdd8fc82a61619fd62cce5e22163eca9783cbd4216509da9b0a26a338",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.6/OrbDrop_0.4.6_android_universal.apk",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.6/OrbDrop_0.4.6_android_universal.apk"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.7/OrbDrop_0.4.7_android_universal.apk",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.7/OrbDrop_0.4.7_android_universal.apk"
       ]
     },
     "arm64-v8a": {
-      "size": 11097179,
-      "sha256": "2d1a96cd91538f5df0b25fc109111f2abd966f162581299a787d59d112ac14ac",
+      "size": 11098743,
+      "sha256": "58b69370419b4676c20ff958bd7bcdd85eeb3abce72078159050b2bdfb00d38c",
       "mirrors": [
-        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.6/OrbDrop_0.4.6_android_arm64.apk",
-        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.6/OrbDrop_0.4.6_android_arm64.apk"
+        "https://github.com/x177plus/OrbDrop/releases/download/v0.4.7/OrbDrop_0.4.7_android_arm64.apk",
+        "https://gitee.com/x177plus/OrbDrop/releases/download/v0.4.7/OrbDrop_0.4.7_android_arm64.apk"
       ]
     }
   }
