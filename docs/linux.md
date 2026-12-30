@@ -114,18 +114,18 @@ GitHub Actions 上的手动工作流 [`.github/workflows/linux.yml`](../.github/
 把 `orbdrop-macos` / `orbdrop-linux-x86_64` artifact 下载解压到 `assets/v<版本>/` 再发布：
 
 ```bash
-node scripts/release.mjs --version 0.4.6 --notes "..." --ci-artifacts
+node scripts/release.mjs --version 0.4.7 --notes "..." --ci-artifacts
 ```
 
 不带 `--ci-artifacts` 时仍要求显式传入 macOS 与 Linux 四个产物路径（Windows/Android 仍由发布机
 本机构建）：
 
 ```bash
-node scripts/release.mjs --version 0.4.6 --notes "..." \
-  --macos-zip assets/v0.4.6/OrbDrop_0.4.6_macos_universal.app.zip \
-  --macos-dmg assets/v0.4.6/OrbDrop_0.4.6_macos_universal.dmg \
-  --linux-appimage assets/v0.4.6/OrbDrop_0.4.6_linux_x86_64.AppImage \
-  --linux-deb assets/v0.4.6/OrbDrop_0.4.6_linux_x86_64.deb
+node scripts/release.mjs --version 0.4.7 --notes "..." \
+  --macos-zip assets/v0.4.7/OrbDrop_0.4.7_macos_universal.app.zip \
+  --macos-dmg assets/v0.4.7/OrbDrop_0.4.7_macos_universal.dmg \
+  --linux-appimage assets/v0.4.7/OrbDrop_0.4.7_linux_x86_64.AppImage \
+  --linux-deb assets/v0.4.7/OrbDrop_0.4.7_linux_x86_64.deb
 ```
 
 - AppImage 会做 minisign 签名并写入 `update.json` 的 `desktop["linux-x86_64"]`；
