@@ -342,6 +342,105 @@ pub fn prepare_open(
     Ok(path)
 }
 
+/// 会话图片拖到外部应用之前的那一份**真实文件**：封装内容解出原始字节，按界面显示名与
+/// 文件头里的真实扩展名落到 `drag_root/<消息 id 那一截>/<显示名>.<真实扩展名>` 并返回它。
+///
+/// 副本必须留在缓存里：原生拖放交出去的是路径，目标程序可能在 `start_drag_out` 返回之后才
+/// 去读它。同一条消息反复拖复用同一份（内容不会变）；外层目录带消息 id，最终文件名仍是
+/// 用户可读的显示名（不带 id 前缀）。超过 [`OPEN_COPY_MAX_AGE`] 的旧副本在下一次拖出时清掉。
+///
+/// 账本（`chat.dat` / `groups.dat`，扩展名为空）不能被当成图片解密后摆进缓存目录；扩展名
+/// 不是图片的封装内容也一律拒绝。老版本留下的明文图片按扩展名认，仍会按显示名落一份副本。
+pub fn prepare_drag_image(
+    source: &Path,
+    requested: Option<&str>,
+    drag_root: &Path,
+) -> Result<PathBuf, String> {
+    if !source.is_absolute() {
+        return Err("图片路径必须是本机绝对路径".into());
+    }
+    if !source.is_file() {
+        return Err(format!("图片内容已不在本机：{}", source.display()));
+    }
+    let (ext, bytes) = if is_enveloped_file(source)? {
+        let raw = std::fs::read(source).map_err(|e| format!("读不到这份图片：{e}"))?;
+        let (ext, bytes) = crate::envelope::decode_if(&raw)?
+            .ok_or_else(|| "这不是一份可拖出的图片内容".to_string())?;
+        if crate::paste::image_ext_of(&format!("x.{ext}")).is_none() {
+            return Err("这不是一份可拖出的图片内容".to_string());
+        }
+        (ext, bytes)
+    } else {
+        let ext = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(crate::paste::image_ext_of)
+            .ok_or_else(|| "这不是一份可拖出的图片内容".to_string())?;
+        let raw = std::fs::read(source).map_err(|e| format!("读不到这份图片：{e}"))?;
+        (ext, raw)
+    };
+
+    let name = export_name(source, requested, Some(&ext));
+    let key = source
+        .file_stem()
+        .map(|s| crate::transfer::resume::sanitize_file_name(&s.to_string_lossy()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "image".to_string());
+    std::fs::create_dir_all(drag_root).map_err(|e| format!("建拖拽缓存目录失败：{e}"))?;
+    sweep_drag_copies(drag_root);
+    let dir = drag_root.join(&key);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建拖拽缓存目录失败：{e}"))?;
+    let path = dir.join(&name);
+    // 同一条消息的内容不会变：已有的那份直接复用（目标程序可能正拿着它）。
+    if path.is_file() {
+        return Ok(path);
+    }
+    // 先落 `.part` 再改名：另一个程序看到的永远是完整的一份。
+    let part = dir.join(format!(".{}.part", uuid::Uuid::new_v4().simple()));
+    if let Err(e) = std::fs::write(&part, &bytes) {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("写缓存文件失败：{e}"));
+    }
+    if let Err(e) = std::fs::rename(&part, &path) {
+        let _ = std::fs::remove_file(&part);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!("写缓存文件失败：{e}"));
+    }
+    Ok(path)
+}
+
+/// 清掉过期的拖出缓存（消息目录连同里面的文件一起删；正被别的程序占用的删不掉，下次再说）。
+fn sweep_drag_copies(dir: &Path) {
+    sweep_drag_copies_at(dir, SystemTime::now());
+}
+
+fn sweep_drag_copies_at(dir: &Path, now: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let expired = meta
+            .modified()
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > OPEN_COPY_MAX_AGE);
+        if !expired {
+            continue;
+        }
+        let path = entry.path();
+        if meta.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// 清掉过期的打开副本（正被别的程序占用的删不掉，下次再说）。
 fn sweep_open_copies(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -763,6 +862,125 @@ mod tests {
         let coded_only = LiveSaveError::from_plugin_error("[NOT_PUBLISHED]");
         assert_eq!(coded_only.state, LivePublishState::NotPublished);
         assert_eq!(coded_only.message, "保存失败");
+    }
+
+    /// 会话图片拖出：封装内容按显示名与文件头里的真实扩展名落一份留在缓存里的真实文件；
+    /// 最终文件名不带消息 id 前缀，同一条消息重复拖复用同一份。
+    #[test]
+    fn drag_image_unwraps_with_display_name_and_real_extension() {
+        let root = temp_root("drag_unwrap");
+        let blobs = root.join("blobs");
+        fs::create_dir_all(&blobs).unwrap();
+        let blob = write_blob(&blobs, "msg-42", "jpg", b"JPEG-BYTES");
+        let drag_root = root.join("drag");
+
+        let path = prepare_drag_image(&blob, Some("图片-1.png"), &drag_root).unwrap();
+        assert_ne!(path, blob, "不能把封装文件原样交给目标程序");
+        assert!(path.starts_with(&drag_root));
+        assert_eq!(path.file_name().unwrap(), "图片-1.jpg", "显示名 + 文件头里的真实扩展名");
+        assert_eq!(path.parent().unwrap().file_name().unwrap(), "msg-42", "外层目录带消息 id");
+        assert_eq!(fs::read(&path).unwrap(), b"JPEG-BYTES");
+        assert!(path.is_file(), "缓存副本必须留在盘上供目标程序读取");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 同一条消息反复拖：复用同一份缓存，不在缓存里堆一串新文件。
+    #[test]
+    fn dragging_the_same_blob_again_reuses_the_cached_copy() {
+        let root = temp_root("drag_reuse");
+        let blobs = root.join("blobs");
+        fs::create_dir_all(&blobs).unwrap();
+        let blob = write_blob(&blobs, "m1", "png", b"PNG-BYTES");
+        let drag_root = root.join("drag");
+
+        let first = prepare_drag_image(&blob, Some("截图"), &drag_root).unwrap();
+        let second = prepare_drag_image(&blob, Some("截图"), &drag_root).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.file_name().unwrap(), "截图.png");
+        let names: Vec<_> = fs::read_dir(first.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "同一目录下只有一份缓存文件");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 过期缓存按 7 天清理（目录与文件都删），新鲜的保留。
+    #[test]
+    fn drag_cache_sweeps_expired_entries_and_keeps_fresh_ones() {
+        let root = temp_root("drag_sweep");
+        let drag_root = root.join("drag");
+        fs::create_dir_all(drag_root.join("old-msg")).unwrap();
+        fs::write(drag_root.join("old-msg/old.png"), b"OLD").unwrap();
+        fs::write(drag_root.join("stale.png"), b"STALE").unwrap();
+        fs::create_dir_all(drag_root.join("fresh-msg")).unwrap();
+        fs::write(drag_root.join("fresh-msg/fresh.png"), b"FRESH").unwrap();
+
+        // 把「现在」拨到 8 天后：先确认过期条目（目录与散文件）都会被清掉。
+        let future = SystemTime::now() + OPEN_COPY_MAX_AGE + Duration::from_secs(60);
+        sweep_drag_copies_at(&drag_root, future);
+        assert!(!drag_root.join("old-msg").exists());
+        assert!(!drag_root.join("stale.png").exists());
+        assert!(!drag_root.join("fresh-msg").exists());
+
+        // 新建一份，按真实 now 扫：刚写入的条目必须保留。
+        fs::create_dir_all(drag_root.join("fresh-msg")).unwrap();
+        fs::write(drag_root.join("fresh-msg/fresh.png"), b"FRESH").unwrap();
+        sweep_drag_copies_at(&drag_root, SystemTime::now());
+        assert!(drag_root.join("fresh-msg/fresh.png").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 封装账本 / 非图片封装内容 / 非法路径都不能被解出来摆进缓存目录。
+    #[test]
+    fn drag_image_rejects_ledgers_non_images_and_bad_paths() {
+        let root = temp_root("drag_reject");
+        let blobs = root.join("blobs");
+        fs::create_dir_all(&blobs).unwrap();
+        let drag_root = root.join("drag");
+
+        let ledger = blobs.join("chat.dat");
+        fs::write(&ledger, crate::envelope::encode("", b"CHAT-DATA")).unwrap();
+        let err = prepare_drag_image(&ledger, Some("chat.dat"), &drag_root).unwrap_err();
+        assert!(err.contains("图片"), "{err}");
+
+        let text = blobs.join("m2.bin");
+        fs::write(&text, crate::envelope::encode("txt", b"TEXT")).unwrap();
+        let err = prepare_drag_image(&text, Some("m2.txt"), &drag_root).unwrap_err();
+        assert!(err.contains("图片"), "{err}");
+
+        let plain = blobs.join("notes.txt");
+        fs::write(&plain, b"NOT-AN-IMAGE").unwrap();
+        let err = prepare_drag_image(&plain, Some("notes.txt"), &drag_root).unwrap_err();
+        assert!(err.contains("图片"), "{err}");
+
+        assert!(!drag_root.exists(), "拒绝的路径不能在缓存里留下任何文件");
+
+        let missing = blobs.join("missing.bin");
+        let err = prepare_drag_image(&missing, Some("missing.png"), &drag_root).unwrap_err();
+        assert!(err.contains("不在本机"), "{err}");
+
+        let relative = Path::new("m1.bin");
+        let err = prepare_drag_image(relative, Some("图片.png"), &drag_root).unwrap_err();
+        assert!(err.contains("绝对路径"), "{err}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 老版本留下的明文图片（迁移回退时才有）仍能拖出，并同样按显示名落一份缓存。
+    #[test]
+    fn drag_image_accepts_legacy_plaintext_image() {
+        let root = temp_root("drag_legacy");
+        let blobs = root.join("blobs");
+        fs::create_dir_all(&blobs).unwrap();
+        let legacy = blobs.join("old-1.png");
+        fs::write(&legacy, b"PNG-RAW").unwrap();
+        let drag_root = root.join("drag");
+
+        let path = prepare_drag_image(&legacy, Some("旧图.png"), &drag_root).unwrap();
+        assert_eq!(path.file_name().unwrap(), "旧图.png");
+        assert_eq!(fs::read(&path).unwrap(), b"PNG-RAW");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// 普通文件（收件里的原样字节）与目录原样交出去：不复制、不改名。

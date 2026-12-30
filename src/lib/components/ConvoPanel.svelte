@@ -6,8 +6,9 @@
   import type { StickerItem, StickerPreviewItem, StickerResult } from '$lib/types';
   import { getDevices, deviceById, deviceInteractionChip, deviceRemarkOf, peerShortName } from '$lib/stores/devices.svelte';
   import { getSettings } from '$lib/stores/settings.svelte';
-  import { pasteShortcut } from '$lib/stores/platform.svelte';
-  import { undeliverableText, type PendingGroup, type Undeliverable } from '$lib/types';
+  import { fileManagerLabel, pasteShortcut } from '$lib/stores/platform.svelte';
+  import { undeliverableText, type DragOutSource, type PendingGroup, type Undeliverable } from '$lib/types';
+  import { dragOut } from '$lib/dragOut';
   import {
     adoptDomImages,
     captureCaret,
@@ -1200,6 +1201,30 @@
     return item.kind === 'file' ? item.name : item.name ?? t('图片');
   }
 
+  /**
+   * 会话气泡拖出的源（桌面原生拖放）：
+   * - 文件/目录消息：有真实路径才拖；对端待接收 / 接收中的那一条即使残留路径也不拖。
+   * - 普通图片消息：`path` 是封装过的 blobs 文件，后端按显示名解封装到拖出缓存。
+   * 普通文字、还没落盘的、没有路径的返回 `null`（`dragOut` 整套跳过）。
+   */
+  function dragSourceOf(item: ChatItem): DragOutSource | null {
+    if (item.kind === 'file') {
+      if (!item.path) return null;
+      if (!item.fromMe && (item.inviteState === 'pending' || item.inviteState === 'accepted')) return null;
+      return { kind: 'chatFile', path: item.path, name: item.name, isDir: item.isDir };
+    }
+    if (item.image) {
+      if (!item.path) return null;
+      return { kind: 'chatImage', path: item.path, name: msgName(item) };
+    }
+    return null;
+  }
+
+  /** 可拖的图片缩略图按钮提示：仍说清点击是看大图，同时告诉用户能拖到系统。 */
+  function dragThumbTitle(canDrag: boolean): string {
+    return canDrag ? t('点一下看大图 · 可拖到{target}', { target: fileManagerLabel() }) : '';
+  }
+
   function onLogContext(e: MouseEvent) {
     const msgEl = (e.target as HTMLElement | null)?.closest?.('.chat-msg') as HTMLElement | null;
     if (!msgEl) return;
@@ -1583,6 +1608,7 @@
             {@const quoteAuthor = quote ? chat.quoteAuthorOf(quote, item) : ''}
             {@const quoteName = chat.shortQuoteName(quoteAuthor)}
             {@const meta = metaParts(item)}
+            {@const dragSrc = dragSourceOf(item)}
             <div
               class="chat-msg"
               class:me={item.fromMe}
@@ -1637,19 +1663,32 @@
                   <!-- **图片消息**：图片是消息内容，不是文件 —— 对端直接就能看（没有"接收 /
                        同意"那一步），气泡里就是那张图，点开看大图。读不出来就退回文件行
                        （图片图标 + 名字 + 原因）；盘上还有文件时整行可点，用系统程序打开。 -->
-                  <div class="chat-bubble chat-bubble-file chat-bubble-media">
+                  <div
+                    class="chat-bubble chat-bubble-file chat-bubble-media"
+                    class:draggable={!!dragSrc}
+                    title={dragSrc ? t('可拖到{target}', { target: fileManagerLabel() }) : undefined}
+                    use:dragOut={{ source: dragSrc, onMessage: onToast }}
+                  >
                     {#if item.path}
                       <ImagePreview
                         path={item.path}
                         label={item.name ?? t('图片')}
                         flush
+                        dragHandle={!!dragSrc}
+                        dragTitle={dragThumbTitle(!!dragSrc)}
                         onopen={() => (viewing = item)}
                         onlayout={onImageLayout}
                       >
                         <button
                           class="cf-open"
                           type="button"
-                          title={t('打开「{name}」', { name: item.name ?? t('图片') })}
+                          data-drag-handle={dragSrc ? 'true' : undefined}
+                          title={dragSrc
+                            ? t('打开「{name}」 · 可拖到{target}', {
+                                name: item.name ?? t('图片'),
+                                target: fileManagerLabel(),
+                              })
+                            : t('打开「{name}」', { name: item.name ?? t('图片') })}
                           onclick={() => onOpenFile(item)}
                         >
                           {@render imageFailBody(item, true)}
@@ -1684,7 +1723,12 @@
                 {@const receiving = item.inviteState === 'accepted'}
                 {@const paused = receiving && chat.invitePaused(item.inviteId)}
                 {@const status = chat.fileStatusText(item)}
-                <div class="invite-card">
+                <div
+                  class="invite-card"
+                  class:draggable={!!dragSrc}
+                  title={dragSrc ? t('可拖到{target}', { target: fileManagerLabel() }) : undefined}
+                  use:dragOut={{ source: dragSrc, onMessage: onToast }}
+                >
                   {#if item.path && isImageMsg(item)}
                     <!-- 收到的是一张图：气泡里摊开看它一眼（点开是大图）。读不出来就退回文件行。
                          实况照片走静态主图通道，避免整文件 >12MB 时缩略图/大图读不出来；静态
@@ -1693,6 +1737,8 @@
                       path={item.path}
                       label={item.name}
                       live={item.kind === 'file' && item.live}
+                      dragHandle={!!dragSrc}
+                      dragTitle={dragThumbTitle(!!dragSrc)}
                       onopen={() => (viewing = item)}
                       onlayout={onImageLayout}
                     >
@@ -1701,7 +1747,13 @@
                           <button
                             class="ic-open"
                             type="button"
-                            title={t('看大图：{label}', { label: item.name })}
+                            data-drag-handle={dragSrc ? 'true' : undefined}
+                            title={dragSrc
+                              ? t('看大图：{label} · 可拖到{target}', {
+                                  label: item.name,
+                                  target: fileManagerLabel(),
+                                })
+                              : t('看大图：{label}', { label: item.name })}
                             onclick={() => (viewing = item)}
                           >{@render fileRow(item, status)}</button>
                         </div>
@@ -1715,7 +1767,13 @@
                         <button
                           class="ic-open"
                           type="button"
-                          title={t('打开「{name}」', { name: item.name })}
+                          data-drag-handle={dragSrc ? 'true' : undefined}
+                          title={dragSrc
+                            ? t('打开「{name}」 · 可拖到{target}', {
+                                name: item.name,
+                                target: fileManagerLabel(),
+                              })
+                            : t('打开「{name}」', { name: item.name })}
                           onclick={() => onOpenFile(item)}
                         >{@render fileRow(item, status)}</button>
                       {:else}
@@ -1745,6 +1803,9 @@
                 <div
                   class="chat-bubble chat-bubble-file"
                   class:chat-bubble-media={!!item.path && isImageMsg(item)}
+                  class:draggable={!!dragSrc}
+                  title={dragSrc ? t('可拖到{target}', { target: fileManagerLabel() }) : undefined}
+                  use:dragOut={{ source: dragSrc, onMessage: onToast }}
                 >
                   {#if item.path && isImageMsg(item)}
                     <!-- 自己发出去的一张图：同样在气泡里摊开（点开是大图）。源文件就在这台机器上，
@@ -1755,15 +1816,28 @@
                       label={item.name}
                       live={item.kind === 'file' && item.live}
                       flush
+                      dragHandle={!!dragSrc}
+                      dragTitle={dragThumbTitle(!!dragSrc)}
                       onopen={() => (viewing = item)}
                       onlayout={onImageLayout}
                     >
                       <button
                         class="cf-open"
                         type="button"
-                        title={item.kind === 'file' && item.live
-                          ? t('看大图：{label}', { label: item.name })
-                          : t('打开本机的「{name}」', { name: item.name })}
+                        data-drag-handle={dragSrc ? 'true' : undefined}
+                        title={dragSrc
+                          ? (item.kind === 'file' && item.live
+                            ? t('看大图：{label} · 可拖到{target}', {
+                                label: item.name,
+                                target: fileManagerLabel(),
+                              })
+                            : t('打开本机的「{name}」 · 可拖到{target}', {
+                                name: item.name,
+                                target: fileManagerLabel(),
+                              }))
+                          : (item.kind === 'file' && item.live
+                            ? t('看大图：{label}', { label: item.name })
+                            : t('打开本机的「{name}」', { name: item.name }))}
                         onclick={() => {
                           if (item.kind === 'file' && item.live) viewing = item;
                           else onOpenFile(item);
@@ -1774,7 +1848,13 @@
                     <button
                       class="cf-open"
                       type="button"
-                      title={t('打开本机的「{name}」', { name: item.name })}
+                      data-drag-handle={dragSrc ? 'true' : undefined}
+                      title={dragSrc
+                        ? t('打开本机的「{name}」 · 可拖到{target}', {
+                            name: item.name,
+                            target: fileManagerLabel(),
+                          })
+                        : t('打开本机的「{name}」', { name: item.name })}
                       onclick={() => onOpenFile(item)}
                     >{@render fileBubbleBody(item, fState)}</button>
                   {:else}
@@ -2077,6 +2157,11 @@
 </section>
 
 <style>
+
+  /* 可拖到系统文件管理器 / 其他应用的会话气泡：空白区域给一个抓手光标；
+     内部的打开按钮仍是 pointer / zoom-in，点击语义不变（与文件页的打开光标一致）。 */
+  .chat-bubble.draggable,
+  .invite-card.draggable { cursor: grab; }
 
   /* 群聊的补拉缺口：与群发那条单向台账（全局 `.chat-ledger`）同一副骨头 —— 两侧细线夹一行
      小字 —— 但不借它的颜色：那套橙色是"群发"的语义色，这里只是"少了几条"的如实交代，

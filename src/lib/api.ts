@@ -1321,15 +1321,21 @@ export function openMessageChannelSettings(): Promise<void> {
 // 拖拽下载（F-46）：把树里的任意文件/目录拖到资源管理器里，落在拖到的那个目录。
 // 分两步是因为对端项要先下到暂存目录：prepare 登记并开始下，start 等备好后起拖。
 export function prepareDragOut(src: DragOutSource): Promise<DragTicket> {
-  return invoke('prepare_drag_out', {
-    req: {
-      peerId: src.peerId ?? null,
-      shareId: src.shareId,
-      path: src.path,
-      name: src.name,
-      isDir: src.isDir,
-    },
-  });
+  // 共享项旧调用省略 `kind`：显式落到后端既有字段（后端也兼容缺省 kind）。
+  const req =
+    src.kind === 'chatFile'
+      ? { kind: 'chatFile', path: src.path, name: src.name, isDir: src.isDir }
+      : src.kind === 'chatImage'
+        ? { kind: 'chatImage', path: src.path, name: src.name }
+        : {
+            kind: 'share',
+            peerId: src.peerId ?? null,
+            shareId: src.shareId,
+            path: src.path,
+            name: src.name,
+            isDir: src.isDir,
+          };
+  return invoke('prepare_drag_out', { req });
 }
 
 export function startDragOut(ticket: string): Promise<void> {

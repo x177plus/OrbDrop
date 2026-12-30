@@ -44,17 +44,35 @@ const PROBE: &str = "orbdrop::dragprobe";
 // 对端项：本地建占位符，字节等目标读的时候才拉（见 `crate::mirror`）
 // ---------------------------------------------------------------------------
 
-/// 一次拖拽的源：本机共享项（`peer_id` 为空）或对端共享项。
+/// 一次拖拽的源类型。省略时按共享项处理（兼容既有共享项调用）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DragSourceKind {
+    #[default]
+    Share,
+    /// 会话文件消息：`path` 是落盘/源文件在本机上的真实绝对路径（文件或目录）。
+    ChatFile,
+    /// 会话普通图片消息：`path` 是 `chat-vault/blobs/<id>.bin` 封装内容。
+    ChatImage,
+}
+
+/// 一次拖拽的源：共享项（`kind` 省略 = 共享项；`peer_id` 为空 = 本机）或会话项。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DragOutRequest {
+    #[serde(default)]
+    pub kind: DragSourceKind,
+    #[serde(default)]
     pub peer_id: Option<String>,
+    /// 共享项 id（仅 `kind = share`）
+    #[serde(default)]
     pub share_id: String,
-    /// 共享项内相对路径（'' = 共享项根）
+    /// 共享项内相对路径（'' = 共享项根）；会话项 = 本机真实绝对路径
     pub path: String,
     /// 拖出去的那一项叫什么。对端共享项根的名字本机不知道（只有 id），只能由界面带下来
     /// —— 和 BC 比较位的 label 同一个理由。
     pub name: String,
+    #[serde(default)]
     pub is_dir: bool,
 }
 
@@ -107,6 +125,7 @@ impl DragStore {
         &self,
         state: &Arc<AppState>,
         req: &DragOutRequest,
+        drag_root: &Path,
     ) -> Result<DragTicket, String> {
         let req = req.clone();
         let name = req.name.clone();
@@ -120,6 +139,22 @@ impl DragStore {
             for t in expired {
                 entries.remove(&t);
             }
+        }
+
+        match req.kind {
+            DragSourceKind::ChatFile => {
+                let path = chat_file_path(&req.path)?;
+                return Ok(self.ready(vec![path], name));
+            }
+            DragSourceKind::ChatImage => {
+                let path = crate::export::prepare_drag_image(
+                    Path::new(&req.path),
+                    Some(&req.name),
+                    drag_root,
+                )?;
+                return Ok(self.ready(vec![plain_path(&path)], name));
+            }
+            DragSourceKind::Share => {}
         }
 
         match req.peer_id.clone() {
@@ -150,20 +185,25 @@ impl DragStore {
             }
             None => {
                 let path = local_share_path(state, &req.share_id, &req.path)?;
-                let ticket = Uuid::new_v4().to_string();
-                self.entries.lock().insert(
-                    ticket.clone(),
-                    Entry {
-                        at: Instant::now(),
-                        staged: Staged::Ready(vec![path]),
-                    },
-                );
-                Ok(DragTicket {
-                    ticket,
-                    name,
-                    ready: true,
-                })
+                Ok(self.ready(vec![path], name))
             }
+        }
+    }
+
+    /// 登记一张当场可拖的票据。
+    fn ready(&self, paths: Payload, name: String) -> DragTicket {
+        let ticket = Uuid::new_v4().to_string();
+        self.entries.lock().insert(
+            ticket.clone(),
+            Entry {
+                at: Instant::now(),
+                staged: Staged::Ready(paths),
+            },
+        );
+        DragTicket {
+            ticket,
+            name,
+            ready: true,
         }
     }
 
@@ -259,6 +299,25 @@ async fn wait_ready(state: &Arc<AppState>, ticket: &str) -> Result<Payload, Stri
         }
         tokio::time::sleep(Duration::from_millis(120)).await;
     }
+}
+
+/// 会话文件/目录：拖的就是本机真实路径（校验存在），保持原文件名、零拷贝。
+fn chat_file_path(raw: &str) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() {
+        return Err("文件还没有落盘，无法拖出".into());
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err("只能拖出本机上的真实文件".into());
+    }
+    let meta = std::fs::metadata(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("文件已不在本机：{}", path.display()),
+        _ => format!("路径不可访问：{e}"),
+    })?;
+    if !meta.is_file() && !meta.is_dir() {
+        return Err("只能拖出文件或文件夹".into());
+    }
+    Ok(plain_path(path))
 }
 
 /// 本机共享项的相对路径 → 磁盘上的绝对路径（越界防护与 HTTP 那侧同一套判据）。
@@ -972,11 +1031,28 @@ mod tests {
 
     fn request(peer_id: Option<&str>, path: &str) -> DragOutRequest {
         DragOutRequest {
+            kind: DragSourceKind::Share,
             peer_id: peer_id.map(|p| p.to_string()),
             share_id: "s1".into(),
             path: path.into(),
             name: "项目".into(),
             is_dir: true,
+        }
+    }
+
+    fn chat_request(
+        kind: DragSourceKind,
+        path: &Path,
+        name: &str,
+        is_dir: bool,
+    ) -> DragOutRequest {
+        DragOutRequest {
+            kind,
+            peer_id: None,
+            share_id: String::new(),
+            path: path.to_string_lossy().into_owned(),
+            name: name.into(),
+            is_dir,
         }
     }
 
@@ -1056,8 +1132,10 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.shares = vec![share];
         let state = Arc::new(AppState::new(config, root.join("config.toml")));
+        let drag_root = root.join("drag");
 
         let req = DragOutRequest {
+            kind: DragSourceKind::Share,
             peer_id: None,
             share_id: share_id.clone(),
             path: "子目录/a.txt".into(),
@@ -1066,7 +1144,7 @@ mod tests {
         };
         let ticket = state
             .drag
-            .prepare(&state, &req)
+            .prepare(&state, &req, &drag_root)
             .expect("本机共享项当场可拖");
         assert!(ticket.ready, "本机路径不需要先走目录");
         let expect = plain_path(&root.join("子目录").join("a.txt").canonicalize().unwrap());
@@ -1080,7 +1158,7 @@ mod tests {
             is_dir: true,
             ..req.clone()
         };
-        let root_ticket = state.drag.prepare(&state, &root_req).unwrap();
+        let root_ticket = state.drag.prepare(&state, &root_req, &drag_root).unwrap();
         let paths = state.drag.payload(&root_ticket.ticket).unwrap().unwrap();
         assert_eq!(paths, vec![plain_path(&root.canonicalize().unwrap())]);
 
@@ -1090,11 +1168,153 @@ mod tests {
             ..req.clone()
         };
         assert!(
-            state.drag.prepare(&state, &escape).is_err(),
+            state.drag.prepare(&state, &escape, &drag_root).is_err(),
             "共享项之外的路径必须拒绝"
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 会话文件/目录：直接拖磁盘上的真实路径（保持原文件名、零拷贝），不存在/相对路径拒绝。
+    #[test]
+    fn chat_file_and_folder_drag_real_paths_zero_copy() {
+        let root = crate::test_support::TestDir::new("drag_chat_file");
+        let file = root.join("报告.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let folder = root.join("资料夹");
+        std::fs::create_dir_all(&folder).unwrap();
+        let state = Arc::new(AppState::new(
+            crate::config::Config::default(),
+            root.join("config.toml"),
+        ));
+        let drag_root = root.join("cache").join("drag");
+
+        let file_req = chat_request(DragSourceKind::ChatFile, &file, "报告.txt", false);
+        let ticket = state
+            .drag
+            .prepare(&state, &file_req, &drag_root)
+            .expect("真实文件可拖");
+        assert!(ticket.ready);
+        let paths = state.drag.payload(&ticket.ticket).unwrap().unwrap();
+        assert_eq!(paths, vec![plain_path(&file)]);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), b"hello", "零拷贝：就是源路径");
+        assert!(!drag_root.exists(), "普通文件直拖不落缓存");
+
+        let dir_req = chat_request(DragSourceKind::ChatFile, &folder, "资料夹", true);
+        let dir_ticket = state
+            .drag
+            .prepare(&state, &dir_req, &drag_root)
+            .expect("真实目录可拖");
+        assert!(dir_ticket.ready);
+        let paths = state.drag.payload(&dir_ticket.ticket).unwrap().unwrap();
+        assert_eq!(paths, vec![plain_path(&folder)]);
+        assert!(paths[0].is_dir());
+
+        let missing = root.join("没有这个文件.txt");
+        let missing_req = chat_request(DragSourceKind::ChatFile, &missing, "没有这个文件.txt", false);
+        let err = state.drag.prepare(&state, &missing_req, &drag_root).unwrap_err();
+        assert!(err.contains("不在本机"), "{err}");
+
+        // 还没落盘 / 待接收：路径为空不能拖
+        let empty = DragOutRequest {
+            path: String::new(),
+            ..file_req.clone()
+        };
+        let err = state.drag.prepare(&state, &empty, &drag_root).unwrap_err();
+        assert!(err.contains("还没有落盘"), "{err}");
+
+        // 相对路径不是本机真实路径，拒绝
+        let relative = DragOutRequest {
+            path: "a.txt".into(),
+            ..file_req.clone()
+        };
+        let err = state.drag.prepare(&state, &relative, &drag_root).unwrap_err();
+        assert!(err.contains("真实文件"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 会话封装图片：解封装后按显示名 + 文件头里的真实扩展名落到缓存（留在盘上），
+    /// 最终文件名不带消息 id 前缀；同一条消息重复拖复用同一份。
+    #[test]
+    fn chat_image_unwraps_to_cache_with_display_name_and_real_extension() {
+        let root = crate::test_support::TestDir::new("drag_chat_image");
+        let blobs = root.join("chat-vault").join("blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        let blob = blobs.join("msg-1.bin");
+        std::fs::write(&blob, crate::envelope::encode("jpg", b"JPEG-BYTES")).unwrap();
+        let state = Arc::new(AppState::new(
+            crate::config::Config::default(),
+            root.join("config.toml"),
+        ));
+        let drag_root = root.join("cache").join("drag");
+
+        let req = chat_request(DragSourceKind::ChatImage, &blob, "图片-1.png", false);
+        let ticket = state
+            .drag
+            .prepare(&state, &req, &drag_root)
+            .expect("封装图片可拖");
+        assert!(ticket.ready);
+        let paths = state.drag.payload(&ticket.ticket).unwrap().unwrap();
+        assert_eq!(paths.len(), 1);
+        let out = &paths[0];
+        assert_ne!(out, &plain_path(&blob), "不能把封装文件原样拖出去");
+        assert!(out.starts_with(&drag_root));
+        assert_eq!(out.file_name().unwrap(), "图片-1.jpg");
+        assert_eq!(out.parent().unwrap().file_name().unwrap(), "msg-1");
+        assert_eq!(std::fs::read(out).unwrap(), b"JPEG-BYTES");
+        assert!(out.is_file(), "拖完缓存文件要留着供目标程序读取");
+
+        let again = state.drag.prepare(&state, &req, &drag_root).unwrap();
+        let again_paths = state.drag.payload(&again.ticket).unwrap().unwrap();
+        assert_eq!(again_paths, paths);
+        let count = std::fs::read_dir(out.parent().unwrap()).unwrap().count();
+        assert_eq!(count, 1, "同一条消息复用同一份缓存");
+
+        // 非图片封装（账本）与不存在的文件都拒绝，不产生缓存。
+        let ledger = blobs.join("chat.dat");
+        std::fs::write(&ledger, crate::envelope::encode("", b"CHAT-DATA")).unwrap();
+        let ledger_req = chat_request(DragSourceKind::ChatImage, &ledger, "chat.dat", false);
+        let err = state.drag.prepare(&state, &ledger_req, &drag_root).unwrap_err();
+        assert!(err.contains("图片"), "{err}");
+
+        let missing = chat_request(
+            DragSourceKind::ChatImage,
+            &blobs.join("missing.bin"),
+            "图片.png",
+            false,
+        );
+        let err = state.drag.prepare(&state, &missing, &drag_root).unwrap_err();
+        assert!(err.contains("不在本机"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 旧共享项调用不带 `kind` 仍按共享项解析；会话项用清晰可序列化的 kind 区分。
+    #[test]
+    fn drag_request_serde_keeps_legacy_share_shape_and_chat_kinds() {
+        let legacy: DragOutRequest = serde_json::from_str(
+            r#"{"peerId":null,"shareId":"s1","path":"子目录/a.txt","name":"a.txt","isDir":false}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.kind, DragSourceKind::Share);
+        assert_eq!(legacy.share_id, "s1");
+
+        let file: DragOutRequest = serde_json::from_str(
+            r#"{"kind":"chatFile","path":"C:\\tmp\\a.txt","name":"a.txt","isDir":false}"#,
+        )
+        .unwrap();
+        assert_eq!(file.kind, DragSourceKind::ChatFile);
+        assert_eq!(file.share_id, "");
+        assert!(!file.is_dir);
+
+        let image: DragOutRequest = serde_json::from_str(
+            r#"{"kind":"chatImage","path":"C:\\tmp\\m1.bin","name":"图片.png"}"#,
+        )
+        .unwrap();
+        assert_eq!(image.kind, DragSourceKind::ChatImage);
+        assert!(image.peer_id.is_none());
+        assert!(!image.is_dir);
     }
 
     /// 对端项在**没有 Tokio 运行时**的上下文里登记（同步 Tauri 命令踩过这个坑）：
@@ -1112,7 +1332,11 @@ mod tests {
         let state = Arc::new(AppState::new(config, root.join("config.toml")));
 
         let req = request(Some("device-nowhere"), "");
-        let ticket = state.drag.prepare(&state, &req).expect("登记不该失败");
+        let drag_root = root.join("drag");
+        let ticket = state
+            .drag
+            .prepare(&state, &req, &drag_root)
+            .expect("登记不该失败");
         assert!(
             matches!(state.drag.payload(&ticket.ticket), Ok(None)),
             "刚登记时票据就该是「准备中」"

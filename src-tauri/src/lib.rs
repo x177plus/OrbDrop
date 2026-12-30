@@ -5132,10 +5132,21 @@ async fn app_icon(package_name: String) -> Result<String, String> {
 #[cfg(desktop)]
 #[tauri::command]
 async fn prepare_drag_out(
+    app: AppHandle,
     req: drag::DragOutRequest,
     state: State<'_, Arc<AppState>>,
 ) -> Result<drag::DragTicket, String> {
-    state.drag.prepare(state.inner(), &req)
+    // 会话里的封装图片要解出来落一份留在缓存里的真实文件（见 `export::prepare_drag_image`）：
+    // 原生拖放交出去的是路径，目标程序可能在命令返回之后才去读它。
+    let cache = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("找不到缓存目录：{e}"))?;
+    let drag_root = cache.join("drag");
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.drag.prepare(&state, &req, &drag_root))
+        .await
+        .map_err(|e| format!("拖拽准备失败：{e}"))?
 }
 
 /// 起拖：等暂存备好后在主线程跑 OLE 拖放（阻塞到用户松手）。返回时拖放已经结束。

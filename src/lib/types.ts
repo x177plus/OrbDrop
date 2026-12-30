@@ -594,17 +594,35 @@ export interface InstalledApp {
 }
 
 /**
- * 拖拽下载的源（F-46）：本机共享项（省略 `peerId`）或对端共享项。
- * `path` 是共享项内相对路径（'' = 共享项根），`name` 是拖出去那一项的名字 ——
- * 对端共享项根的名字本机不知道（只有 id），只能由界面带下来。
+ * 拖拽下载的源（F-46）：共享项（`kind` 省略 = 共享项，兼容旧调用）或会话里的消息。
+ *
+ * - `share`：本机共享项（省略 `peerId`）或对端共享项；`path` 是共享项内相对路径
+ *   （'' = 共享项根），`name` 是拖出去那一项的名字 —— 对端共享项根的名字本机不知道
+ *   （只有 id），只能由界面带下来。
+ * - `chatFile`：会话文件消息（文件/目录）；`path` 是本机真实绝对路径，后端直接拖原路径。
+ * - `chatImage`：会话普通图片消息；`path` 是 `chat-vault/blobs/<id>.bin` 封装内容，
+ *   后端按显示名与文件头里的真实扩展名解封装到拖出缓存再交给原生拖放。
  */
-export interface DragOutSource {
-  peerId?: string;
-  shareId: string;
-  path: string;
-  name: string;
-  isDir: boolean;
-}
+export type DragOutSource =
+  | {
+      kind?: 'share';
+      peerId?: string;
+      shareId: string;
+      path: string;
+      name: string;
+      isDir: boolean;
+    }
+  | {
+      kind: 'chatFile';
+      path: string;
+      name: string;
+      isDir: boolean;
+    }
+  | {
+      kind: 'chatImage';
+      path: string;
+      name: string;
+    };
 
 /** 拖拽票据：`ready` = false 表示后端还在准备对端项（走目录，必要时先下到暂存目录）。 */
 export interface DragTicket {

@@ -21,6 +21,10 @@
     onopen,
     onlayout,
     flush = false,
+    /** 缩略图是宿主 `dragOut` 的把手（桌面会话气泡里可直接拖出这一项）。 */
+    dragHandle = false,
+    /** 可拖时的悬停提示（覆盖默认的「点一下看大图」）；空 = 用默认文案。 */
+    dragTitle = '',
     children,
   }: {
     /** 本机上那份图片的绝对路径。 */
@@ -42,6 +46,10 @@
      * 的 `.chat-bubble-media` / `.bubble.media`）。
      */
     flush?: boolean;
+    /** 缩略图是宿主 `dragOut` 的把手（桌面会话气泡里可直接拖出这一项）。 */
+    dragHandle?: boolean;
+    /** 可拖时的悬停提示（覆盖默认的「点一下看大图」）；空 = 用默认文案。 */
+    dragTitle?: string;
     /** 读不出来时画它（调用方给的是那条气泡原来的"文件图标 + 名字"样式）。 */
     children?: Snippet;
   } = $props();
@@ -151,7 +159,8 @@
       class:flush
       class:loaded
       type="button"
-      title={t('点一下看大图')}
+      data-drag-handle={dragHandle ? 'true' : undefined}
+      title={dragTitle || t('点一下看大图')}
       aria-label={t('看大图：{label}', { label: label || t('图片') })}
       onclick={onopen}
     >
@@ -170,7 +179,8 @@
       class="ip-placeholder"
       class:flush
       type="button"
-      title={t('点一下看大图')}
+      data-drag-handle={dragHandle ? 'true' : undefined}
+      title={dragTitle || t('点一下看大图')}
       aria-label={t('看大图：{label}', { label: label || t('图片') })}
       aria-busy="true"
       onclick={onopen}
