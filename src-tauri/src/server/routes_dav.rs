@@ -382,7 +382,7 @@ async fn dispatch(
             if let Err(e) = ensure_write_lock(&state.dav_locks, &share_id, &rel_path, &headers, false) {
                 Err(e)
             } else {
-                write_response(&target, req).await
+                write_response(&state, &caller, &share_id, &rel_path, &target, req).await
             }
         }
         // 共享项根是用户磁盘上的真实目录：删掉/移走/整树复制都会造成不可恢复的
@@ -395,7 +395,8 @@ async fn dispatch(
             if let Err(e) = ensure_write_lock(&state.dav_locks, &share_id, &rel_path, &headers, true) {
                 Err(e)
             } else {
-                let result = delete_response(&target, &headers).await;
+                let result =
+                    delete_response(&state, &caller, &share_id, &rel_path, &target, &headers).await;
                 if result.is_ok() {
                     state.dav_locks.remove_subtree(&share_id, &rel_path);
                 }
@@ -499,6 +500,62 @@ pub(crate) fn attribute_peer(state: &AppState, caller: &Caller, share_id: &str, 
         "dav",
         crate::share::history::ATTRIBUTION_TTL,
     );
+}
+
+/// 写入/删除路径的操作者归属：对端 = 设备 id + 当前显示名，本机回环 = 本机设备。
+/// 返回 `(actor_id, actor_name)`；回收站快照与更新记录共用这一套口径。
+pub(crate) fn caller_actor(state: &AppState, caller: &Caller) -> (String, String) {
+    match caller {
+        Caller::Peer(peer_id) => {
+            let name = state
+                .get_peer(peer_id)
+                .map(|peer| peer.name)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| peer_id.clone());
+            (peer_id.clone(), name)
+        }
+        Caller::Local => {
+            let config = state.config.lock();
+            (config.device_id.clone(), config.device_name.clone())
+        }
+    }
+}
+
+/// 快照失败统一转成 HTTP 错误；成功返回快照结果（调用方按 `moved` 决定后续动作）。
+pub(crate) fn trash_snapshot(
+    state: &AppState,
+    caller: &Caller,
+    share_id: &str,
+    rel_path: &str,
+    target: &Path,
+    op: &str,
+    peer_source: &str,
+    allow_rename: bool,
+) -> Result<crate::share::trash::SnapshotOutcome, (StatusCode, String)> {
+    let (actor_id, actor_name) = caller_actor(state, caller);
+    let source = if matches!(caller, Caller::Peer(_)) {
+        peer_source
+    } else {
+        "local"
+    };
+    crate::share::trash::snapshot_for_share(
+        state,
+        share_id,
+        rel_path,
+        target,
+        op,
+        source,
+        &actor_id,
+        &actor_name,
+        allow_rename,
+    )
+    .map_err(|e| {
+        error!(share = %share_id, path = %rel_path, error = %e, "回收站快照失败，已阻断原操作");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("回收站快照失败：{e}"),
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1486,6 +1543,10 @@ async fn check_preconditions(
 /// 留一个半截文件顶着真名。现在一律先写 `<name>.orbdrop-part`，**写成功才改名覆盖** ——
 /// 目标路径上只有两种状态：原样不动，或是整份新内容。
 async fn write_response(
+    state: &Arc<AppState>,
+    caller: &Caller,
+    share_id: &str,
+    rel_path: &str,
     target: &Path,
     req: Request<Body>,
 ) -> Result<Response, (StatusCode, String)> {
@@ -1571,8 +1632,22 @@ async fn write_response(
     }
     // Windows 上打开着的文件删不掉（改名也会被占用打扰），先放句柄再改名/清残骸。
     drop(file);
+    // 覆盖已有文件前先留快照（此时上传体已经完整落盘到 .part，只差最后一步覆盖）。
+    let mut trash_moved: Option<String> = None;
+    if existed {
+        if let crate::share::trash::SnapshotOutcome::Taken { entry_id, moved } =
+            trash_snapshot(state, caller, share_id, rel_path, target, "overwrite", "dav", true)?
+        {
+            if moved {
+                trash_moved = Some(entry_id);
+            }
+        }
+    }
     if let Err(e) = tokio::fs::rename(&part, target).await {
         let _ = tokio::fs::remove_file(&part).await;
+        if let Some(entry_id) = &trash_moved {
+            state.trash.rollback(entry_id, target);
+        }
         return Err((StatusCode::FORBIDDEN, format!("落盘失败: {e}")));
     }
 
@@ -1601,6 +1676,10 @@ async fn mkcol_response(
 }
 
 async fn delete_response(
+    state: &Arc<AppState>,
+    caller: &Caller,
+    share_id: &str,
+    rel_path: &str,
     target: &Path,
     headers: &HeaderMap,
 ) -> Result<Response, (StatusCode, String)> {
@@ -1611,6 +1690,13 @@ async fn delete_response(
         .map_err(|_| (StatusCode::NOT_FOUND, "Not found".to_string()))?;
     if crate::unsendable::is_link(&meta.file_type()) {
         return Err((StatusCode::FORBIDDEN, "不能通过 DAV 删除符号链接".into()));
+    }
+    // 破坏性删除前先留快照；回收站 I/O 异常会阻断这次删除。
+    match trash_snapshot(state, caller, share_id, rel_path, target, "delete", "dav", true)? {
+        crate::share::trash::SnapshotOutcome::Taken { moved: true, .. } => {
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        }
+        _ => {}
     }
     let result = if meta.is_dir() {
         tokio::fs::remove_dir_all(target).await
@@ -1743,6 +1829,21 @@ async fn move_response(
                 .await
                 .map_err(|e| (StatusCode::CONFLICT, format!("创建父目录失败: {e}")))?;
         }
+    }
+
+    // 覆盖已有目标前先留快照（只留被覆盖的目标，不动源）。这里用复制快照（allow_rename = false），
+    // 让下面的备份/还原逻辑保持原样；I/O 错误阻断覆盖。
+    if existed {
+        let _ = trash_snapshot(
+            state,
+            caller,
+            share_id,
+            &dest_rel,
+            &dest,
+            "overwrite",
+            "dav",
+            false,
+        )?;
     }
 
     // 覆盖时不先摧毁目标：先把它挪到同目录备份位，操作成功后再删；失败则还原。
@@ -1976,6 +2077,32 @@ mod tests {
     use super::*;
     use crate::config::ShareItem;
     use reqwest::{Client, Method as HttpMethod, StatusCode as HttpStatus};
+
+    /// 旧测试直接驱动 PUT/DELETE 处理函数：给一个不含目标共享项的临时状态，
+    /// 回收站查不到共享项会按规则跳过（不影响这些用例原本要验的写回/锁行为）。
+    async fn write_plain(
+        target: &Path,
+        req: Request<Body>,
+    ) -> Result<Response, (StatusCode, String)> {
+        let dir = crate::test_support::TestDir::new("dav_put_plain");
+        let state = Arc::new(AppState::new(
+            crate::config::test_config(),
+            dir.join("config.toml"),
+        ));
+        write_response(&state, &Caller::Local, "no-share", "x", target, req).await
+    }
+
+    async fn delete_plain(
+        target: &Path,
+        headers: &HeaderMap,
+    ) -> Result<Response, (StatusCode, String)> {
+        let dir = crate::test_support::TestDir::new("dav_del_plain");
+        let state = Arc::new(AppState::new(
+            crate::config::test_config(),
+            dir.join("config.toml"),
+        ));
+        delete_response(&state, &Caller::Local, "no-share", "x", target, headers).await
+    }
 
     fn fixture_root() -> crate::test_support::TestDir {
         let dir = crate::test_support::TestDir::new("dav_test");
@@ -2671,7 +2798,7 @@ mod tests {
         let target = root.join("hello.txt");
         let before = std::fs::read(&target).unwrap();
 
-        let err = write_response(
+        let err = write_plain(
             &target,
             put_request(Body::empty(), Some(PUT_BODY_LIMIT + 1)),
         )
@@ -2692,7 +2819,7 @@ mod tests {
 
         // 边界：正好等于上限的声明要放行（判据是 `>`，别把"等于"也一起拒了）。
         let fresh = root.join("edge.txt");
-        let resp = write_response(&fresh, put_request(Body::from("ok"), Some(PUT_BODY_LIMIT)))
+        let resp = write_plain(&fresh, put_request(Body::from("ok"), Some(PUT_BODY_LIMIT)))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
@@ -2716,7 +2843,7 @@ mod tests {
             (0..65).map(|_| Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'x'; 1 << 20])));
         let body = Body::from_stream(futures_util::stream::iter(chunks));
 
-        let err = write_response(&target, put_request(body, None))
+        let err = write_plain(&target, put_request(body, None))
             .await
             .unwrap_err();
         assert_eq!(err.0, StatusCode::PAYLOAD_TOO_LARGE);
@@ -2743,7 +2870,7 @@ mod tests {
             Ok(axum::body::Bytes::from_static(b"half of a new file")),
             Err(std::io::Error::other("对端断开")),
         ]));
-        let err = write_response(&target, put_request(body, Some(64)))
+        let err = write_plain(&target, put_request(body, Some(64)))
             .await
             .unwrap_err();
         // 与旧写法同一个状态码与文案（这条不是本次要改的行为）。
@@ -2769,7 +2896,7 @@ mod tests {
     #[tokio::test]
     async fn a_put_onto_a_directory_is_still_method_not_allowed() {
         let root = fixture_root();
-        let err = write_response(&root.join("sub"), put_request(Body::from("x"), Some(1)))
+        let err = write_plain(&root.join("sub"), put_request(Body::from("x"), Some(1)))
             .await
             .unwrap_err();
         assert_eq!(err.0, StatusCode::METHOD_NOT_ALLOWED);
@@ -2952,7 +3079,7 @@ mod tests {
         };
 
         let wrong = put(&[("if-match", "\"wrong\"".into())], b"bad write");
-        let err = write_response(&target, wrong).await.unwrap_err();
+        let err = write_plain(&target, wrong).await.unwrap_err();
         assert_eq!(err.0, StatusCode::PRECONDITION_FAILED);
         assert_eq!(std::fs::read(&target).unwrap(), b"hello world");
         assert_eq!(
@@ -2962,7 +3089,7 @@ mod tests {
         );
 
         let good = put(&[("if-match", old_etag.clone())], b"new content");
-        let resp = write_response(&target, good).await.unwrap();
+        let resp = write_plain(&target, good).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
         assert_eq!(std::fs::read(&target).unwrap(), b"new content");
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"user sentinel");
@@ -2975,18 +3102,18 @@ mod tests {
         assert!(leftovers.is_empty(), "成功落盘后不得残留临时文件: {leftovers:?}");
 
         let existing_none_match = put(&[("if-none-match", "*".into())], b"x");
-        let err = write_response(&target, existing_none_match).await.unwrap_err();
+        let err = write_plain(&target, existing_none_match).await.unwrap_err();
         assert_eq!(err.0, StatusCode::PRECONDITION_FAILED);
 
         let brand_new = root.join("brand-new.txt");
         let create = put(&[("if-none-match", "*".into())], b"fresh");
-        let resp = write_response(&brand_new, create).await.unwrap();
+        let resp = write_plain(&brand_new, create).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
         assert_eq!(std::fs::read(&brand_new).unwrap(), b"fresh");
 
         // 目录/文件级租约：PUT/DELETE/MOVE/MKCOL 共用，且互相树形冲突。
         let _lease = acquire_lease(&target).unwrap();
-        let err = delete_response(&target, &HeaderMap::new()).await.unwrap_err();
+        let err = delete_plain(&target, &HeaderMap::new()).await.unwrap_err();
         assert_eq!(err.0, StatusCode::CONFLICT);
         let err = mkcol_response(&target, &HeaderMap::new()).await.unwrap_err();
         assert_eq!(err.0, StatusCode::CONFLICT);
@@ -2994,14 +3121,14 @@ mod tests {
 
         let mut bad_headers = HeaderMap::new();
         bad_headers.insert(header::IF_MATCH, "\"bad\"".parse().unwrap());
-        let err = delete_response(&target, &bad_headers).await.unwrap_err();
+        let err = delete_plain(&target, &bad_headers).await.unwrap_err();
         assert_eq!(err.0, StatusCode::PRECONDITION_FAILED);
         assert!(target.exists());
 
         let current_etag = etag_for(&std::fs::metadata(&target).unwrap());
         let mut ok_headers = HeaderMap::new();
         ok_headers.insert(header::IF_MATCH, current_etag.parse().unwrap());
-        let resp = delete_response(&target, &ok_headers).await.unwrap();
+        let resp = delete_plain(&target, &ok_headers).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
         assert!(!target.exists());
 
@@ -3443,5 +3570,191 @@ mod tests {
         assert!(store
             .acquire("s", "a.txt", false, false, None, 60)
             .is_ok());
+    }
+
+    fn trash_list(state: &Arc<AppState>, share_id: &str, rel: Option<&str>) -> (Vec<crate::share::trash::TrashEntry>, u64, usize) {
+        let limits = crate::share::trash::TrashLimits::from_config(&state.config.lock());
+        let filter = crate::share::trash::TrashFilter {
+            share_id: Some(share_id.to_string()),
+            rel_path: rel.map(str::to_string),
+        };
+        let (entries, bytes, _) = state
+            .trash
+            .list(&filter, &limits, crate::chat::now_ms() as i64);
+        let count = entries.len();
+        (entries, bytes, count)
+    }
+
+    #[tokio::test]
+    async fn trash_snapshots_dav_put_delete_and_move_copy_overwrites() {
+        let root = fixture_root();
+        let (state, share_id) = local_state_with_share(root.clone());
+        let hello = root.join("hello.txt");
+        let old_len = std::fs::read(&hello).unwrap().len() as u64;
+
+        // PUT 覆盖已有文件：旧内容留底。
+        let resp = write_response(
+            &state,
+            &Caller::Local,
+            &share_id,
+            "hello.txt",
+            &hello,
+            put_request(Body::from("new hello"), None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        assert_eq!(std::fs::read(&hello).unwrap(), b"new hello");
+        let (entries, _, count) = trash_list(&state, &share_id, Some("hello.txt"));
+        assert_eq!(count, 1, "PUT 覆盖应留一条快照");
+        assert_eq!(entries[0].op, "overwrite");
+        assert_eq!(entries[0].size, old_len);
+        assert_eq!(entries[0].source, "local");
+
+        // DELETE：每次留底（即使刚才 overwrite 过也不会被合并）。
+        let resp = delete_response(
+            &state,
+            &Caller::Local,
+            &share_id,
+            "hello.txt",
+            &hello,
+            &HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        assert!(!hello.exists());
+        let (entries, _, count) = trash_list(&state, &share_id, Some("hello.txt"));
+        assert_eq!(count, 2);
+        assert_eq!(entries[0].op, "delete");
+        assert_eq!(entries[0].size, b"new hello".len() as u64);
+
+        // MOVE 覆盖已有目标：只留被覆盖的目标，不动源。
+        let dest = root.join("sub").join("nested.txt");
+        let before_dest = std::fs::read(&dest).unwrap();
+        let src = root.join("moved.txt");
+        std::fs::write(&src, b"source content").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::HeaderName::from_static("destination"),
+            format!("/dav/{share_id}/sub/nested.txt").parse().unwrap(),
+        );
+        let resp = move_response(
+            &state,
+            &Caller::Local,
+            &share_id,
+            "moved.txt",
+            &root,
+            &src,
+            &headers,
+            false,
+            true,
+            &state.dav_locks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"source content");
+        let (entries, _, count) = trash_list(&state, &share_id, Some("sub/nested.txt"));
+        assert_eq!(count, 1);
+        assert_eq!(entries[0].op, "overwrite");
+        assert_eq!(entries[0].size, before_dest.len() as u64);
+
+        // COPY 覆盖已有目标：同样只留被覆盖的目标。
+        let dest2 = root.join("copy-target.txt");
+        std::fs::write(&dest2, b"old copy target").unwrap();
+        let src2 = root.join("copy-src.txt");
+        std::fs::write(&src2, b"copy source").unwrap();
+        let mut headers2 = HeaderMap::new();
+        headers2.insert(
+            header::HeaderName::from_static("destination"),
+            format!("/dav/{share_id}/copy-target.txt").parse().unwrap(),
+        );
+        let resp = move_response(
+            &state,
+            &Caller::Local,
+            &share_id,
+            "copy-src.txt",
+            &root,
+            &src2,
+            &headers2,
+            true,
+            true,
+            &state.dav_locks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        assert_eq!(std::fs::read(&dest2).unwrap(), b"copy source");
+        assert!(src2.exists(), "COPY 不动源");
+        let (entries, _, count) = trash_list(&state, &share_id, Some("copy-target.txt"));
+        assert_eq!(count, 1);
+        assert_eq!(entries[0].size, b"old copy target".len() as u64);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn trash_io_error_blocks_dav_overwrite_and_delete() {
+        let root = fixture_root();
+        let (state, share_id) = local_state_with_share(root.clone());
+        let entries = state.trash.root().join("entries");
+        if entries.exists() {
+            let _ = std::fs::remove_dir_all(&entries);
+        }
+        std::fs::create_dir_all(state.trash.root()).unwrap();
+        std::fs::write(&entries, b"block").unwrap();
+        let hello = root.join("hello.txt");
+
+        let err = write_response(
+            &state,
+            &Caller::Local,
+            &share_id,
+            "hello.txt",
+            &hello,
+            put_request(Body::from("new"), None),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(std::fs::read(&hello).unwrap(), b"hello world", "快照失败不得覆盖");
+
+        let err = delete_response(
+            &state,
+            &Caller::Local,
+            &share_id,
+            "hello.txt",
+            &hello,
+            &HeaderMap::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(std::fs::read(&hello).unwrap(), b"hello world", "快照失败不得删除");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn trash_records_peer_actor_and_dav_source() {
+        let root = fixture_root();
+        let (state, share_id) = local_state_with_share(root.clone());
+        let hello = root.join("hello.txt");
+        let resp = delete_response(
+            &state,
+            &Caller::Peer("peer-9".into()),
+            &share_id,
+            "hello.txt",
+            &hello,
+            &HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        let (entries, _, count) = trash_list(&state, &share_id, Some("hello.txt"));
+        assert_eq!(count, 1);
+        assert_eq!(entries[0].actor_id, "peer-9");
+        assert_eq!(entries[0].source, "dav");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

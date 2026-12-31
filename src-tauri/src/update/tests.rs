@@ -98,9 +98,9 @@ fn verify_file_checks_hash_size_and_signature() {
 
 /// **发布脚本与客户端之间的接缝**：`scripts/release.mjs` 写出来的清单必须能被客户端解析。
 ///
-/// 这两半是分别写的（脚本在 Node 侧、解析在 Rust 侧），夹具是从发布仓 `update.json` **原样拷来**的
-/// 那一份（0.0.2 远端发布真实产出）—— 也就是**发出去的那份清单**（GitHub Release 附件与 Gitee 仓库根
-/// 是同一份文件）必须能被客户端解析、地址策略必须放行。
+/// 这两半是分别写的（脚本在 Node 侧、解析在 Rust 侧），夹具是旧版 `update.json` 原样拷来的
+/// 那一份（0.0.2 远端发布真实产出）—— 老清单（GitHub + Gitee 两条镜像）也必须能被新客户端解析、
+/// 地址策略必须放行（新客户端只对任意合法 https 镜像尝试，不按域名白名单挑）。
 /// 谁把字段名写歪了（`pubDate` ↔ `pub_date`、`windows-x86_64` ↔ `windows-x86_64-nsis`），
 /// 这里先红；不然要等到用户点「检查更新」才知道，而那时的报错只会说"清单格式不对"。
 #[test]
@@ -123,7 +123,7 @@ fn release_script_manifest_parses() {
         art.sig.is_some(),
         "桌面端产物必须带签名（没有签名客户端会拒装）"
     );
-    assert_eq!(art.mirrors.len(), 2, "两条镜像：GitHub 在前、Gitee 在后");
+    assert_eq!(art.mirrors.len(), 2, "旧版夹具两条镜像：GitHub 在前、Gitee 在后");
     for u in &art.mirrors {
         ensure_url_ok(u).expect("清单里的地址必须过地址策略（https 或环回 http）");
     }
@@ -138,8 +138,89 @@ fn release_script_manifest_parses() {
     );
 }
 
+/// 新客户端只看 GitHub 与 gh-proxy：顺序即优先级，且不再包含任何 Gitee 地址。
+#[test]
+fn manifest_endpoints_prefer_github_then_gh_proxy() {
+    assert_eq!(
+        MANIFEST_ENDPOINTS,
+        &[
+            "https://github.com/x177plus/OrbDrop/releases/latest/download/update.json",
+            "https://gh-proxy.com/https://github.com/x177plus/OrbDrop/releases/latest/download/update.json",
+        ]
+    );
+    for url in MANIFEST_ENDPOINTS {
+        ensure_url_ok(url).unwrap_or_else(|e| panic!("清单地址 {url} 必须过地址策略：{e}"));
+        assert!(
+            !url.contains("gitee.com"),
+            "新客户端清单地址不能依赖 Gitee：{url}"
+        );
+    }
+}
+
+/// 新形态清单（GitHub 版与 Gitee 过渡版）都能被客户端解析，两条 mirrors 都过地址策略。
+///
+/// 两种版本只差 mirrors 顺序：GitHub 版 `[GitHub 直链, gh-proxy]`；Gitee 过渡版
+/// `[gh-proxy, GitHub 直链]`，且不含任何 gitee.com 产物链接。
+#[test]
+fn new_style_manifests_with_gh_proxy_parse() {
+    let raw = r#"{
+      "version": "0.4.8",
+      "versionCode": 4008,
+      "notes": "…",
+      "pubDate": "2026-12-31T00:00:00Z",
+      "desktop": {
+        "windows-x86_64": {
+          "size": 1,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "sig": "sig",
+          "mirrors": [
+            "https://github.com/x177plus/OrbDrop/releases/download/v0.4.8/OrbDrop_0.4.8_windows_x64.exe",
+            "https://gh-proxy.com/https://github.com/x177plus/OrbDrop/releases/download/v0.4.8/OrbDrop_0.4.8_windows_x64.exe"
+          ]
+        }
+      },
+      "android": {
+        "universal": {
+          "size": 1,
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "mirrors": [
+            "https://gh-proxy.com/https://github.com/x177plus/OrbDrop/releases/download/v0.4.8/OrbDrop_0.4.8_android_universal.apk",
+            "https://github.com/x177plus/OrbDrop/releases/download/v0.4.8/OrbDrop_0.4.8_android_universal.apk"
+          ]
+        }
+      }
+    }"#;
+    let m: Manifest = serde_json::from_str(raw).expect("新形态清单必须能被客户端解析");
+    assert_eq!(m.version_code, 4008);
+
+    let win = m.desktop.get("windows-x86_64").expect("windows 产物");
+    assert_eq!(win.mirrors.len(), 2);
+    assert!(win.mirrors[0].starts_with("https://github.com/"));
+    assert_eq!(win.mirrors[1], format!("https://gh-proxy.com/{}", win.mirrors[0]));
+    for u in &win.mirrors {
+        ensure_url_ok(u).expect("GitHub 版 mirrors 必须过地址策略");
+    }
+
+    let apk = m.android.get("universal").expect("安卓产物");
+    assert_eq!(apk.mirrors.len(), 2);
+    assert!(apk.mirrors[0].starts_with("https://gh-proxy.com/https://github.com/"));
+    assert_eq!(
+        apk.mirrors[1],
+        apk.mirrors[0].trim_start_matches("https://gh-proxy.com/")
+    );
+    assert!(
+        apk.mirrors.iter().all(|u| !u.contains("gitee.com")),
+        "Gitee 过渡清单不能再含 gitee.com 产物链接"
+    );
+    for u in &apk.mirrors {
+        ensure_url_ok(u).expect("Gitee 过渡版 mirrors 必须过地址策略");
+    }
+}
+
 #[test]
 fn url_policy_only_allows_https_and_loopback_http() {
+    assert!(ensure_url_ok("https://gh-proxy.com/https://github.com/o/r/releases/download/v1/a.exe").is_ok());
+    // 老清单/老客户端的 Gitee 镜像仍是 https：地址策略按协议放行，不做域名白名单。
     assert!(ensure_url_ok("https://gitee.com/o/r/releases/download/v1/a.exe").is_ok());
     // 本机演练要 http（`scripts/dev-mirror.mjs`），只放行环回。
     assert!(ensure_url_ok("http://127.0.0.1:8788/update.json").is_ok());
@@ -164,6 +245,7 @@ fn version_parsing_tolerates_leading_v() {
 #[test]
 fn host_extraction() {
     assert_eq!(host_of("https://gitee.com/a/b"), "gitee.com");
+    assert_eq!(host_of("https://gh-proxy.com/https://github.com/a/b"), "gh-proxy.com");
     assert_eq!(host_of("http://127.0.0.1:8788/x"), "127.0.0.1");
     assert_eq!(host_of("不是一个地址"), "");
 }
@@ -180,7 +262,7 @@ fn host_extraction() {
 /// 跑法：`cargo test --lib update:: -- --ignored`（真机上验证自更新时按 `docs/update.md` §11 走）。
 ///
 /// **判据与客户端一致：至少一条能拿到**（客户端自己就是"第一个能解析成清单的赢"）。
-/// 不要求全部通过 —— 国内直连 github.com 时通时不通、Gitee raw 域名偶发被按 SNI 重置，
+/// 不要求全部通过 —— 国内直连 github.com 时通时不通、gh-proxy 偶发抽风，
 /// 都是网络的事，不该让这条测试变红；而信任库坏掉时**所有地址会一起死**，所以它照样抓得住。
 #[tokio::test]
 #[ignore = "要联网：离线环境必然失败，只在真的验证自更新链路时跑"]
@@ -205,7 +287,7 @@ async fn manifest_endpoints_really_load_over_https() {
         failures.join("\n  ")
     );
     if !failures.is_empty() {
-        // 只剩部分通不算失败（GitHub 时通时不通、Gitee raw 偶发被重置），但要知道是哪条、为什么。
+        // 只剩部分通不算失败（GitHub 时通时不通、gh-proxy 偶发抽风），但要知道是哪条、为什么。
         println!("这一条没能拿到（不判失败）：\n  {}", failures.join("\n  "));
     }
 }
@@ -215,26 +297,26 @@ async fn manifest_endpoints_really_load_over_https() {
 fn pref_reorder_is_a_stable_partition() {
     let urls = vec![
         "https://github.com/o/r/a.exe".to_string(),
-        "https://gitee.com/o/r/a.exe".to_string(),
+        "https://gh-proxy.com/https://github.com/o/r/a.exe".to_string(),
     ];
     let mut first = urls.clone();
-    first.retain(|u| host_of(u) == "gitee.com");
-    first.extend(urls.iter().filter(|u| host_of(u) != "gitee.com").cloned());
-    assert_eq!(first[0], "https://gitee.com/o/r/a.exe");
+    first.retain(|u| host_of(u) == "gh-proxy.com");
+    first.extend(urls.iter().filter(|u| host_of(u) != "gh-proxy.com").cloned());
+    assert_eq!(first[0], "https://gh-proxy.com/https://github.com/o/r/a.exe");
     assert_eq!(first.len(), urls.len());
 }
 
 /// 镜像偏好的有效期判定：同 host 的成功也必须能续期。
 ///
-/// 回归的是"清单已经从 Gitee 拿到了，但 24h 窗口过期后 `remember_mirror` 因为 host 没变
-/// 直接 return，下载又先试 GitHub"——语义上是"GitHub 不通就该整趟走 Gitee"，这里把
+/// 回归的是"清单已经从 gh-proxy 拿到了，但 24h 窗口过期后 `remember_mirror` 因为 host 没变
+/// 直接 return，下载又先试 GitHub"——语义上是"GitHub 不通就该整趟走 gh-proxy"，这里把
 /// 过期边界钉死。
 #[test]
 fn mirror_pref_expires_at_the_ttl_boundary() {
     let now = 1_800_000_000_000i64;
     let ttl = MIRROR_PREF_TTL.as_millis() as i64;
     let at = |age: i64| crate::config::UpdateMirror {
-        host: "gitee.com".into(),
+        host: "gh-proxy.com".into(),
         at: now - age,
     };
 

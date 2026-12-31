@@ -1,0 +1,61 @@
+<resources>
+    <string name="app_name">"OrbDrop"</string>
+    <string name="main_activity_title">"OrbDrop"</string>
+    <!-- 常駐フォアグラウンドサービスの通知（F-81）：システムにプロセスを回収されないためだけのもの。 -->
+    <string name="notif_channel_keepalive">"接続を維持"</string>
+    <string name="notif_channel_keepalive_desc">"OrbDrop をバックグラウンドでもオンラインに保ち、届いたファイルを取りこぼさないようにします。"</string>
+    <string name="notif_keepalive_title">"OrbDrop は実行中"</string>
+    <string name="notif_keepalive_text">"LAN でオンラインを維持し、いつでもファイルを受信できます。"</string>
+    <!-- メッセージ受信の通知（F-108）：上の常駐通知とは別のチャネルで、
+         システム設定でメッセージ通知だけをオフにしても「接続を維持」はそのまま動き続けます。 -->
+    <string name="notif_channel_messages">"メッセージ通知"</string>
+    <string name="notif_channel_messages_desc">"デバイスからメッセージが届いたときに通知します。オフにしても OrbDrop のバックグラウンドでのオンライン維持には影響しません。"</string>
+
+    <!-- Android プラグインから画面に表示するエラー（invoke.reject / 例外）。 -->
+    <string name="file_open_missing">"ファイルはもう存在しません：%1$s"</string>
+    <string name="file_open_is_directory">"これはフォルダです：Android にはフォルダを開ける汎用アプリがありません"</string>
+
+    <!-- 「スマートフォンに保存」（ExportFilePlugin）：受信フォルダ内の 1 ファイルをシステムのギャラリー / ダウンロードにコピーします。 -->
+    <string name="export_not_owned">"このアプリが所有するファイルのみ保存できます：%1$s"</string>
+    <string name="export_missing">"ファイルはもう存在しません：%1$s"</string>
+    <string name="export_is_directory">"これはフォルダです：「スマートフォンに保存」は 1 ファイルずつ処理します"</string>
+    <string name="export_no_output">"システムから書き込み可能な場所が提供されませんでした"</string>
+    <string name="export_publish_failed">"ファイルをギャラリーに保存できませんでした"</string>
+    <string name="export_unknown_state">"ギャラリーのプレースホルダーをクリーンアップできませんでした。保存状態は不明です：%1$s"</string>
+    <string name="export_open_failed">"システムの「保存先」ダイアログを開けません"</string>
+
+    <string name="pick_open_failed">"システムのピッカーを開けません"</string>
+    <string name="pick_cache_dir_failed">"送信の一時フォルダを作成できません：%1$s"</string>
+    <string name="pick_read_failed">"選択した項目を読み取れません：%1$s"</string>
+    <string name="pick_empty">"選択した項目は空です：%1$s"</string>
+    <string name="pick_folder_read_failed">"選択したフォルダを読み取れません：%1$s"</string>
+    <string name="pick_folder_copy_failed">"選択したフォルダから「%1$s」をコピーできません：%2$s"</string>
+    <string name="pick_folder_empty">"選択したフォルダに送信できるファイルがありません"</string>
+
+    <string name="paste_cache_dir_failed">"貼り付けの一時フォルダを作成できません：%1$s"</string>
+    <string name="paste_read_failed">"クリップボードからこの画像を読み取れません：%1$s"</string>
+    <string name="paste_empty">"クリップボードの画像は空です"</string>
+
+    <string name="settings_battery_optimization_failed">"バッテリー最適化の設定を開けません：手動で 設定 → バッテリー → アプリ起動管理 / その他のバッテリー設定 に進んでください"</string>
+    <string name="settings_autostart_failed">"システム設定ページを開けません：手動で 設定 → アプリ → OrbDrop に進み、自動起動 / 関連起動 / バックグラウンド活動を有効にしてください"</string>
+    <string name="settings_background_power_failed">"システム設定ページを開けません：手動で 設定 → バッテリー → バックグラウンド電力管理 → OrbDrop に進み、「バックグラウンド実行を許可 / バックグラウンドでの高電力消費を許可」を選択してください"</string>
+
+    <string name="store_no_handler">"このデバイスには %1$s を処理できるアプリがありません"</string>
+
+    <string name="notif_settings_failed">"通知設定を開けません：手動で 設定 → 通知とステータスバー → OrbDrop に進んでください"</string>
+
+    <string name="apps_missing_package">"パッケージ名が指定されていません"</string>
+
+    <string name="clipboard_unavailable">"このデバイスにはシステムのクリップボードサービスがありません"</string>
+
+    <!-- システム共有ターゲット（MainActivity の SEND / SEND_MULTIPLE）。 -->
+    <string name="share_target_label">"OrbDrop に送信"</string>
+    <string name="share_no_files">"送信するものがありません：画像またはファイルを共有してください"</string>
+
+    <!-- Android 端末のファイルを OrbDrop の共有アイテムとして登録する（ShareStoragePlugin）。 -->
+    <string name="share_storage_unsupported">"直接共有には Android 11 以上が必要です"</string>
+    <string name="share_storage_not_granted">"「すべてのファイルへのアクセス」が許可されていません"</string>
+    <string name="share_storage_request_failed">"「すべてのファイルへのアクセス」設定ページを開けません：手動で 設定 → アプリ → 特別なアプリのアクセス → すべてのファイルへのアクセス → OrbDrop に進んでください"</string>
+    <string name="share_storage_read_failed">"このフォルダを読み取れません：%1$s"</string>
+    <string name="share_storage_out_of_root">"このパスは共有ストレージの外にあります"</string>
+</resources>

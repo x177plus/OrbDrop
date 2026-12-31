@@ -3,7 +3,15 @@
  *
  * 为什么单独抽一层：`release.mjs` 与 `dev-mirror.mjs` 必须读**同一份** `release.local.json`
  * （仓库根路径、镜像台地址前缀要对得上），各写一份迟早会漂；而 `update.json` 里的
- * `mirrors` 顺序（GitHub 前、Gitee 后）与 `versionCode` 算法也都是两处共用的契约。
+ * `mirrors` 顺序与 `versionCode` 算法也都是两处共用的契约。
+ *
+ * 镜像契约（0.4.8 起）：
+ *  - 新客户端清单只依赖 GitHub 直链与 gh-proxy 代理（`GH_PROXY_PREFIX` + GitHub 直链）；
+ *  - GitHub 版清单 mirrors = `[GitHub 直链, gh-proxy]`（写入 master 根 update.json + GitHub Release 附件）；
+ *  - Gitee 过渡版 mirrors = `[gh-proxy, GitHub 直链]`（写入 Gitee 快照分支根 update.json +
+ *    Gitee Release 唯一附件），给 0.4.7 及更早客户端用，不含任何 gitee.com 产物链接；
+ *  - `--local` 演练用镜像台的 `/gh/**` 与 `/proxy/**`（映射到仓库根），**不是**真实的
+ *    `gh-proxy.com` 地址。
  */
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -21,6 +29,15 @@ export const PACKAGE_JSON = path.join(ROOT, "package.json");
 
 /** 安卓 versionCode 上限（Google Play 的硬限制，Tauri 也照这个卡）。 */
 export const MAX_VERSION_CODE = 2_100_000_000;
+
+/**
+ * gh-proxy 代理前缀：gh-proxy 链接 = 前缀 + 原始 GitHub 直链，
+ * 形如 `https://gh-proxy.com/https://github.com/<owner>/<repo>/releases/download/<tag>/<file>`。
+ */
+export const GH_PROXY_PREFIX = "https://gh-proxy.com/";
+
+/** 给 GitHub 直链套上 gh-proxy 代理。 */
+export const ghProxyUrl = (url) => `${GH_PROXY_PREFIX}${url}`;
 
 export const log = (s = "") => process.stdout.write(`${s}\n`);
 export const step = (s) => log(`\n▶ ${s}`);
@@ -132,9 +149,9 @@ function deepMerge(base, patch) {
 
 const DEFAULTS = {
   // owner/repo 必须与客户端**编译期常量**一致（src-tauri/src/update/mod.rs 的 MANIFEST_ENDPOINTS：
-  // github.com/.../releases/latest/download/update.json、gitee.com/.../releases/download/latest/update.json、
-  // gitee.com/.../raw/master/update.json），否则清单与资产 URL 会指到别的仓库，客户端读不到。
-  // 配置里显式写了就以配置为准（写空字符串也能覆盖默认值）。
+  // github.com/.../releases/latest/download/update.json 与 gh-proxy.com/https://github.com/...
+  // 代理；gitee.com/... 只保留过渡清单 update.json，给 0.4.7 及更早客户端），否则清单与资产
+  // URL 会指到别的仓库，客户端读不到。配置里显式写了就以配置为准（写空字符串也能覆盖默认值）。
   github: { owner: "x177plus", repo: "OrbDrop", remote: "github", tokenEnv: "GITHUB_TOKEN" },
   gitee: {
     owner: "x177plus",
@@ -144,6 +161,8 @@ const DEFAULTS = {
     manifestBranch: "master",
     // Gitee 不承载开发历史：master 由本地 mirrorBranch 的整树快照推上去（见 docs/update.md §19）。
     // 快照提交统一用这个身份创建，避免把本机全局的 liujunjie 带进 Gitee。
+    // Gitee 只做过渡：快照分支根 update.json（raw 兜底）与只含 update.json 的 Release，
+    // 给 0.4.7 及更早客户端读清单；安装包不再上传 Gitee（见 docs/update.md §21）。
     mirrorBranch: "gitee-mirror",
     mirrorAuthorName: "x177plus",
     mirrorAuthorEmail: "x177plus@users.noreply.github.com",
@@ -223,34 +242,77 @@ export const ASSET_NAMES = { manifest: "update.json" };
 export const tagOf = (cfg, version) => `${cfg.tagPrefix}${version}`;
 
 /**
- * 清单里的 mirrors：**GitHub 在前、Gitee 在后**（客户端先试 GitHub，超时/太慢再切 Gitee）。
- * 本机演练时换成镜像台地址：`/gh/**` 与 `/gitee/**` 分别映射到仓库根目录，所以
- * `assets/v{ver}/OrbDrop_<ver>_windows_x64.exe` 在这里就是
- * `<base>/gh/assets/v{ver}/OrbDrop_<ver>_windows_x64.exe`。
+ * 清单里的 mirrors（顺序 = 客户端优先级）。
+ *
+ * - `variant = "github"`（默认）：GitHub 版 `[GitHub 直链, gh-proxy 代理]`；
+ * - `variant = "gitee"`：Gitee 过渡版 `[gh-proxy 代理, GitHub 直链]`（不含任何 gitee.com 产物链接）；
+ * - `local = true`：本机演练用镜像台 `/gh/**` 与 `/proxy/**`（都映射到仓库根目录，不是真实
+ *   gh-proxy 地址），顺序随 variant 反转：
+ *   `<base>/gh/assets/v{ver}/<file>` / `<base>/proxy/assets/v{ver}/<file>`。
  */
-export function mirrorsFor(cfg, version, file, { local = false } = {}) {
+export function mirrorsFor(cfg, version, file, { local = false, variant = "github" } = {}) {
+  if (variant !== "github" && variant !== "gitee") {
+    throw new Error(`未知的清单形式：${variant}`);
+  }
   const tag = tagOf(cfg, version);
+  let urls;
   if (local) {
     const base = String(cfg.localMirrorBase).replace(/\/+$/, "");
-    return [`${base}/gh/assets/${tag}/${file}`, `${base}/gitee/assets/${tag}/${file}`];
+    urls = [`${base}/gh/assets/${tag}/${file}`, `${base}/proxy/assets/${tag}/${file}`];
+  } else {
+    const direct = `https://github.com/${cfg.github.owner}/${cfg.github.repo}/releases/download/${tag}/${file}`;
+    urls = [direct, ghProxyUrl(direct)];
   }
-  return [
-    `https://github.com/${cfg.github.owner}/${cfg.github.repo}/releases/download/${tag}/${file}`,
-    `https://gitee.com/${cfg.gitee.owner}/${cfg.gitee.repo}/releases/download/${tag}/${file}`,
-  ];
+  return variant === "gitee" ? [...urls].reverse() : urls;
 }
 
 /**
- * 客户端的清单地址是**编译期常量**（不进清单），所以发布侧必须把这些地方都放上 update.json：
- *  - GitHub：本次 Release 的附件（`latest/download` 别名要求该 Release 不是 prerelease/draft）
- *  - Gitee：本次 Release 的附件（`latest` 别名；客户端优先读它，见 docs/update.md §4）
- *  - Gitee：本仓分支（master）上的仓库文件（raw 直出，最后兜底）
+ * 生成两份清单：**除 mirrors 顺序外完全一致**。
+ *
+ * - `github`：写入 master 根 `update.json`，并作为 GitHub Release 附件（新客户端清单）；
+ * - `gitee`：写入 Gitee 快照分支根 `update.json`（raw 兜底），并作为 Gitee Release 唯一附件
+ *   （0.4.7 及更早客户端的过渡清单；gh-proxy 在前，无 gitee.com 产物链接）。
+ *
+ * `products` 顺序决定清单里的键顺序：
+ * `[{ group: "desktop" | "android", key, name, size, sha256, sig? }]`。
  */
-export function manifestUrls(cfg) {
+export function buildManifestPair(cfg, { version, versionCode, notes, pubDate, products, local = false }) {
+  const make = (variant) => {
+    const desktop = {};
+    const android = {};
+    for (const product of products) {
+      const table = product.group === "desktop" ? desktop : product.group === "android" ? android : null;
+      if (!table) throw new Error(`未知的产物分组：${product.group}`);
+      const entry = { size: product.size, sha256: product.sha256 };
+      if (product.sig) entry.sig = product.sig;
+      entry.mirrors = mirrorsFor(cfg, version, product.name, { local, variant });
+      table[product.key] = entry;
+    }
+    return { version, versionCode, notes, pubDate, desktop, android };
+  };
+  return { github: make("github"), gitee: make("gitee") };
+}
+
+/**
+ * 发布侧必须放上 update.json 的全部地址及各自应是的清单形态：
+ *  - GitHub 直连 + gh-proxy 代理：GitHub 版清单（新客户端编译期常量，见 update/mod.rs）；
+ *  - Gitee Release 附件 + 快照分支根（raw）：Gitee 过渡版清单（0.4.7 及更早客户端的兜底）。
+ */
+export function manifestEndpoints(cfg) {
+  const githubUrl = `https://github.com/${cfg.github.owner}/${cfg.github.repo}/releases/latest/download/${ASSET_NAMES.manifest}`;
   return [
-    `https://github.com/${cfg.github.owner}/${cfg.github.repo}/releases/latest/download/${ASSET_NAMES.manifest}`,
-    `https://gitee.com/${cfg.gitee.owner}/${cfg.gitee.repo}/releases/download/latest/${ASSET_NAMES.manifest}`,
-    `https://gitee.com/${cfg.gitee.owner}/${cfg.gitee.repo}/raw/${cfg.gitee.manifestBranch}/${ASSET_NAMES.manifest}`,
+    { url: githubUrl, variant: "github", label: "GitHub 版清单（GitHub 直连）" },
+    { url: ghProxyUrl(githubUrl), variant: "github", label: "GitHub 版清单（gh-proxy）" },
+    {
+      url: `https://gitee.com/${cfg.gitee.owner}/${cfg.gitee.repo}/releases/download/latest/${ASSET_NAMES.manifest}`,
+      variant: "gitee",
+      label: "Gitee 过渡清单（Release 附件）",
+    },
+    {
+      url: `https://gitee.com/${cfg.gitee.owner}/${cfg.gitee.repo}/raw/${cfg.gitee.manifestBranch}/${ASSET_NAMES.manifest}`,
+      variant: "gitee",
+      label: "Gitee 过渡清单（raw 兜底）",
+    },
   ];
 }
 

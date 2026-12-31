@@ -1,0 +1,22 @@
+{
+  "tray.open": "Apri pannello",
+  "tray.copy_address": "Copia indirizzo",
+  "tray.open_inbox": "Cartella di ricezione",
+  "tray.check_update": "Controlla aggiornamenti",
+  "tray.status": "Stato",
+  "tray.online": "Online",
+  "tray.offline": "Offline",
+  "tray.quit": "Esci",
+  "tray.tooltip.online": "OrbDrop · Online",
+  "tray.tooltip.offline": "OrbDrop · Offline (invisibile in LAN)",
+  "tray.tip.copied": "OrbDrop · Copiato {value}",
+  "tray.tip.copy_failed": "OrbDrop · Copia non riuscita",
+  "tray.tip.open_inbox_failed": "OrbDrop · Impossibile aprire la cartella di ricezione",
+  "tray.tip.update_uptodate": "OrbDrop · Sei alla versione più recente",
+  "tray.tip.update_available": "OrbDrop · Nuova versione {value} disponibile",
+  "tray.tip.update_failed": "OrbDrop · Controllo aggiornamenti non riuscito",
+  "tray.tip.update_checking": "OrbDrop · Controllo aggiornamenti…",
+  "notify.image": "[Immagine]",
+  "notify.group": "Chat di gruppo",
+  "group_notification_body": "{who}: {body}"
+}

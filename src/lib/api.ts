@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { ShareItem, SharePeerGrant, AppSettings, PeerDevice, PeerShareItem, TreeEntry, PushInvite, PushBatch, BcTarget, BcStatus, DragOutSource, DragTicket, FsDrive, FsListing, LocalPick, PickerFavorite, PickedFile, InstalledApp, ChatFileMsg, ChatQuote, ChatSnapshot, ChatExportResult, InboxEntry, InboxChild, SavedFile, RelayTraffic, UpdateState, KeepAliveState, OpenedPage, NotifyState, LocalSendStatus, ShortcutStatus, FirewallStatus, AndroidShareState, AndroidShareRoot, AndroidShareListing, ShareUpdateEntry, StickerItem, StickerSearch, StickerSync, StickerFetch, StickerAddInput, BlockedPeer } from './types';
+import type { ShareItem, SharePeerGrant, AppSettings, PeerDevice, PeerShareItem, TreeEntry, PushInvite, PushBatch, BcTarget, BcStatus, DragOutSource, DragTicket, FsDrive, FsListing, LocalPick, PickerFavorite, PickedFile, InstalledApp, ChatFileMsg, ChatQuote, ChatSnapshot, ChatExportResult, InboxEntry, InboxChild, SavedFile, RelayTraffic, UpdateState, KeepAliveState, OpenedPage, NotifyState, LocalSendStatus, ShortcutStatus, FirewallStatus, AndroidShareState, AndroidShareRoot, AndroidShareListing, ShareUpdateEntry, StickerItem, StickerSearch, StickerSync, StickerFetch, StickerAddInput, BlockedPeer, ShareTrashList, ShareTrashProbe, ShareTrashRestoreOutcome } from './types';
 import type { ScreenMetrics, ScreenRect } from './orbLayout';
 import type { TrayCardPayload } from './traySummary';
 import type { DeviceShareChange } from './shareAccess';
@@ -1129,6 +1129,50 @@ export function writebackPeerFile(
     shareName: shareName ?? null,
     force,
   });
+}
+
+/** 读取共享项回收站（只在本机；`shareId` / `relPath` 可选过滤）。 */
+export function listShareTrash(shareId?: string | null, relPath?: string | null): Promise<ShareTrashList> {
+  return invoke<ShareTrashList>('share_trash_list', {
+    shareId: shareId ?? null,
+    relPath: relPath ?? null,
+  });
+}
+
+/** 本机删除前的回收站探测：大小、是否放得下、是否会留快照。 */
+export function probeShareTrash(shareId: string, pathInShare: string): Promise<ShareTrashProbe> {
+  return invoke<ShareTrashProbe>('share_trash_probe', {
+    shareId,
+    pathInShare,
+  });
+}
+
+/** 恢复一条回收站快照到原位置；原位置冲突时返回 `{status:'conflict'}`，确认后带 `overwrite=true` 重试。 */
+export function restoreShareTrash(id: string, overwrite = false): Promise<ShareTrashRestoreOutcome> {
+  return invoke<ShareTrashRestoreOutcome>('share_trash_restore', {
+    id,
+    overwrite,
+  });
+}
+
+/** 删除回收站里的一条快照。 */
+export function deleteShareTrash(id: string): Promise<void> {
+  return invoke('share_trash_delete', { id });
+}
+
+/** 清空回收站（不传 shareId 清全部；传则只清该共享项）。 */
+export function clearShareTrash(shareId?: string | null): Promise<number> {
+  return invoke('share_trash_clear', { shareId: shareId ?? null });
+}
+
+/** 「另存为」：把快照内容复制到目标路径（文件给完整文件路径；目录给目标父目录），保留条目。 */
+export function exportShareTrash(id: string, dest: string): Promise<string> {
+  return invoke('share_trash_export', { id, dest });
+}
+
+/** 移动端「另存到手机」：把目录快照打包成数据目录下的 ZIP，返回该 ZIP 路径。 */
+export function exportShareTrashZip(id: string): Promise<string> {
+  return invoke('share_trash_export_zip', { id });
 }
 
 /** 读取共享项更新记录。`peerId = null` 读本机共享项；否则向共享项设备查询。 */

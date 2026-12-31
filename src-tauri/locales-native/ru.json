@@ -1,0 +1,22 @@
+{
+  "tray.open": "Открыть панель",
+  "tray.copy_address": "Копировать адрес",
+  "tray.open_inbox": "Папка входящих",
+  "tray.check_update": "Проверить обновления",
+  "tray.status": "Статус",
+  "tray.online": "В сети",
+  "tray.offline": "Не в сети",
+  "tray.quit": "Выход",
+  "tray.tooltip.online": "OrbDrop · В сети",
+  "tray.tooltip.offline": "OrbDrop · Не в сети (скрыто в локальной сети)",
+  "tray.tip.copied": "OrbDrop · Скопировано: {value}",
+  "tray.tip.copy_failed": "OrbDrop · Не удалось скопировать",
+  "tray.tip.open_inbox_failed": "OrbDrop · Не удалось открыть папку входящих",
+  "tray.tip.update_uptodate": "OrbDrop · Установлена последняя версия",
+  "tray.tip.update_available": "OrbDrop · Доступна версия {value}",
+  "tray.tip.update_failed": "OrbDrop · Не удалось проверить обновления",
+  "tray.tip.update_checking": "OrbDrop · Проверка обновлений…",
+  "notify.image": "[Изображение]",
+  "notify.group": "Групповой чат",
+  "group_notification_body": "{who}: {body}"
+}

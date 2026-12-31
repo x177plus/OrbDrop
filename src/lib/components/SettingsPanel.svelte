@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
-  import { wipeCredentials, relayTraffic, setLanguage } from '$lib/api';
+  import { clearShareTrash, listShareTrash, wipeCredentials, relayTraffic, setLanguage } from '$lib/api';
   import { t, setLanguagePreference, adoptLanguagePreference, normalizePreference, type Locale } from '$lib/i18n.svelte';
   import Hint from '$lib/components/Hint.svelte';
   import LanguageSelect from '$lib/components/LanguageSelect.svelte';
@@ -75,6 +75,7 @@
     onToast,
     onOpenBlockedDevices,
     onOpenClipboardSync,
+    onOpenShareTrash,
   }: {
     open?: boolean;
     embedded?: boolean;
@@ -82,6 +83,8 @@
     onToast: (msg: string) => void;
     onOpenBlockedDevices: () => void;
     onOpenClipboardSync?: () => void;
+    /** 打开全局「共享项回收站」弹窗（设置节里的「查看全部…」）。 */
+    onOpenShareTrash?: () => void;
   } = $props();
 
   // Local form state
@@ -176,6 +179,16 @@
   let transferWorkers = $state(4);
   /** 大文件的分块大小（MB，后端 `AppSettings.transferBlockMb`，默认 4，取值域 1..=32）。 */
   let transferBlockMb = $state(4);
+  /** 共享项回收站设置（后端 `AppSettings.shareTrash*`）。 */
+  // 容量默认值与后端 `default_share_trash_max_mb()` 一致：Android 256 MB，其余 1024 MB。
+  const defaultShareTrashMaxMb = () => (platform().os === 'android' ? 256 : 1024);
+  let shareTrashEnabled = $state(true);
+  let shareTrashMaxMb = $state(defaultShareTrashMaxMb());
+  let shareTrashMaxEntries = $state(200);
+  let shareTrashRetentionDays = $state(7);
+  let trashUsage = $state<{ count: number; bytes: number; maxBytes: number; maxEntries: number } | null>(null);
+  let trashClearing = $state(false);
+  let trashClearArmed = $state(false);
   let bcExePath = $state('');
   /** 是否显示悬浮窗：false = 纯托盘模式（启动/收起时隐藏主窗口到托盘，不渲染悬浮球/卡片）。 */
   let showOrb = $state(true);
@@ -340,6 +353,35 @@
     }
   }
 
+  async function refreshTrashUsage() {
+    try {
+      const res = await listShareTrash();
+      trashUsage = {
+        count: res.totalCount,
+        bytes: res.totalBytes,
+        maxBytes: res.maxBytes,
+        maxEntries: res.maxEntries,
+      };
+    } catch (e) {
+      console.error('Load share trash usage failed:', e);
+    }
+  }
+
+  async function clearTrashNow() {
+    trashClearing = true;
+    try {
+      const n = await clearShareTrash(null);
+      trashClearArmed = false;
+      onToast(n > 0 ? t('已清空 {n} 条快照', { n }) : t('回收站已经是空的'));
+      await refreshTrashUsage();
+    } catch (e: any) {
+      console.error('Clear share trash failed:', e);
+      onToast(t('清空失败：{error}', { error: String(e) }));
+    } finally {
+      trashClearing = false;
+    }
+  }
+
   async function wipeNow() {
     wiping = true;
     try {
@@ -414,6 +456,10 @@
     bcExePath = s.bcExePath ?? '';
     showOrb = s.showOrb !== false;
     orbShape = s.orbShape;
+    shareTrashEnabled = s.shareTrashEnabled !== false;
+    shareTrashMaxMb = s.shareTrashMaxMb ?? defaultShareTrashMaxMb();
+    shareTrashMaxEntries = s.shareTrashMaxEntries ?? 200;
+    shareTrashRetentionDays = s.shareTrashRetentionDays ?? 7;
   }
 
   /**
@@ -444,6 +490,7 @@
     if (!open) return;
     void reloadForm();
     void loadDevices().catch(console.error);
+    void refreshTrashUsage();
   });
 
   /**
@@ -574,6 +621,10 @@
       bcExePath,
       showOrb,
       orbShape,
+      shareTrashEnabled,
+      shareTrashMaxMb,
+      shareTrashMaxEntries,
+      shareTrashRetentionDays,
     };
   }
 
@@ -604,6 +655,7 @@
         }
       }
       saveState = 'idle';
+      void refreshTrashUsage();
     } catch (e: any) {
       failed = true;
       saveState = 'error';
@@ -981,6 +1033,118 @@
         </label>
       </div>
     </div>
+    </div>
+    </div>
+    <div class="ua-set-sec">
+    <div class="ua-set-head" use:stickyHead>{t('共享项回收站')}</div>
+    <div class="ua-set-card">
+    <div class="field">
+      <label for="setShareTrashEnabled">{t('启用共享项回收站')}<Hint>
+        {t('开启后，共享项里的旧内容在 WebDAV 覆盖/删除/MOVE/COPY、上传覆盖已有文件、共享树删除前会在本机留一份快照（只存在本机，不上传、不同步，对端不可见）。在资源管理器里直接改删共享目录、新建文件、移除共享项都不留快照。')}
+      </Hint></label>
+      <div class="field-toggle">
+        <span style="font-size:var(--fs-sm); color:var(--muted);">{t('覆盖或删除前保留旧内容快照')}</span>
+        <label class="switch">
+          <input
+            id="setShareTrashEnabled"
+            type="checkbox"
+            aria-label={t('启用共享项回收站')}
+            checked={shareTrashEnabled}
+            onchange={(e: Event) => {
+              shareTrashEnabled = (e.currentTarget as HTMLInputElement).checked;
+              scheduleSave();
+            }}
+          />
+          <span class="track"></span>
+        </label>
+      </div>
+    </div>
+    <div class="field">
+      <label for="setShareTrashMaxMb">{t('容量上限')}</label>
+      <span class="ua-field-desc">{t('超过上限时按最旧优先淘汰；单条大于上限时跳过快照并放行原操作')}</span>
+      <select
+        class="input"
+        id="setShareTrashMaxMb"
+        value={shareTrashMaxMb}
+        onchange={(e: Event) => {
+          shareTrashMaxMb = Number((e.currentTarget as HTMLSelectElement).value);
+          scheduleSave();
+        }}
+      >
+        {#each [...new Set([256, 512, 1024, 2048, 5120, shareTrashMaxMb])].sort((a, b) => a - b) as mb}
+          <option value={mb}>{t('{n} MB', { n: mb })}</option>
+        {/each}
+      </select>
+    </div>
+    <div class="field">
+      <label for="setShareTrashMaxEntries">{t('最大条数')}</label>
+      <span class="ua-field-desc">{t('一个被覆盖/删除的文件或一整棵目录树算 1 条')}</span>
+      <select
+        class="input"
+        id="setShareTrashMaxEntries"
+        value={shareTrashMaxEntries}
+        onchange={(e: Event) => {
+          shareTrashMaxEntries = Number((e.currentTarget as HTMLSelectElement).value);
+          scheduleSave();
+        }}
+      >
+        {#each [...new Set([50, 100, 200, 500, shareTrashMaxEntries])].sort((a, b) => a - b) as n}
+          <option value={n}>{t('{n} 条', { n })}</option>
+        {/each}
+      </select>
+    </div>
+    <div class="field">
+      <label for="setShareTrashRetentionDays">{t('保留天数')}</label>
+      <span class="ua-field-desc">{t('过期条目在启动、新增快照或打开回收站时惰性清理')}</span>
+      <select
+        class="input"
+        id="setShareTrashRetentionDays"
+        value={shareTrashRetentionDays}
+        onchange={(e: Event) => {
+          shareTrashRetentionDays = Number((e.currentTarget as HTMLSelectElement).value);
+          scheduleSave();
+        }}
+      >
+        {#each [...new Set([1, 7, 30, 0, shareTrashRetentionDays])].sort((a, b) => a - b) as d}
+          <option value={d}>{d === 0 ? t('永久（仅受容量/条数限制）') : t('{n} 天', { n: d })}</option>
+        {/each}
+      </select>
+    </div>
+    <!-- svelte-ignore a11y_label_has_associated_control -->
+    <div class="field">
+      <div class="field-main">
+        <label>{t('当前占用')}</label>
+        <span class="ua-field-desc">
+          {#if trashUsage}
+            {t('{count} 项 · {used} / 上限 {max}（最多 {entries} 条）', {
+              count: trashUsage.count,
+              used: formatFileSize(trashUsage.bytes),
+              max: formatFileSize(trashUsage.maxBytes),
+              entries: trashUsage.maxEntries,
+            })}
+          {:else}
+            {t('正在读取占用…')}
+          {/if}
+        </span>
+      </div>
+      <div class="field-side">
+        <button class="btn btn-secondary btn-sm" type="button" onclick={() => onOpenShareTrash?.()}>{t('查看全部…')}</button>
+        {#if !trashClearArmed}
+          <button class="btn btn-danger btn-sm" type="button" disabled={trashClearing || !trashUsage?.count} onclick={() => (trashClearArmed = true)}>{t('清空全部')}</button>
+        {/if}
+      </div>
+    </div>
+    {#if trashClearArmed}
+      <div class="field">
+        <div class="field-main">
+          <span class="ua-field-desc">{t('清空全部快照后无法恢复，原位置的文件不受影响。')}</span>
+        </div>
+        <div class="field-side">
+          <button class="btn btn-ghost btn-sm" type="button" onclick={() => (trashClearArmed = false)} disabled={trashClearing}>{t('取消')}</button>
+          <button class="btn btn-danger btn-sm" type="button" onclick={() => void clearTrashNow()} disabled={trashClearing}>{trashClearing ? t('清空中…') : t('确认清空')}</button>
+        </div>
+      </div>
+    {/if}
     </div>
     </div>
     <div class="ua-set-sec">

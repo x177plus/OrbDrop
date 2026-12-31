@@ -165,10 +165,21 @@ pub async fn delete_entry_handler(
     })?;
     let rel_path = params.get("path").map(|s| s.as_str()).unwrap_or("");
     let rel_path = crate::server::normalized_share_path(rel_path);
+    delete_entry_impl(&state, &caller, share_id, &rel_path).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /entry` 的实现（handler 解参数，测试直接驱动这一段）。
+pub(crate) async fn delete_entry_impl(
+    state: &Arc<AppState>,
+    caller: &Caller,
+    share_id: &str,
+    rel_path: &str,
+) -> Result<(), (StatusCode, String)> {
     if rel_path.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "不能删除共享项根".into()));
     }
-    if !crate::server::safe_relative_share_path(&rel_path) {
+    if !crate::server::safe_relative_share_path(rel_path) {
         return Err((StatusCode::FORBIDDEN, "Path access denied".into()));
     }
 
@@ -178,7 +189,7 @@ pub async fn delete_entry_handler(
         config
             .shares
             .iter()
-            .find(|s| s.id == *share_id && caller.sees_share(&state, s))
+            .find(|s| s.id == share_id && caller.sees_share(state, s))
             .cloned()
             .ok_or_else(|| {
                 (
@@ -187,13 +198,13 @@ pub async fn delete_entry_handler(
                 )
             })?
     };
-    let Some(access) = caller.access_to(&state, &share) else {
+    let Some(access) = caller.access_to(state, &share) else {
         return Err((
             StatusCode::NOT_FOUND,
             format!("Share '{share_id}' not found"),
         ));
     };
-    if !crate::server::share_rel_path_visible(&rel_path, access.include_hidden) {
+    if !crate::server::share_rel_path_visible(rel_path, access.include_hidden) {
         return Err((StatusCode::NOT_FOUND, "路径不存在".to_string()));
     }
     if !access.allow_write_back {
@@ -207,7 +218,7 @@ pub async fn delete_entry_handler(
             "无法解析共享项根目录".to_string(),
         )
     })?;
-    let target = root.join(&rel_path);
+    let target = root.join(rel_path);
     // 只 canonicalize **父目录**：目标本身若是符号链接（甚至指向共享根外），删除它的
     // 语义是删链接本身、不跟随目标；旧写法 canonicalize 目标会把这种坏链接判 403，
     // 导致远程永远清不掉它。父目录必须在共享根内，仍能挡住 `link/../outside` 一类逃逸。
@@ -230,7 +241,16 @@ pub async fn delete_entry_handler(
         .map_err(|e| (StatusCode::NOT_FOUND, format!("读取元数据失败: {e}")))?;
     let is_dir = meta.is_dir();
 
-    crate::server::routes_dav::attribute_peer(&state, &caller, share_id, &rel_path);
+    crate::server::routes_dav::attribute_peer(state, caller, share_id, rel_path);
+    // 破坏性删除前先留快照（对端 `delete` 来源）；回收站 I/O 异常会阻断这次删除。
+    match crate::server::routes_dav::trash_snapshot(
+        state, caller, share_id, rel_path, &target, "delete", "delete", true,
+    )? {
+        crate::share::trash::SnapshotOutcome::Taken { moved: true, .. } => {
+            return Ok(());
+        }
+        _ => {}
+    }
     let removed = if is_dir {
         tokio::fs::remove_dir_all(&target).await
     } else {
@@ -242,7 +262,7 @@ pub async fn delete_entry_handler(
         }
     };
     removed.map_err(|e| (StatusCode::FORBIDDEN, format!("删除失败: {e}")))?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -627,5 +647,81 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn delete_entry_snapshots_removed_files_and_dirs_to_trash() {
+        let dir = crate::test_support::TestDir::new("delete_trash_test");
+        let share_root = dir.join("share");
+        std::fs::create_dir_all(share_root.join("sub")).unwrap();
+        std::fs::write(share_root.join("a.txt"), b"content").unwrap();
+        std::fs::write(share_root.join("sub").join("inner.txt"), b"inner").unwrap();
+
+        let mut config = crate::config::test_config();
+        let share = ShareItem::new(share_root.clone());
+        let share_id = share.id.clone();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+
+        delete_entry_impl(&state, &Caller::Local, &share_id, "a.txt")
+            .await
+            .unwrap();
+        assert!(!share_root.join("a.txt").exists());
+        delete_entry_impl(&state, &Caller::Local, &share_id, "sub")
+            .await
+            .unwrap();
+        assert!(!share_root.join("sub").exists());
+
+        let limits = crate::share::trash::TrashLimits::from_config(&state.config.lock());
+        let filter = crate::share::trash::TrashFilter {
+            share_id: Some(share_id.clone()),
+            rel_path: None,
+        };
+        let (entries, bytes, count) = state
+            .trash
+            .list(&filter, &limits, crate::chat::now_ms() as i64);
+        assert_eq!(count, 2, "文件与目录各算 1 条");
+        assert_eq!(bytes, 12, "目录内部文件字节计入总容量");
+        assert!(entries
+            .iter()
+            .any(|e| e.rel_path == "a.txt" && !e.is_dir && e.op == "delete"));
+        assert!(entries
+            .iter()
+            .any(|e| e.rel_path == "sub" && e.is_dir && e.file_count == 1));
+    }
+
+    #[tokio::test]
+    async fn peer_delete_entry_snapshots_with_delete_source_and_actor() {
+        let dir = crate::test_support::TestDir::new("peer_delete_trash_test");
+        let share_root = dir.join("share");
+        std::fs::create_dir_all(&share_root).unwrap();
+        std::fs::write(share_root.join("remote.txt"), b"remote content").unwrap();
+
+        let mut config = crate::config::test_config();
+        let mut share = ShareItem::new(share_root.clone());
+        share.broadcast_enabled = true;
+        let share_id = share.id.clone();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        state.ws.register("peer-del", tx);
+
+        delete_entry_impl(&state, &Caller::Peer("peer-del".into()), &share_id, "remote.txt")
+            .await
+            .unwrap();
+        assert!(!share_root.join("remote.txt").exists());
+        let limits = crate::share::trash::TrashLimits::from_config(&state.config.lock());
+        let filter = crate::share::trash::TrashFilter {
+            share_id: Some(share_id.clone()),
+            rel_path: Some("remote.txt".into()),
+        };
+        let (entries, _, _) = state
+            .trash
+            .list(&filter, &limits, crate::chat::now_ms() as i64);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].op, "delete");
+        assert_eq!(entries[0].source, "delete");
+        assert_eq!(entries[0].actor_id, "peer-del");
+        assert_eq!(entries[0].size, b"remote content".len() as u64);
     }
 }

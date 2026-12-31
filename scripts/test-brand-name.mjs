@@ -62,6 +62,15 @@ try {
     'Android 中文 main_activity_title = OrbDrop 遨桌',
     /<string name="main_activity_title">"OrbDrop 遨桌"<\/string>/.test(androidZh),
   );
+  const androidZhTw = read('src-tauri/gen/android/app/src/main/res/values-zh-rTW/strings.xml');
+  check(
+    'Android 繁體中文 app_name = OrbDrop',
+    /<string name="app_name">"OrbDrop"<\/string>/.test(androidZhTw),
+  );
+  check(
+    'Android 繁體中文 main_activity_title = OrbDrop',
+    /<string name="main_activity_title">"OrbDrop"<\/string>/.test(androidZhTw),
+  );
 
   // macOS：Finder / 启动台通过 zh-Hans.lproj/InfoPlist.strings 取本地化显示名；桌面端统一 OrbDrop。
   const macStrings = read('src-tauri/infoplist/zh-Hans.lproj/InfoPlist.strings');

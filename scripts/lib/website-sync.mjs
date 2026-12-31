@@ -4,18 +4,60 @@
  * 只同步结构化字段：版本号、发布日期、下载文件名 / 大小 / SHA-256 / 镜像链接。
  * 官网的文案、FAQ、功能截图不在这里改 —— 大版本或界面改版时人工处理。
  *
- * 官网消费的生成文件是 `src/data/release.json`。同步脚本只写这一个文件并只提交它，
+ * 官网消费的生成文件是 `src/data/release.json`；同步脚本只写这一个文件并只提交它，
  * 官网仓库里其他未提交的改动不会被卷进提交。
+ *
+ * `src/data/release.json` 字段契约（0.4.8 起；官网仓库展示代码由官网会话适配）：
+ * ```json
+ * {
+ *   "version": "0.4.8",
+ *   "released": "2026-12-31",
+ *   "artifacts": {
+ *     "windowsX64": { "name": "...", "size": 1, "sha256": "...",
+ *                     "github": "https://github.com/.../OrbDrop_...exe",
+ *                     "proxy": "https://gh-proxy.com/https://github.com/.../OrbDrop_...exe" },
+ *     "androidArm64": {...}, "androidUniversal": {...},
+ *     "macosDmg": {...} | null, "macosUniversal": {...} | null,
+ *     "linuxAppImage": {...} | null, "linuxDeb": {...} | null
+ *   }
+ * }
+ * ```
+ * - `github` 是 GitHub Release 直链；`proxy` 是同一文件的 gh-proxy 代理链接
+ *   （恒等于 `https://gh-proxy.com/` + `github` 链接）；
+ * - **不再有 `gitee` 字段**：Gitee 只保留过渡用 update.json，不再承载安装包；
+ * - `macosDmg` / `linuxDeb` 不在 update.json 里，按清单里对应产物的 mirrors 换扩展名得到
+ *   `github` / `proxy` 两条链接，大小与 sha256 取本地产物文件。
  */
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { ROOT, assetNames, note, ok, run, sha256File, tagOf } from "./release-common.mjs";
+import { GH_PROXY_PREFIX, ROOT, assetNames, note, ok, run, sha256File, tagOf } from "./release-common.mjs";
 
 export const WEBSITE_RELEASE_FILE = "src/data/release.json";
 export const DEFAULT_WEBSITE_REPO = "../../_websites/orbdrop";
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * 从清单 mirrors 中取出 GitHub 直链与对应的 gh-proxy 链接。
+ *
+ * 不依赖镜像顺序：GitHub 版清单是 `[GitHub, gh-proxy]`，Gitee 过渡版是 `[gh-proxy, GitHub]`；
+ * 两边都必须有且互相对应（`proxy === "https://gh-proxy.com/" + github`）。
+ */
+export function mirrorLinks(label, mirrors) {
+  const list = Array.isArray(mirrors) ? mirrors.filter((u) => typeof u === "string") : [];
+  const github = list.find((u) => /^https:\/\/github\.com\//i.test(u));
+  const proxy = list.find((u) => /^https:\/\/gh-proxy\.com\/https:\/\/github\.com\//i.test(u));
+  if (!github || !proxy) {
+    throw new Error(`update.json 的 ${label} 缺少 GitHub 或 gh-proxy 下载地址（先完成新格式远端发布再同步官网）`);
+  }
+  if (proxy !== `${GH_PROXY_PREFIX}${github}`) {
+    throw new Error(
+      `update.json 的 ${label} 的 gh-proxy 地址与 GitHub 地址不对应：${proxy} ≠ ${GH_PROXY_PREFIX}${github}`,
+    );
+  }
+  return { github, proxy };
+}
 
 function artifact(label, entry, name) {
   if (!isObject(entry)) throw new Error(`update.json 缺少 ${label} 产物`);
@@ -25,18 +67,12 @@ function artifact(label, entry, name) {
   if (typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(entry.sha256)) {
     throw new Error(`update.json 的 ${label} 缺少有效的 sha256`);
   }
-  const mirrors = Array.isArray(entry.mirrors) ? entry.mirrors.filter((u) => typeof u === "string") : [];
-  const github = mirrors.find((u) => /^https?:\/\/(?:www\.)?github\.com\//i.test(u));
-  const gitee = mirrors.find((u) => /^https?:\/\/(?:www\.)?gitee\.com\//i.test(u));
-  if (!github || !gitee) {
-    throw new Error(`update.json 的 ${label} 缺少 GitHub 或 Gitee 下载地址（先完成远端发布再同步官网）`);
-  }
+  const links = mirrorLinks(label, entry.mirrors);
   return {
     name,
     size: entry.size,
     sha256: entry.sha256.toLowerCase(),
-    github,
-    gitee,
+    ...links,
   };
 }
 
@@ -119,27 +155,28 @@ export async function syncWebsiteRelease(manifest, cfg, options = {}) {
   let macosDmg = null;
   if (fs.existsSync(dmgPath)) {
     const macosEntry = manifest?.desktop?.["macos-universal"];
-    const mirrors = Array.isArray(macosEntry?.mirrors)
-      ? macosEntry.mirrors.filter((u) => typeof u === "string")
-      : [];
     const swapMirror = (u) => u.replace(/\.app\.zip(?=$|\?)/, ".dmg");
-    const github = mirrors.find((u) => /^https?:\/\/(?:www\.)?github\.com\//i.test(u));
-    const gitee = mirrors.find((u) => /^https?:\/\/(?:www\.)?gitee\.com\//i.test(u));
-    if (github && gitee) {
-      macosDmg = {
-        name: names.macosDmg,
-        size: fs.statSync(dmgPath).size,
-        sha256: (await sha256File(dmgPath)).toLowerCase(),
-        github: swapMirror(github),
-        gitee: swapMirror(gitee),
-      };
-    }
+    const { github, proxy } = mirrorLinks("macOS universal", macosEntry?.mirrors);
+    macosDmg = {
+      name: names.macosDmg,
+      size: fs.statSync(dmgPath).size,
+      sha256: (await sha256File(dmgPath)).toLowerCase(),
+      github: swapMirror(github),
+      proxy: swapMirror(proxy),
+    };
   }
   if (!macosDmg && previous) {
     try {
       const prevData = JSON.parse(previous);
-      if (prevData?.version === version && isObject(prevData?.artifacts?.macosDmg)) {
-        macosDmg = prevData.artifacts.macosDmg;
+      const prev = prevData?.artifacts?.macosDmg;
+      // 只复用新契约的产物（github + proxy）；旧版 release.json 的 gitee 字段不沿用。
+      if (
+        prevData?.version === version &&
+        isObject(prev) &&
+        typeof prev.github === "string" &&
+        typeof prev.proxy === "string"
+      ) {
+        macosDmg = prev;
       }
     } catch {
       // 旧文件损坏时忽略，按本次可用数据重建。
@@ -149,21 +186,15 @@ export async function syncWebsiteRelease(manifest, cfg, options = {}) {
   let linuxDeb = null;
   if (fs.existsSync(debPath)) {
     const linuxEntry = manifest?.desktop?.["linux-x86_64"];
-    const mirrors = Array.isArray(linuxEntry?.mirrors)
-      ? linuxEntry.mirrors.filter((u) => typeof u === "string")
-      : [];
     const swapMirror = (u) => u.replace(/\.AppImage(?=$|\?)/, ".deb");
-    const github = mirrors.find((u) => /^https?:\/\/(?:www\.)?github\.com\//i.test(u));
-    const gitee = mirrors.find((u) => /^https?:\/\/(?:www\.)?gitee\.com\//i.test(u));
-    if (github && gitee) {
-      linuxDeb = {
-        name: names.linuxDeb,
-        size: fs.statSync(debPath).size,
-        sha256: (await sha256File(debPath)).toLowerCase(),
-        github: swapMirror(github),
-        gitee: swapMirror(gitee),
-      };
-    }
+    const { github, proxy } = mirrorLinks("Linux AppImage", linuxEntry?.mirrors);
+    linuxDeb = {
+      name: names.linuxDeb,
+      size: fs.statSync(debPath).size,
+      sha256: (await sha256File(debPath)).toLowerCase(),
+      github: swapMirror(github),
+      proxy: swapMirror(proxy),
+    };
   }
   const next = renderWebsiteRelease(manifest, macosDmg, linuxDeb);
   const data = JSON.parse(next);

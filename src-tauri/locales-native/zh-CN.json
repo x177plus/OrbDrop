@@ -1,0 +1,22 @@
+{
+  "tray.open": "打开面板",
+  "tray.copy_address": "复制地址",
+  "tray.open_inbox": "收件目录",
+  "tray.check_update": "检查更新",
+  "tray.status": "状态",
+  "tray.online": "在线",
+  "tray.offline": "离线",
+  "tray.quit": "退出",
+  "tray.tooltip.online": "OrbDrop · 在线",
+  "tray.tooltip.offline": "OrbDrop · 离线（对局域网隐身）",
+  "tray.tip.copied": "OrbDrop · 已复制 {value}",
+  "tray.tip.copy_failed": "OrbDrop · 复制失败",
+  "tray.tip.open_inbox_failed": "OrbDrop · 打开收件目录失败",
+  "tray.tip.update_uptodate": "OrbDrop · 已是最新版",
+  "tray.tip.update_available": "OrbDrop · 发现新版本 v{value}",
+  "tray.tip.update_failed": "OrbDrop · 检查更新失败",
+  "tray.tip.update_checking": "OrbDrop · 正在检查更新…",
+  "notify.image": "[图片]",
+  "notify.group": "群聊",
+  "group_notification_body": "{who}：{body}"
+}

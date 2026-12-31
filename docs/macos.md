@@ -275,7 +275,8 @@ node scripts/release.mjs --version X.Y.Z --notes "..." \
 ```
 
 `--macos-zip` 是自更新单元，会写进 `update.json` 并被客户端校验/解压；`--macos-dmg` 只随
-Release 上传（GitHub/Gitee 各一份）并落进 `assets/vX.Y.Z/`，**不进清单**，供用户首次安装。
+GitHub Release 上传（Gitee 只保留过渡 `update.json`，不上传安装包）并落进 `assets/vX.Y.Z/`，
+**不进清单**，供用户首次安装。
 正式发布（非 `--local`、未用 `--ci-artifacts`）**两个参数都必填**，缺一个 `release.mjs` 会直接
 失败；发布后的回读校验还会检查清单是否包含 Windows / macOS / Linux / Android 全部档位，避免
 再出现某一版漏发 macOS 的情况。

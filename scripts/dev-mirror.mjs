@@ -2,12 +2,12 @@
 /**
  * 本机镜像演练台：把仓库根当静态站点伺服，用来实测客户端的**镜像切换**。
  *
- *   node scripts/dev-mirror.mjs --port 8788 --gh-hang --gitee-kbps 20
+ *   node scripts/dev-mirror.mjs --port 8788 --gh-hang --proxy-kbps 20
  *
- * 路由（两个前缀映射的是**同一份文件**，模拟 GitHub / Gitee 两处放的东西一样）：
+ * 路由（两个前缀映射的是**同一份文件**，模拟 GitHub 直连 / gh-proxy 两处放的东西一样）：
  *   /gh/**      → <仓库根>/<路径>   --gh-hang 时只收请求、永不回数据（模拟连不上 GitHub）
  *                                   --gh-kbps N 时按 N KB/s 限速
- *   /gitee/**   → <仓库根>/<路径>   默认按 --gitee-kbps 限速（模拟 Gitee 只有几 KB/s）
+ *   /proxy/**   → <仓库根>/<路径>   默认按 --proxy-kbps 限速（模拟 gh-proxy 只有几 KB/s）
  *   /manifest.json 直接吐仓库根目录的 update.json（客户端用 ORBDROP_UPDATE_MANIFEST 覆盖它）
  *
  * 为什么要有它：客户端的清单地址是**编译期常量**，两个镜像的"快 / 慢 / 挂"三种情况只有
@@ -16,8 +16,8 @@
  * 纯 node:http + node:fs，没有依赖（http 的请求限速靠"按已发字节数推算下一个分片的时刻"实现）。
  *
  * 用法：
- *   node scripts/dev-mirror.mjs --port 8788 --gh-hang --gitee-kbps 20
- *   node scripts/dev-mirror.mjs --port 8788 --gitee-kbps 10 --gh-kbps 200
+ *   node scripts/dev-mirror.mjs --port 8788 --gh-hang --proxy-kbps 20
+ *   node scripts/dev-mirror.mjs --port 8788 --proxy-kbps 10 --gh-kbps 200
  *   npm run mirror -- --gh-hang
  */
 import fs from "node:fs";
@@ -30,7 +30,7 @@ import { die, humanSize, loadConfig, log, note, parseVersion, rel, step } from "
 const USAGE = `用法：node scripts/dev-mirror.mjs [选项]
 
   --port <端口>        监听端口（默认取配置里 localMirrorBase 的端口，通常 8788）
-  --gitee-kbps <N>     /gitee/** 限速（KB/s，默认 10；0 = 不限速）
+  --proxy-kbps <N>     /proxy/** 限速（KB/s，默认 10；0 = 不限速）
   --gh-kbps <N>        /gh/** 限速（KB/s，默认 0 = 不限速）
   --gh-hang            /gh/** 只接受连接、永不回数据（模拟连不上 GitHub；优先于 --gh-kbps）
   --root <路径>        仓库根路径（默认取配置里的 repoPath，即本仓根）
@@ -53,13 +53,13 @@ if (flag("--help") || flag("-h")) {
 const cfg = loadConfig();
 const root = path.resolve(opt("--root") ?? cfg.repoPath);
 const port = Number(opt("--port") ?? (new URL(cfg.localMirrorBase).port || "8788"));
-const giteeKbps = Number(opt("--gitee-kbps") ?? 10);
+const proxyKbps = Number(opt("--proxy-kbps") ?? 10);
 const ghKbps = Number(opt("--gh-kbps") ?? 0);
 const ghHang = flag("--gh-hang");
 const wantVersion = opt("--version") ? parseVersion(opt("--version")).raw : null;
 
 if (!Number.isInteger(port) || port <= 0 || port > 65535) die(`端口不合法：${opt("--port")}`);
-if (!Number.isFinite(giteeKbps) || giteeKbps < 0) die(`--gitee-kbps 不合法：${opt("--gitee-kbps")}`);
+if (!Number.isFinite(proxyKbps) || proxyKbps < 0) die(`--proxy-kbps 不合法：${opt("--proxy-kbps")}`);
 if (!Number.isFinite(ghKbps) || ghKbps < 0) die(`--gh-kbps 不合法：${opt("--gh-kbps")}`);
 if (!fs.existsSync(root)) {
   die(`仓库根不存在：${root}`, `仓库根就是本仓；确认路径，或先跑一次本机发布：node scripts/release.mjs --local --skip-build --version 0.0.1`);
@@ -68,7 +68,7 @@ if (!fs.existsSync(root)) {
 /** KB/s → B/s。这里按 1 KB = 1024 B 算，说"20 KB/s"就是 20480 B/s。 */
 const bytesPerSec = (kbps) => Math.round(kbps * 1024);
 const GH_RATE = bytesPerSec(ghKbps);
-const GITEE_RATE = bytesPerSec(giteeKbps);
+const PROXY_RATE = bytesPerSec(proxyKbps);
 
 const MANIFEST = path.join(root, "update.json");
 
@@ -175,7 +175,7 @@ function handleIndex(req, res) {
     `OrbDrop 镜像演练台 · 仓库根 ${root}`,
     "",
     `  /gh/**         → <仓库根>/<路径>${ghHang ? "   当前：挂起（收请求，永不回数据）" : GH_RATE ? `   当前：限速 ${GH_RATE / 1024} KB/s` : "   当前：不限速"}`,
-    `  /gitee/**      → <仓库根>/<路径>${GITEE_RATE ? `   当前：限速 ${GITEE_RATE / 1024} KB/s` : "   当前：不限速"}`,
+    `  /proxy/**      → <仓库根>/<路径>${PROXY_RATE ? `   当前：限速 ${PROXY_RATE / 1024} KB/s` : "   当前：不限速"}`,
     `  /manifest.json → ${rel(MANIFEST)}`,
     "",
     "客户端启动（清单地址是编译期常量，只能用环境变量覆盖）：",
@@ -197,9 +197,9 @@ async function handler(req, res) {
   if (pathname === "/" || pathname === "/index.html") return handleIndex(req, res);
   if (pathname === "/manifest.json") return handleManifest(res);
 
-  const tier = pathname.startsWith("/gh/") ? "gh" : pathname.startsWith("/gitee/") ? "gitee" : null;
+  const tier = pathname.startsWith("/gh/") ? "gh" : pathname.startsWith("/proxy/") ? "proxy" : null;
   if (!tier) {
-    sendText(res, 404, `只认 /gh/**、/gitee/**、/manifest.json，收到 ${pathname}\n`);
+    sendText(res, 404, `只认 /gh/**、/proxy/**、/manifest.json，收到 ${pathname}\n`);
     log(`[?] ${req.method} ${pathname} → 404（未知前缀）`);
     return;
   }
@@ -223,7 +223,7 @@ async function handler(req, res) {
     log(`[${tier}] ${req.method} ${pathname} → 404（${rel(file)} 不存在）`);
     return;
   }
-  const rate = tier === "gh" ? GH_RATE : GITEE_RATE;
+  const rate = tier === "gh" ? GH_RATE : PROXY_RATE;
   if (rate > 0) await sendThrottled(req, res, file, rate, tier, pathname);
   else sendFull(req, res, file, tier, pathname);
 }
@@ -244,7 +244,7 @@ server.listen(port, "127.0.0.1", () => {
   step(`镜像演练台已启动：http://127.0.0.1:${port}`);
   note(`仓库根 ${root}`);
   note(`/gh/**    ${ghHang ? "挂起（收请求，永不回数据）" : GH_RATE ? `限速 ${GH_RATE / 1024} KB/s` : "不限速"}`);
-  note(`/gitee/** ${GITEE_RATE ? `限速 ${GITEE_RATE / 1024} KB/s` : "不限速"}`);
+  note(`/proxy/** ${PROXY_RATE ? `限速 ${PROXY_RATE / 1024} KB/s` : "不限速"}`);
   if (ghHang && ghKbps) note("--gh-hang 优先于 --gh-kbps：GitHub 档现在是挂起。");
   if (fs.existsSync(MANIFEST)) {
     const listed = JSON.parse(fs.readFileSync(MANIFEST, "utf8"));
@@ -256,6 +256,6 @@ server.listen(port, "127.0.0.1", () => {
     note(`/manifest.json → 还没有 update.json（先跑 node scripts/release.mjs --local --skip-build --version <版本>）`);
   }
   note(`客户端：ORBDROP_UPDATE_MANIFEST=http://127.0.0.1:${port}/manifest.json npm run tauri dev`);
-  note(`演练 Gitee 附件路径：http://127.0.0.1:${port}/gitee/assets/v${wantVersion ?? "<版本>"}/OrbDrop_${wantVersion ?? "<版本>"}_windows_x64.exe`);
+  note(`演练代理镜像路径：http://127.0.0.1:${port}/proxy/assets/v${wantVersion ?? "<版本>"}/OrbDrop_${wantVersion ?? "<版本>"}_windows_x64.exe`);
   note("Ctrl+C 结束。");
 });

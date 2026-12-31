@@ -334,6 +334,18 @@ pub struct UpdateSettingsRequest {
     /// `None` = 老界面没带这一项，保持原值（不能在保存别的设置时把它悄悄关掉）。
     #[serde(default)]
     pub localsend_enabled: Option<bool>,
+    /// 共享项回收站开关（默认开）。`None` = 老界面没带这一项，保持原值。
+    #[serde(default)]
+    pub share_trash_enabled: Option<bool>,
+    /// 回收站总容量上限（MB）。`None` = 保持原值。
+    #[serde(default)]
+    pub share_trash_max_mb: Option<u64>,
+    /// 回收站最大条数。`None` = 保持原值。
+    #[serde(default)]
+    pub share_trash_max_entries: Option<u32>,
+    /// 回收站保留天数（0 = 永久）。`None` = 保持原值。
+    #[serde(default)]
+    pub share_trash_retention_days: Option<u32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -492,6 +504,15 @@ async fn delete_share_entry(
     path_in_share: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
+    delete_share_entry_impl(state.inner(), share_id, path_in_share).await
+}
+
+/// `delete_share_entry` 的实现（命令只解 `State`；集成测试直接驱动这一段）。
+pub(crate) async fn delete_share_entry_impl(
+    state: &Arc<AppState>,
+    share_id: String,
+    path_in_share: String,
+) -> Result<(), String> {
     if !crate::ids::is_segment(&share_id) {
         return Err("共享项 id 不合法".to_string());
     }
@@ -516,7 +537,7 @@ async fn delete_share_entry(
         )
     };
 
-    let state = state.inner().clone();
+    let state = state.clone();
     let sid = share_id.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let root = root
@@ -537,12 +558,31 @@ async fn delete_share_entry(
         // 先摘掉这条路径的短时归属：watcher 可能在本线程删完文件的同时醒来，留着对端
         // 上一次写入的归属就会把这次本机删除记成"对端删的"。
         state.history.forget_attribution(&sid, &rel);
-        let removed = if is_dir {
-            std::fs::remove_dir_all(&target)
-        } else {
-            std::fs::remove_file(&target)
-        };
-        removed.map_err(|e| format!("删除失败：{e}"))?;
+        // 破坏性操作前先留快照：回收站 I/O 异常直接阻断删除；容量超限等规则跳过并放行。
+        match crate::share::trash::snapshot_for_share(
+            &state,
+            &sid,
+            &rel,
+            &target,
+            "delete",
+            "local",
+            &local_id,
+            &local_name,
+            true,
+        ) {
+            Ok(crate::share::trash::SnapshotOutcome::Taken { moved: true, .. }) => {
+                // 旧内容已直接 rename 进回收站：原位置已空，无需再删。
+            }
+            Ok(_) => {
+                let removed = if is_dir {
+                    std::fs::remove_dir_all(&target)
+                } else {
+                    std::fs::remove_file(&target)
+                };
+                removed.map_err(|e| format!("删除失败：{e}"))?;
+            }
+            Err(e) => return Err(format!("回收站快照失败，已取消删除：{e}")),
+        }
         state
             .history
             .record_local(&sid, &rel, "deleted", None, is_dir, &local_id, &local_name);
@@ -1064,6 +1104,18 @@ async fn update_settings(
         config.relay_memory = req.relay_memory;
         config.transfer_workers = config::clamp_transfer_workers(req.transfer_workers);
         config.transfer_block_mb = config::clamp_transfer_block_mb(req.transfer_block_mb);
+        if let Some(enabled) = req.share_trash_enabled {
+            config.share_trash_enabled = enabled;
+        }
+        if let Some(mb) = req.share_trash_max_mb {
+            config.share_trash_max_mb = config::clamp_share_trash_max_mb(mb);
+        }
+        if let Some(entries) = req.share_trash_max_entries {
+            config.share_trash_max_entries = config::clamp_share_trash_max_entries(entries);
+        }
+        if let Some(days) = req.share_trash_retention_days {
+            config.share_trash_retention_days = config::clamp_share_trash_retention_days(days);
+        }
         config::save_config_at(&state.config_path, &config).map_err(|e| e.to_string())?;
     }
 
@@ -4678,6 +4730,324 @@ async fn writeback_peer_file(
     .map_err(|failure| failure.message)
 }
 
+// ---------------------------------------------------------------------------
+// 共享项回收站（**只登记为本机 Tauri 命令**：不上传、不同步、没有 HTTP/WebDAV/WS 路由）
+// ---------------------------------------------------------------------------
+
+/// `share_trash_list` 的同步核心（命令只解 `State`；测试直接驱动这一段）。
+///
+/// 每个共享项根的 `share_exists / share_available` 与 canonicalize 结果只算一次，
+/// 复用于该共享项下的全部条目（避免条目多时逐条 canonicalize 造成卡顿）。
+fn build_share_trash_list(
+    state: &AppState,
+    share_id: Option<String>,
+    rel_path: Option<String>,
+) -> crate::share::trash::TrashList {
+    use crate::share::trash::{TrashFilter, TrashItem, TrashLimits, TrashList};
+
+    struct ShareRootState {
+        root: PathBuf,
+        parent_available: bool,
+        canon_dir: Option<PathBuf>,
+    }
+
+    let (limits, share_states) = {
+        let config = state.config.lock();
+        let share_states: std::collections::HashMap<String, ShareRootState> = config
+            .shares
+            .iter()
+            .map(|s| {
+                let canon_dir = std::fs::canonicalize(&s.path)
+                    .ok()
+                    .filter(|p| p.is_dir());
+                (
+                    s.id.clone(),
+                    ShareRootState {
+                        parent_available: s.path.parent().map_or(false, |p| p.is_dir()),
+                        canon_dir,
+                        root: s.path.clone(),
+                    },
+                )
+            })
+            .collect();
+        (TrashLimits::from_config(&config), share_states)
+    };
+    let now = crate::chat::now_ms() as i64;
+    // 共享项用量：该共享项的全部条目（不受 relPath 过滤影响）。
+    let (share_bytes, share_count) = if let Some(sid) = &share_id {
+        let filter = TrashFilter {
+            share_id: Some(sid.clone()),
+            rel_path: None,
+        };
+        let (_, bytes, count) = state.trash.list(&filter, &limits, now);
+        (Some(bytes), Some(count))
+    } else {
+        (None, None)
+    };
+    let filter = TrashFilter {
+        share_id: share_id.clone(),
+        rel_path,
+    };
+    let (entries, total_bytes, total_count) = state.trash.list(&filter, &limits, now);
+    let items: Vec<TrashItem> = entries
+        .into_iter()
+        .map(|entry| {
+            let share_state = share_states.get(&entry.share_id);
+            let share_exists = share_state.is_some();
+            let rel_is_empty = entry.rel_path.is_empty();
+            let rel = crate::server::normalized_share_path(&entry.rel_path);
+            let share_available = share_state.map_or(false, |info| {
+                if rel_is_empty {
+                    info.parent_available
+                } else {
+                    info.canon_dir.is_some()
+                }
+            });
+            let target_exists = if share_available {
+                if let Some(info) = share_state {
+                    if rel_is_empty {
+                        info.root.exists()
+                    } else if !crate::server::safe_relative_share_path(&rel) || rel.is_empty() {
+                        false
+                    } else if let Some(root_canon) = &info.canon_dir {
+                        let mut target = root_canon.clone();
+                        for part in rel.split('/') {
+                            target.push(part);
+                        }
+                        std::fs::symlink_metadata(&target).is_ok()
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            let payload_path = state
+                .trash
+                .payload_path(&entry)
+                .to_string_lossy()
+                .to_string();
+            TrashItem {
+                entry,
+                share_exists,
+                share_available,
+                target_exists,
+                payload_path,
+            }
+        })
+        .collect();
+    TrashList {
+        entries: items,
+        total_bytes,
+        total_count,
+        share_bytes,
+        share_count,
+        max_bytes: limits.max_bytes,
+        max_entries: limits.max_entries,
+        retention_days: limits.retention_days,
+        enabled: limits.enabled,
+    }
+}
+
+/// 列出共享项回收站。`share_id` / `rel_path` 可选过滤（后者精确匹配共享项内相对路径）。
+#[tauri::command]
+async fn share_trash_list(
+    share_id: Option<String>,
+    rel_path: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::share::trash::TrashList, String> {
+    let share_id = share_id.filter(|s| !s.is_empty());
+    let rel_path = rel_path.filter(|s| !s.is_empty());
+    if let Some(sid) = &share_id {
+        if !crate::ids::is_segment(sid) {
+            return Err("共享项 id 不合法".to_string());
+        }
+    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        build_share_trash_list(&state, share_id, rel_path)
+    })
+    .await
+    .map_err(|e| format!("读取回收站失败：{e}"))
+}
+
+/// 本机删除前的探测：大小、是否放得下、是否会留快照（确认框提前提示用）。
+#[tauri::command]
+async fn share_trash_probe(
+    share_id: String,
+    path_in_share: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::share::trash::TrashProbe, String> {
+    if !crate::ids::is_segment(&share_id) {
+        return Err("共享项 id 不合法".to_string());
+    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::share::trash::probe_share_target(&state, &share_id, &path_in_share)
+    })
+    .await
+    .map_err(|e| format!("探测失败：{e}"))?
+}
+
+/// 恢复一条快照到原位置。原位置已存在且未带 `overwrite` 时返回冲突，让前端确认后重试。
+#[tauri::command]
+async fn share_trash_restore(
+    id: String,
+    overwrite: Option<bool>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::share::trash::RestoreOutcome, String> {
+    share_trash_restore_impl(state.inner(), id, overwrite.unwrap_or(false)).await
+}
+
+/// `share_trash_restore` 的实现（命令只解 `State`；集成测试直接驱动这一段）。
+pub(crate) async fn share_trash_restore_impl(
+    state: &Arc<AppState>,
+    id: String,
+    overwrite: bool,
+) -> Result<crate::share::trash::RestoreOutcome, String> {
+    let state = state.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use crate::share::trash::{RestoreContext, RestoreOutcome, TrashLimits};
+        let entry = state
+            .trash
+            .get(&id)
+            .ok_or_else(|| "回收站条目不存在".to_string())?;
+        let (share_root, share_name, local_id, local_name, limits) = {
+            let config = state.config.lock();
+            let share = config
+                .shares
+                .iter()
+                .find(|s| s.id == entry.share_id)
+                .ok_or_else(|| "共享项已移除，只能另存为".to_string())?;
+            (
+                share.path.clone(),
+                share.name.clone(),
+                config.device_id.clone(),
+                config.device_name.clone(),
+                TrashLimits::from_config(&config),
+            )
+        };
+        let ctx = RestoreContext {
+            share_root,
+            share_name,
+            actor_id: local_id.clone(),
+            actor_name: local_name.clone(),
+            limits,
+            now: crate::chat::now_ms() as i64,
+        };
+        let outcome = state.trash.restore(&id, overwrite, &ctx)?;
+        if let RestoreOutcome::Restored { .. } = &outcome {
+            // 恢复成功后在更新记录追加一条本地 `restored`（watcher 也会看到文件回来）。
+            state.history.record_local(
+                &entry.share_id,
+                &entry.rel_path,
+                "restored",
+                Some(entry.size),
+                entry.is_dir,
+                &local_id,
+                &local_name,
+            );
+        }
+        Ok(outcome)
+    })
+    .await
+    .map_err(|e| format!("恢复失败：{e}"))?
+}
+
+/// 删除回收站里的一条快照。
+#[tauri::command]
+async fn share_trash_delete(id: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.trash.delete_entry(&id))
+        .await
+        .map_err(|e| format!("删除失败：{e}"))?
+}
+
+/// 清空回收站（`share_id = None` 清全部；否则只清该共享项）。
+#[tauri::command]
+async fn share_trash_clear(
+    share_id: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<usize, String> {
+    let share_id = share_id.filter(|s| !s.is_empty());
+    if let Some(sid) = &share_id {
+        if !crate::ids::is_segment(sid) {
+            return Err("共享项 id 不合法".to_string());
+        }
+    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.trash.clear(share_id.as_deref()))
+        .await
+        .map_err(|e| format!("清空失败：{e}"))?
+}
+
+/// 「另存为」：把快照内容复制到用户选择的路径（文件给完整目标文件路径；目录给目标父目录），
+/// 成功后保留回收站条目。
+#[tauri::command]
+async fn share_trash_export(
+    id: String,
+    dest: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        state.trash.export_copy(&id, Path::new(&dest))
+    })
+    .await
+    .map_err(|e| format!("另存失败：{e}"))?
+}
+
+/// 移动端「另存到手机」：把目录快照打包成数据目录下的 ZIP，交给 `save_file_to_phone`。
+#[tauri::command]
+async fn share_trash_export_zip(
+    id: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let state = state.inner().clone();
+    let entry = state
+        .trash
+        .get(&id)
+        .ok_or_else(|| "回收站条目不存在".to_string())?;
+    let raw_name = entry
+        .rel_path
+        .rsplit('/')
+        .next()
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if entry.share_name.trim().is_empty() {
+                "共享项".to_string()
+            } else {
+                entry.share_name.clone()
+            }
+        });
+    let safe: String = raw_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe = safe.trim().trim_matches('.').to_string();
+    let stem = if safe.is_empty() {
+        "share-trash".to_string()
+    } else {
+        safe
+    };
+    let short = &id[..id.len().min(8)];
+    let out = state
+        .trash
+        .root()
+        .join("export")
+        .join(format!("{stem}-{short}.zip"));
+    state.trash.export_zip(&id, &out).await
+}
+
 /// 读取共享项的更新记录。
 ///
 /// - `peer_id = None`：本机共享项，直接读共享项设备（本机）的历史。
@@ -6231,6 +6601,13 @@ pub fn run() {
             open_peer_folder,
             writeback_peer_file,
             share_update_history,
+            share_trash_list,
+            share_trash_probe,
+            share_trash_restore,
+            share_trash_delete,
+            share_trash_clear,
+            share_trash_export,
+            share_trash_export_zip,
             set_browse_download_paused,
             download_file,
             inbox::list_inbox,
@@ -6505,6 +6882,21 @@ pub fn run() {
                         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                         history_state.history.flush_if_dirty();
                     }
+                });
+            }
+            // 共享项回收站：启动时惰性清理过期条目（容量/过期清理不阻塞启动）。
+            {
+                let trash_state = state_arc.inner().clone();
+                crate::task::spawn("share trash cleanup", async move {
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let limits = crate::share::trash::TrashLimits::from_config(
+                            &trash_state.config.lock(),
+                        );
+                        trash_state
+                            .trash
+                            .cleanup(&limits, crate::chat::now_ms() as i64);
+                    })
+                    .await;
                 });
             }
 
@@ -7970,5 +8362,167 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.contains("产出路径非法"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn local_delete_share_entry_snapshots_and_blocks_on_io_error() {
+        let dir = crate::test_support::TestDir::new("local_delete_trash");
+        let share_root = dir.join("share");
+        std::fs::create_dir_all(&share_root).unwrap();
+        std::fs::write(share_root.join("a.txt"), b"keep me").unwrap();
+        let mut config = crate::config::test_config();
+        let share = ShareItem::new(share_root.clone());
+        let share_id = share.id.clone();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+
+        delete_share_entry_impl(&state, share_id.clone(), "a.txt".to_string())
+            .await
+            .unwrap();
+        assert!(!share_root.join("a.txt").exists());
+        let limits = crate::share::trash::TrashLimits::from_config(&state.config.lock());
+        let filter = crate::share::trash::TrashFilter {
+            share_id: Some(share_id.clone()),
+            rel_path: Some("a.txt".into()),
+        };
+        let (entries, _, count) = state
+            .trash
+            .list(&filter, &limits, crate::chat::now_ms() as i64);
+        assert_eq!(count, 1);
+        assert_eq!(entries[0].op, "delete");
+        assert_eq!(entries[0].source, "local");
+        assert_eq!(entries[0].actor_id, state.config.lock().device_id);
+
+        // 回收站 I/O 异常：阻断删除，原文件仍在。
+        std::fs::write(share_root.join("b.txt"), b"must stay").unwrap();
+        let entries_dir = state.trash.root().join("entries");
+        let _ = std::fs::remove_dir_all(&entries_dir);
+        std::fs::create_dir_all(state.trash.root()).unwrap();
+        std::fs::write(&entries_dir, b"block").unwrap();
+        let err = delete_share_entry_impl(&state, share_id.clone(), "b.txt".to_string())
+            .await
+            .unwrap_err();
+        assert!(err.contains("回收站"), "{err}");
+        assert_eq!(std::fs::read(share_root.join("b.txt")).unwrap(), b"must stay");
+    }
+
+    #[tokio::test]
+    async fn share_trash_restore_records_local_restored_history_and_rejects_removed_share() {
+        let dir = crate::test_support::TestDir::new("restore_history");
+        let share_root = dir.join("share");
+        std::fs::create_dir_all(&share_root).unwrap();
+        std::fs::write(share_root.join("a.txt"), b"restore me").unwrap();
+        let mut config = crate::config::test_config();
+        let share = ShareItem::new(share_root.clone());
+        let share_id = share.id.clone();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+
+        delete_share_entry_impl(&state, share_id.clone(), "a.txt".to_string())
+            .await
+            .unwrap();
+        let limits = crate::share::trash::TrashLimits::from_config(&state.config.lock());
+        let filter = crate::share::trash::TrashFilter {
+            share_id: Some(share_id.clone()),
+            rel_path: None,
+        };
+        let (entries, _, _) = state
+            .trash
+            .list(&filter, &limits, crate::chat::now_ms() as i64);
+        let entry_id = entries[0].id.clone();
+
+        let outcome = share_trash_restore_impl(&state, entry_id, false)
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            crate::share::trash::RestoreOutcome::Restored { .. }
+        ));
+        assert_eq!(std::fs::read(share_root.join("a.txt")).unwrap(), b"restore me");
+        let history = state.history.query_file(&share_id, "a.txt", 10);
+        assert_eq!(history[0].kind, "restored", "恢复成功应追加 restored");
+        assert_eq!(history[0].source, "local");
+
+        // 共享项已移除：仍可列出条目，但恢复拒绝（只能另存为）。
+        std::fs::write(share_root.join("b.txt"), b"orphan").unwrap();
+        delete_share_entry_impl(&state, share_id.clone(), "b.txt".to_string())
+            .await
+            .unwrap();
+        let (entries, _, _) = state
+            .trash
+            .list(&filter, &limits, crate::chat::now_ms() as i64);
+        let orphan_id = entries[0].id.clone();
+        state.config.lock().shares.retain(|s| s.id != share_id);
+        let err = share_trash_restore_impl(&state, orphan_id.clone(), false)
+            .await
+            .unwrap_err();
+        assert!(err.contains("共享项已移除"), "{err}");
+        let (entries, _, count) = state
+            .trash
+            .list(
+                &crate::share::trash::TrashFilter::default(),
+                &limits,
+                crate::chat::now_ms() as i64,
+            );
+        assert_eq!(count, 1, "共享项移除后条目仍保留可列出");
+        assert_eq!(entries[0].share_id, share_id);
+        // 另存为仍可用（保留条目）。
+        let out = dir.join("saved.txt");
+        let saved = state
+            .trash
+            .export_copy(&orphan_id, &out)
+            .unwrap();
+        assert_eq!(saved, out.to_string_lossy());
+        assert_eq!(std::fs::read(&out).unwrap(), b"orphan");
+    }
+
+    #[tokio::test]
+    async fn share_trash_list_precomputes_share_state_and_marks_removed_share() {
+        let dir = crate::test_support::TestDir::new("trash_list_state");
+        let share_root = dir.join("share");
+        std::fs::create_dir_all(&share_root).unwrap();
+        std::fs::write(share_root.join("a.txt"), b"a").unwrap();
+        std::fs::write(share_root.join("b.txt"), b"b").unwrap();
+        let mut config = crate::config::test_config();
+        let share = ShareItem::new(share_root.clone());
+        let share_id = share.id.clone();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+
+        delete_share_entry_impl(&state, share_id.clone(), "a.txt".to_string())
+            .await
+            .unwrap();
+        delete_share_entry_impl(&state, share_id.clone(), "b.txt".to_string())
+            .await
+            .unwrap();
+        // 重新放回 a.txt：同一共享项的条目应分别反映 target_exists。
+        std::fs::write(share_root.join("a.txt"), b"back").unwrap();
+
+        let list = build_share_trash_list(&state, Some(share_id.clone()), None);
+        assert_eq!(list.entries.len(), 2);
+        assert!(
+            list.entries
+                .iter()
+                .all(|item| item.share_exists && item.share_available)
+        );
+        let by_path = |rel: &str| {
+            list.entries
+                .iter()
+                .find(|item| item.entry.rel_path == rel)
+                .unwrap()
+        };
+        assert!(by_path("a.txt").target_exists);
+        assert!(!by_path("b.txt").target_exists);
+        assert_eq!(list.share_count, Some(2));
+        assert_eq!(list.share_bytes, Some(2));
+
+        // 共享项移除后条目仍可列出，但共享项状态为不存在/不可用。
+        state.config.lock().shares.retain(|s| s.id != share_id);
+        let list = build_share_trash_list(&state, None, None);
+        assert_eq!(list.entries.len(), 2);
+        assert!(list
+            .entries
+            .iter()
+            .all(|item| !item.share_exists && !item.share_available && !item.target_exists));
     }
 }

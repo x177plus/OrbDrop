@@ -1,0 +1,22 @@
+{
+  "tray.open": "패널 열기",
+  "tray.copy_address": "주소 복사",
+  "tray.open_inbox": "수신함 폴더",
+  "tray.check_update": "업데이트 확인",
+  "tray.status": "상태",
+  "tray.online": "온라인",
+  "tray.offline": "오프라인",
+  "tray.quit": "종료",
+  "tray.tooltip.online": "OrbDrop · 온라인",
+  "tray.tooltip.offline": "OrbDrop · 오프라인(LAN에서 숨김)",
+  "tray.tip.copied": "OrbDrop · {value} 복사됨",
+  "tray.tip.copy_failed": "OrbDrop · 복사 실패",
+  "tray.tip.open_inbox_failed": "OrbDrop · 수신함을 열지 못했습니다",
+  "tray.tip.update_uptodate": "OrbDrop · 최신 버전입니다",
+  "tray.tip.update_available": "OrbDrop · 버전 {value} 사용 가능",
+  "tray.tip.update_failed": "OrbDrop · 업데이트 확인 실패",
+  "tray.tip.update_checking": "OrbDrop · 업데이트 확인 중…",
+  "notify.image": "[이미지]",
+  "notify.group": "그룹 채팅",
+  "group_notification_body": "{who}: {body}"
+}

@@ -98,15 +98,42 @@
     });
   }
 
+  function openVersions(): void {
+    const s = share;
+    if (!s) return;
+    store.openSheet({
+      kind: "shareTrash",
+      shareId: s.id,
+      relPath: path,
+      name: s.name,
+    });
+  }
+
   async function remove(): Promise<void> {
     const s = share;
     if (!s) return;
     const { rel, label, dir, close } = snapshot();
+    let probe: Awaited<ReturnType<typeof api.probeShareTrash>> | null = null;
+    try {
+      probe = await api.probeShareTrash(s.id, rel);
+    } catch {
+      probe = null;
+    }
+    let desc = dir
+      ? t('将从本机磁盘上删除文件夹「{name}」及其全部内容，无法恢复。', { name: label })
+      : t('将从本机磁盘上删除「{name}」，无法恢复。', { name: label });
+    if (probe?.enabled && probe.exists && !probe.fits) {
+      desc = dir
+        ? t('将从本机磁盘上删除文件夹「{name}」及其全部内容。文件夹超过回收站上限，不会保留快照。', { name: label })
+        : t('将从本机磁盘上删除「{name}」。文件超过回收站上限，不会保留快照。', { name: label });
+    } else if (probe?.willSnapshot) {
+      desc = dir
+        ? t('将从本机磁盘上删除文件夹「{name}」及其全部内容；删除前会在共享项回收站保留一份快照，可在本机恢复。', { name: label })
+        : t('将从本机磁盘上删除「{name}」；删除前会在共享项回收站保留一份快照，可在本机恢复。', { name: label });
+    }
     const ok = await store.confirmAction({
       title: dir ? t('删除本机文件夹') : t('删除本机文件'),
-      desc: dir
-        ? t('将从本机磁盘上删除文件夹「{name}」及其全部内容，无法恢复。', { name: label })
-        : t('将从本机磁盘上删除「{name}」，无法恢复。', { name: label }),
+      desc,
       confirmLabel: t('删除'),
       danger: true,
     });
@@ -159,6 +186,14 @@
       <span class="om">
         <span class="on">{t('更新记录…')}</span>
         <span class="od">{t('查看这一项的修改记录。')}</span>
+      </span>
+    </button>
+
+    <button class="opt" type="button" onclick={openVersions}>
+      <span class="oi"><Icon name="trash" /></span>
+      <span class="om">
+        <span class="on">{t('历史版本…')}</span>
+        <span class="od">{t('查看这一项被覆盖或删除前的快照。')}</span>
       </span>
     </button>
 

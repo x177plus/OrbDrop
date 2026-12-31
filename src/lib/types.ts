@@ -162,7 +162,7 @@ export interface AppSettings {
   downloadMode: 'Direct' | 'AskEachTime';
   deviceName: string;
   /**
-   * 界面语言（具体语言）：`en` / `zh-CN`。
+   * 界面语言（具体语言 id，由 `i18n/locales/<id>/meta.json` 自动发现，如 `en` / `zh-CN` / `zh-TW`）。
    *
    * 首次启动直接采用系统语言（不支持时英语），之后由设置页手动切换；**没有**「跟随系统」
    * 这一档。旧配置的 `auto` 由后端在启动时解析成具体语言并写回。
@@ -259,6 +259,75 @@ export interface AppSettings {
    * 图片/文件是 LocalSend 文件传输（普通文件仍需确认）。
    */
   localsendEnabled: boolean;
+  /** 共享项回收站开关（默认 `true`）：覆盖/删除共享项里的旧内容前在共享项设备本机留快照。 */
+  shareTrashEnabled: boolean;
+  /** 回收站总容量上限（MB）：桌面默认 1024，Android 默认 256。 */
+  shareTrashMaxMb: number;
+  /** 回收站最大条数（默认 200）。一条 = 一个文件或一整棵目录树。 */
+  shareTrashMaxEntries: number;
+  /** 回收站保留天数（默认 7；0 = 永久，仅受容量/条数限制）。 */
+  shareTrashRetentionDays: number;
+}
+
+/** 共享项回收站里的一条快照（后端 `share::trash::TrashEntry`）。 */
+export interface ShareTrashEntry {
+  id: string;
+  shareId: string;
+  shareName: string;
+  shareRoot: string;
+  /** 共享项内相对路径（`/` 分隔；单文件共享项根为空串）。 */
+  relPath: string;
+  isDir: boolean;
+  /** 文件字节数，或目录树内文件字节数之和。 */
+  size: number;
+  /** 目录树内文件个数（文件条目为 0）。 */
+  fileCount: number;
+  /** `overwrite` / `delete`。 */
+  op: string;
+  /** `dav` / `upload` / `delete` / `local`。 */
+  source: string;
+  actorId: string;
+  actorName: string;
+  /** 快照时刻（epoch 毫秒）。 */
+  createdAt: number;
+  originalMtime?: number | null;
+}
+
+/** 回收站列表项：元信息 + 运行时状态。 */
+export interface ShareTrashItem extends ShareTrashEntry {
+  shareExists: boolean;
+  shareAvailable: boolean;
+  targetExists: boolean;
+  payloadPath: string;
+}
+
+/** `share_trash_list` 的返回。 */
+export interface ShareTrashList {
+  entries: ShareTrashItem[];
+  totalBytes: number;
+  totalCount: number;
+  shareBytes?: number | null;
+  shareCount?: number | null;
+  maxBytes: number;
+  maxEntries: number;
+  retentionDays: number;
+  enabled: boolean;
+}
+
+export type ShareTrashRestoreOutcome =
+  | { status: 'restored'; path: string }
+  | { status: 'conflict'; path: string };
+
+/** `share_trash_probe` 的返回：本机删除确认框提前提示用。 */
+export interface ShareTrashProbe {
+  enabled: boolean;
+  exists: boolean;
+  isDir: boolean;
+  size: number;
+  fileCount: number;
+  maxBytes: number;
+  fits: boolean;
+  willSnapshot: boolean;
 }
 
 /**
@@ -651,7 +720,7 @@ export interface ShareUpdateEntry {
   at: number;
   actorId: string;
   actorName: string;
-  /** `created` / `modified` / `deleted`。 */
+  /** `created` / `modified` / `deleted` / `restored`。 */
   kind: string;
   /** 这一项是不是目录（目录视图只列文件）。 */
   isDir: boolean;

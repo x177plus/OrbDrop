@@ -1,0 +1,88 @@
+{
+  "[文件] {name}": "[Archivo] {name}",
+  "[图片]": "[Imagen]",
+  "[草稿] {body}": "[Borrador] {body}",
+  "你：{body}": "Tú: {body}",
+  "已送达 {delivered}/{total} 台 · {body}": "Entregado a {delivered}/{total} · {body}",
+  "已读": "Leído",
+  "已送达": "Entregado",
+  "已同步": "Sincronizado",
+  "发送中": "Enviando",
+  "接收中": "Recibiendo",
+  "等待发送": "Esperando envío",
+  "未送达": "No entregado",
+  "已收到": "Recibido",
+  "已读 {read}/{total}": "Leído {read}/{total}",
+  "{n} 台等待发送": {
+    "one": "{n} dispositivo esperando envío",
+    "other": "{n} dispositivos esperando envío"
+  },
+  "{n} 台等待同意": {
+    "one": "{n} dispositivo esperando aprobación",
+    "other": "{n} dispositivos esperando aprobación"
+  },
+  "{n} 台已同步（经其他成员补到）": {
+    "one": "{n} dispositivo sincronizado (recibido a través de otro miembro)",
+    "other": "{n} dispositivos sincronizados (recibido a través de otro miembro)"
+  },
+  "{n} 台已拒绝加入": {
+    "one": "{n} dispositivo rechazó unirse",
+    "other": "{n} dispositivos rechazaron unirse"
+  },
+  "{n} 台已取消": {
+    "one": "{n} dispositivo cancelado",
+    "other": "{n} dispositivos cancelados"
+  },
+  "{n} 台已拒绝": {
+    "one": "{n} dispositivo rechazado",
+    "other": "{n} dispositivos rechazados"
+  },
+  "已拒绝": "Rechazado",
+  "传输中": "Transfiriendo",
+  "传输中 {pct}%": "Transfiriendo {pct}%",
+  "等待同意": "Esperando aprobación",
+  "以下是 {n} 条新消息": "A continuación, {n} mensajes nuevos",
+  "{n} 条新消息": "{n} mensajes nuevos",
+  "今天": "Hoy",
+  "昨天": "Ayer",
+  "今天 {time}": "Hoy {time}",
+  "昨天 {time}": "Ayer {time}",
+  "{month}月{day}日": "{day}/{month}",
+  "{date} {time}": "{date} {time}",
+  "{year}年{month}月{day}日": "{day}/{month}/{year}",
+  "{year}年{date} {time}": "{date} {time}, {year}",
+  "已发送至 {n} 台": {
+    "one": "Enviado a {n} dispositivo",
+    "other": "Enviado a {n} dispositivos"
+  },
+  "已发送至 {sent} 台 · {failed} 台未送达": "Enviado a {sent} dispositivos · {failed} no entregados",
+  "已接收 · 已保存到下载目录": "Recibido · guardado en Descargas",
+  "已接收 · 已写入共享项": "Recibido · escrito en el elemento compartido",
+  "已拒绝接收": "Recepción rechazada",
+  "已停止接收": "Recepción detenida",
+  "已暂停 · {pct}%": "En pausa · {pct}%",
+  "接收中 {pct}%": "Recibiendo {pct}%",
+  "这条会话里没有能送达的设备": "No hay ningún dispositivo disponible en esta conversación",
+  "「{name}」连不上：这张 Wi-Fi 可能隔离了设备，可让一台双方都连得上的设备开启中转。" : "No se puede conectar con “{name}”: esta Wi-Fi podría estar aislando dispositivos. Activa la retransmisión en un dispositivo que pueda alcanzar a ambos.",
+  "需配对": "Hay que emparejar",
+  "重连中": "Reconectando",
+  "已配对 · 长连接": "Emparejado · Conexión permanente",
+  "已配对 · 在线": "Emparejado · En línea",
+  "未配对 · 在线": "Sin emparejar · En línea",
+  "已配对 · 离线": "Emparejado · Sin conexión",
+  "未配对 · 离线": "Sin emparejar · Sin conexión",
+  "已配对 · 重连中": "Emparejado · Reconectando",
+  "胶囊上同时写了连接状态与配对状态（已配对 · 长连接 / 已配对 · 在线 / 未配对 · 在线 / 已配对 · 离线 / 未配对 · 离线 / 需配对），状态点用颜色和实心/空心再强调一次；行尾按钮是此刻能做的动作（配对 / 连接 / 断开 / 解除），绿点只给长连接。" : "La cápsula muestra a la vez el estado de conexión y de emparejamiento (Emparejado · Conexión permanente / Emparejado · En línea / Sin emparejar · En línea / Emparejado · Sin conexión / Sin emparejar · Sin conexión / Hay que emparejar); el punto de estado lo refuerza con color y relleno/hueco, y el botón al final de la fila es la acción posible ahora (Emparejar / Conectar / Desconectar / Desemparejar); el punto verde se reserva para la conexión permanente.",
+  "下载失败": "Error de descarga",
+  "设备不在列表中": "El dispositivo no está en la lista",
+  "读取失败：{msg}": "Error al cargar: {msg}",
+  "访达": "Finder",
+  "资源管理器": "Explorador de archivos",
+  "文件管理器": "Gestor de archivos",
+  "此电脑": "Este equipo",
+  "这个图片格式读不出来": "No se puede leer este formato de imagen",
+  "正在准备「{name}」…（请按住不放）": "Preparando “{name}”… (sigue manteniendo pulsado)",
+  "LocalSend 会话只支持文件": "Las conversaciones LocalSend solo admiten archivos",
+  "消息为空": "El mensaje está vacío",
+  "LocalSend 会话请使用专用文本输入": "Usa el cuadro de texto específico de LocalSend para esta conversación"
+}

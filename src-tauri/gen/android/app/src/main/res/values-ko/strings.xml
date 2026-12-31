@@ -1,0 +1,61 @@
+<resources>
+    <string name="app_name">"OrbDrop"</string>
+    <string name="main_activity_title">"OrbDrop"</string>
+    <!-- The persistent foreground-service notification (F-81): its only job is to keep the system from reclaiming the process. -->
+    <string name="notif_channel_keepalive">"연결 유지"</string>
+    <string name="notif_channel_keepalive_desc">"OrbDrop이 백그라운드에서도 온라인을 유지하여 받은 파일을 놓치지 않게 합니다."</string>
+    <string name="notif_keepalive_title">"OrbDrop 실행 중"</string>
+    <string name="notif_keepalive_text">"로컬 네트워크에서 온라인, 파일을 받을 준비가 되었습니다."</string>
+    <!-- The incoming-message notification (F-108): a separate channel from the persistent one above, so the
+         message alerts can be turned off on their own in system settings while "Stay connected" keeps running. -->
+    <string name="notif_channel_messages">"메시지 알림"</string>
+    <string name="notif_channel_messages_desc">"기기가 메시지를 보내면 알려줍니다. 이 알림을 꺼도 OrbDrop이 백그라운드에서 온라인을 유지하는 데는 영향이 없습니다."</string>
+
+    <!-- User-facing errors surfaced from the Android plugins (invoke.reject / thrown exceptions). -->
+    <string name="file_open_missing">"파일이 사라졌습니다: %1$s"</string>
+    <string name="file_open_is_directory">"폴더입니다: Android에는 폴더를 열 수 있는 범용 앱이 없습니다"</string>
+
+    <!-- “Save to phone” (ExportFilePlugin): copies one inbox file into the system gallery / Downloads. -->
+    <string name="export_not_owned">"이 앱에 속한 파일만 저장할 수 있습니다: %1$s"</string>
+    <string name="export_missing">"파일이 사라졌습니다: %1$s"</string>
+    <string name="export_is_directory">"폴더입니다: 휴대폰에 저장은 한 번에 파일 하나만 처리합니다"</string>
+    <string name="export_no_output">"시스템이 이 파일을 쓸 위치를 제공하지 않았습니다"</string>
+    <string name="export_publish_failed">"파일을 갤러리에 저장하지 못했습니다"</string>
+    <string name="export_unknown_state">"갤러리 임시 항목을 정리하지 못했습니다. 저장 상태를 알 수 없습니다: %1$s"</string>
+    <string name="export_open_failed">"시스템 “저장” 대화상자를 열 수 없습니다"</string>
+
+    <string name="pick_open_failed">"시스템 선택기를 열 수 없습니다"</string>
+    <string name="pick_cache_dir_failed">"전송 준비 폴더를 만들 수 없습니다: %1$s"</string>
+    <string name="pick_read_failed">"선택한 항목을 읽을 수 없습니다: %1$s"</string>
+    <string name="pick_empty">"선택한 항목이 비어 있습니다: %1$s"</string>
+    <string name="pick_folder_read_failed">"선택한 폴더를 읽을 수 없습니다: %1$s"</string>
+    <string name="pick_folder_copy_failed">"선택한 폴더에서 “%1$s”을 복사할 수 없습니다: %2$s"</string>
+    <string name="pick_folder_empty">"선택한 폴더에 보낼 파일이 없습니다"</string>
+
+    <string name="paste_cache_dir_failed">"붙여넣기 준비 폴더를 만들 수 없습니다: %1$s"</string>
+    <string name="paste_read_failed">"클립보드에서 이 이미지를 읽을 수 없습니다: %1$s"</string>
+    <string name="paste_empty">"클립보드의 이미지가 비어 있습니다"</string>
+
+    <string name="settings_battery_optimization_failed">"배터리 최적화 설정을 열 수 없습니다. 설정 → 배터리 → 앱 실행 관리 / 기타 배터리 설정에서 직접 설정하세요"</string>
+    <string name="settings_autostart_failed">"시스템 설정 페이지를 열 수 없습니다. 설정 → 앱 → OrbDrop에서 자동 시작 / 연관 시작 / 백그라운드 활동을 직접 사용 설정하세요"</string>
+    <string name="settings_background_power_failed">"시스템 설정 페이지를 열 수 없습니다. 설정 → 배터리 → 백그라운드 전력 관리 → OrbDrop에서 백그라운드 활동 허용 / 백그라운드 고전력 사용 허용을 선택하세요"</string>
+
+    <string name="store_no_handler">"이 기기에서 %1$s을 처리할 수 있는 앱이 없습니다"</string>
+
+    <string name="notif_settings_failed">"알림 설정을 열 수 없습니다. 설정 → 알림 및 상태 표시줄 → OrbDrop에서 직접 설정하세요"</string>
+
+    <string name="apps_missing_package">"패키지 이름이 지정되지 않았습니다"</string>
+
+    <string name="clipboard_unavailable">"이 기기에는 시스템 클립보드 서비스가 없습니다"</string>
+
+    <!-- System share target (MainActivity SEND / SEND_MULTIPLE intent filters). -->
+    <string name="share_target_label">"OrbDrop으로 보내기"</string>
+    <string name="share_no_files">"보낼 항목이 없습니다: 이미지나 파일을 공유하세요"</string>
+
+    <!-- Sharing this device's own files as OrbDrop share items (ShareStoragePlugin). -->
+    <string name="share_storage_unsupported">"직접 공유는 Android 11 이상이 필요합니다"</string>
+    <string name="share_storage_not_granted">"“모든 파일 액세스” 권한이 부여되지 않았습니다"</string>
+    <string name="share_storage_request_failed">"“모든 파일 액세스” 설정 페이지를 열 수 없습니다. 설정 → 앱 → 특별한 앱 액세스 → 모든 파일 액세스 → OrbDrop에서 직접 설정하세요"</string>
+    <string name="share_storage_read_failed">"이 폴더를 읽을 수 없습니다: %1$s"</string>
+    <string name="share_storage_out_of_root">"이 경로는 공유 저장소 밖에 있습니다"</string>
+</resources>

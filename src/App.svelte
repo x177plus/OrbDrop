@@ -27,6 +27,7 @@
   import * as fw from '$lib/stores/firewall.svelte';
   import { modalLayerState, onEnterSubmit, searchShortcutKey } from '$lib/keyboard';
   import { clipboardSyncAccept as acceptClipboardSync, clipboardSyncReject as rejectClipboardSync } from '$lib/api';
+  import { listShareTrash, probeShareTrash } from '$lib/api';
   import { getActualPort, startHttpServer, setOnline, acceptPush, rejectPush, cancelPush, cancelPushBatch, cancelReceive, setPushReceivePaused, pushPaths, liveProbe, uploadToShare, pushBatches as pushBatchesApi, pathPicks, localAddresses, orbScreenMetrics, orbSetRect, orbSetHitRegion, orbDragStart, orbMouseDown, orbSaveCenter, orbFocus, hideToTray, traySetAlert, traySetSummary, traySetCard, trayCardHide, addPeer, pairStart, pairConfirm, pairInvite, cancelPairInvite, acceptPairInvite, rejectPairInvite, connectPeer, disconnectPeer, removePeer, forgetPeer, downloadFromPeer, openPeerFile, openPeerFolder, writebackPeerFile, shareUpdateHistory, downloadFile, shareDownloadUrl, openPath, fetchTree, peerTree, deleteShareEntry, deletePeerEntry, deleteInboxEntry, acceptLinkRequest, rejectLinkRequest, cancelLinkRequest, chatExport } from '$lib/api';
   import type { PushInvite, PushBatch, PushTarget, PeerDevice, BcTarget, OrbDragInfo, LocalPick, RectPage, RectSlot, TreeEntry, OrbShape, ShareItem, PeerTransport, UploadDest, ShareUpdateEntry } from '$lib/types';
   import { formatFileSize, shareMeta, shareUnavailable, shareUnavailableHint, shareAvailabilityToast, shareWriteAllowed, updateStatusText, updateTitleText } from '$lib/types';
@@ -49,6 +50,7 @@
   import ConvoPanel from '$lib/components/ConvoPanel.svelte';
   import LocalTab from '$lib/components/LocalTab.svelte';
   import ShareSettingsDialog from '$lib/components/ShareSettingsDialog.svelte';
+  import ShareTrashDialog from '$lib/components/ShareTrashDialog.svelte';
   import DeviceShareSettingsDialog from '$lib/components/DeviceShareSettingsDialog.svelte';
   import ChatSearchDialog from '$lib/components/ChatSearchDialog.svelte';
   import DesktopConvosPage from '$lib/components/DesktopConvosPage.svelte';
@@ -192,7 +194,7 @@
   // 右键菜单：开在哪（窗口 CSS px）、开的是什么（`kind` 决定菜单画哪一组），外加一个"这次是
   // 折叠态卡片上开的那一份"的标记（`orb`，见 `orbCtxOpen`）。开与关只有两条路：面板里的各行
   // 派 `od:ctx` 事件（见 `handleCtx`），卡片那一档直接调 `openRectCtx`。
-  type CtxState = { x: number; y: number; kind: 'share' | 'device' | 'peer' | 'chat' | 'convo' | 'inbox' | 'orb'; el?: HTMLElement; shareId?: string; shareName?: string; path?: string; isDir?: boolean; size?: number; writeAllowed?: boolean; deviceState?: string; deviceOnline?: boolean; deviceNeedsPair?: boolean; deviceId?: string; peerId?: string; name?: string; chatId?: string; chatFull?: string; chatSel?: string; chatKey?: string; chatQuote?: boolean; chatResend?: boolean; chatImagePath?: string; chatStickerPath?: string; chatStickerName?: string; convoKey?: string; convoPeerId?: string; convoThread?: boolean; convoBc?: boolean; convoBrowse?: boolean; orb?: boolean; placed?: boolean; menuW?: number; menuH?: number };
+  type CtxState = { x: number; y: number; kind: 'share' | 'device' | 'peer' | 'chat' | 'convo' | 'inbox' | 'orb'; el?: HTMLElement; shareId?: string; shareName?: string; path?: string; isDir?: boolean; size?: number; writeAllowed?: boolean; deviceState?: string; deviceOnline?: boolean; deviceNeedsPair?: boolean; deviceId?: string; peerId?: string; name?: string; chatId?: string; chatFull?: string; chatSel?: string; chatKey?: string; chatQuote?: boolean; chatResend?: boolean; chatImagePath?: string; chatStickerPath?: string; chatStickerName?: string; convoKey?: string; convoPeerId?: string; convoThread?: boolean; convoBc?: boolean; convoBrowse?: boolean; orb?: boolean; placed?: boolean; menuW?: number; menuH?: number; trashCount?: number | null };
   let ctxState = $state<CtxState | null>(null);
   /** 当前打开「共享设置」弹窗的共享项 id；null = 关闭。 */
   let shareSettingsId = $state<string | null>(null);
@@ -224,6 +226,8 @@
   };
   let historyPanel = $state<HistoryPanel | null>(null);
   let historySeq = 0;
+  /** 共享项回收站弹窗：`shareId=null` 全局；`relPath` 非空 = 共享树内「历史版本…」筛选。 */
+  let trashDialog = $state<{ shareId: string | null; shareName: string | null; relPath: string | null } | null>(null);
   /**
    * 应用内确认框的状态。所有需要"用户点一下才继续"的桌面动作都走 `askInApp`，
    * 不再调 `@tauri-apps/plugin-dialog` 的 `ask`：系统弹窗的图标、字体和按钮风格
@@ -4225,6 +4229,32 @@
     }
   }
 
+  /** 本机共享项根右键「回收站…」：打开该共享项的回收站弹窗。 */
+  function ctxOpenShareTrash() {
+    const c = ctxState;
+    hideCtx();
+    if (!c || c.kind !== 'share' || c.path) return;
+    const share = getShares().find((s) => s.id === c.shareId);
+    trashDialog = {
+      shareId: c.shareId ?? null,
+      shareName: share?.name ?? c.name ?? null,
+      relPath: null,
+    };
+  }
+
+  /** 本机共享树内文件/文件夹右键「历史版本…」：打开同一弹窗并只筛该 relPath。 */
+  function ctxOpenShareVersions() {
+    const c = ctxState;
+    hideCtx();
+    if (!c || c.kind !== 'share' || !c.path) return;
+    const share = getShares().find((s) => s.id === c.shareId);
+    trashDialog = {
+      shareId: c.shareId ?? null,
+      shareName: share?.name ?? c.shareName ?? null,
+      relPath: c.path,
+    };
+  }
+
   /** 关闭更新记录弹窗；推进序号让正在飞的 `share_update_history` 响应作废，不再把弹窗撑开。 */
   function closeHistory(): void {
     historySeq += 1;
@@ -4568,13 +4598,33 @@
     const title = peerId
       ? (isDir ? t('删除对端文件夹') : t('删除对端文件'))
       : (isDir ? t('删除本机文件夹') : t('删除本机文件'));
-    const message = peerId
+    // 本机删除前探测会不会留快照：超过回收站上限时在确认框里提前提示。
+    let probe: Awaited<ReturnType<typeof probeShareTrash>> | null = null;
+    if (!peerId) {
+      try {
+        probe = await probeShareTrash(c.shareId, c.path);
+      } catch {
+        probe = null;
+      }
+    }
+    let message = peerId
       ? (isDir
           ? t('将从对方设备的共享目录中删除文件夹「{name}」及其全部内容，无法恢复。', { name })
           : t('将从对方设备的共享目录中删除「{name}」，无法恢复。', { name }))
       : (isDir
           ? t('将从本机磁盘上删除文件夹「{name}」及其全部内容，无法恢复。', { name })
           : t('将从本机磁盘上删除「{name}」，无法恢复。', { name }));
+    if (!peerId) {
+      if (probe?.enabled && probe.exists && !probe.fits) {
+        message = isDir
+          ? t('将从本机磁盘上删除文件夹「{name}」及其全部内容。文件夹超过回收站上限，不会保留快照。', { name })
+          : t('将从本机磁盘上删除「{name}」。文件超过回收站上限，不会保留快照。', { name });
+      } else if (probe?.willSnapshot) {
+        message = isDir
+          ? t('将从本机磁盘上删除文件夹「{name}」及其全部内容；删除前会在共享项回收站保留一份快照，可在本机恢复。', { name })
+          : t('将从本机磁盘上删除「{name}」；删除前会在共享项回收站保留一份快照，可在本机恢复。', { name });
+      }
+    }
     const ok = await askInApp({
       title,
       message,
@@ -5308,6 +5358,17 @@
           void loadBcStatus(slotFor);
         }
         ctxState = { x: detail.x, y: detail.y, el: detail.el, kind: detail.kind, shareId: detail.shareId, shareName: detail.shareName, path: detail.path, isDir: detail.isDir, size: detail.size, writeAllowed: detail.writeAllowed, deviceState: detail.deviceState, deviceOnline: detail.online, deviceNeedsPair: detail.needsPair, deviceId: detail.deviceId, peerId: detail.peerId, name: detail.name };
+        // 本机共享项根菜单的「回收站 (N)…」：异步取一下条数，回来时菜单还开着且还是这一项才写回。
+        if (detail.kind === 'share' && !detail.path && detail.shareId) {
+          const sid = detail.shareId as string;
+          void listShareTrash(sid)
+            .then((res) => {
+              if (ctxState && ctxState.kind === 'share' && !ctxState.path && ctxState.shareId === sid) {
+                ctxState = { ...ctxState, trashCount: res.shareCount ?? res.entries.length };
+              }
+            })
+            .catch(() => {});
+        }
       }
     };
     document.addEventListener('od:ctx', handleCtx);
@@ -5671,7 +5732,7 @@
           noticeCount={pendingNoticeCount}
         />
       {:else}
-        <SettingsPanel open={true} embedded onClose={closeSettings} onToast={toast} onOpenBlockedDevices={() => (blockedDevicesOpen = true)} onOpenClipboardSync={() => (clipboardSyncOpen = true)} />
+        <SettingsPanel open={true} embedded onClose={closeSettings} onToast={toast} onOpenBlockedDevices={() => (blockedDevicesOpen = true)} onOpenClipboardSync={() => (clipboardSyncOpen = true)} onOpenShareTrash={() => (trashDialog = { shareId: null, shareName: null, relPath: null })} />
       {/if}
     </div>
       {#if mainDropHot}
@@ -6173,6 +6234,17 @@
       />
     {/if}
 
+    {#if trashDialog}
+      <ShareTrashDialog
+        open={true}
+        shareId={trashDialog.shareId}
+        shareName={trashDialog.shareName}
+        filterRelPath={trashDialog.relPath}
+        onClose={() => (trashDialog = null)}
+        onToast={toast}
+      />
+    {/if}
+
     {#if deviceShareSettingsPeerId}
       <DeviceShareSettingsDialog
         peerId={deviceShareSettingsPeerId}
@@ -6383,6 +6455,9 @@
       onPeerOpenFolder={ctxPeerOpenFolder}
       onPeerForceWriteback={ctxState.kind === 'peer' && ctxState.writeAllowed === false ? undefined : ctxPeerForceWriteback}
       onShareHistory={ctxShareHistory}
+      onShareTrash={ctxState.kind === 'share' && !ctxState.path && !ctxState.orb ? ctxOpenShareTrash : undefined}
+      shareTrashCount={ctxState.trashCount ?? null}
+      onShareVersions={ctxState.kind === 'share' && ctxState.path && !ctxState.orb ? ctxOpenShareVersions : undefined}
       onPeerUpload={ctxState.kind === 'peer' && ctxState.writeAllowed === false ? undefined : ctxPeerUpload}
       onBcCompare={ctxBcCompare}
       onBcAddLeft={() => void ctxBcPlaceLeft()}

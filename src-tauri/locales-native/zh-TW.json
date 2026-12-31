@@ -1,0 +1,22 @@
+{
+  "tray.open": "開啟面板",
+  "tray.copy_address": "複製位址",
+  "tray.open_inbox": "收件匣資料夾",
+  "tray.check_update": "檢查更新",
+  "tray.status": "狀態",
+  "tray.online": "線上",
+  "tray.offline": "離線",
+  "tray.quit": "結束",
+  "tray.tooltip.online": "OrbDrop · 線上",
+  "tray.tooltip.offline": "OrbDrop · 離線（對區域網路隱藏）",
+  "tray.tip.copied": "OrbDrop · 已複製 {value}",
+  "tray.tip.copy_failed": "OrbDrop · 複製失敗",
+  "tray.tip.open_inbox_failed": "OrbDrop · 開啟收件匣資料夾失敗",
+  "tray.tip.update_uptodate": "OrbDrop · 已是最新版",
+  "tray.tip.update_available": "OrbDrop · 發現新版本 v{value}",
+  "tray.tip.update_failed": "OrbDrop · 檢查更新失敗",
+  "tray.tip.update_checking": "OrbDrop · 正在檢查更新…",
+  "notify.image": "[圖片]",
+  "notify.group": "群組聊天",
+  "group_notification_body": "{who}：{body}"
+}

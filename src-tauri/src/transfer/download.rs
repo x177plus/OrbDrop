@@ -381,11 +381,45 @@ impl Session {
             );
         }
 
+        // 上传覆盖已有同名文件（含远端工作副本自动写回）：覆盖前先留快照。
+        // 目录合并时每个文件走各自的 `finalize`，因此只对将被覆盖的已有文件逐个快照。
+        // 回收站 I/O 异常会阻断这次改名（文件保持未覆盖）。
+        let mut trash_moved: Option<String> = None;
+        if let (Some(share_id), Some(rel)) = (&self.dest_share_id, &fw.history_path) {
+            if let Ok(meta) = tokio::fs::symlink_metadata(&fw.target).await {
+                if meta.is_file() && !crate::unsendable::is_link(&meta.file_type()) {
+                    match crate::share::trash::snapshot_for_share(
+                        &self.state,
+                        share_id,
+                        rel,
+                        &fw.target,
+                        "overwrite",
+                        "upload",
+                        &self.peer_id,
+                        &actor_name,
+                        true,
+                    )
+                    .map_err(|e| format!("回收站快照失败：{e}"))?
+                    {
+                        crate::share::trash::SnapshotOutcome::Taken { entry_id, moved } => {
+                            if moved {
+                                trash_moved = Some(entry_id);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
         // 同卷 rename = 原子替换（Windows 上 std 用的是 `MOVEFILE_REPLACE_EXISTING`）：
         // 目标路径上永远是"旧的完整文件"或"新的完整文件"，没有中间态。
-        tokio::fs::rename(&fw.part, &fw.target)
-            .await
-            .map_err(|e| format!("改名失败: {e}"))?;
+        if let Err(e) = tokio::fs::rename(&fw.part, &fw.target).await {
+            if let Some(entry_id) = &trash_moved {
+                self.state.trash.rollback(entry_id, &fw.target);
+            }
+            return Err(format!("改名失败: {e}"));
+        }
         // 单文件共享项根的回执不能只指望 watcher：notify 对“直接 watch 一个文件”在
         // 各平台行为不一致，而这条上传本身已经成功。显式记一条（同路径同 actor 会被
         // 2s 合并窗口并掉，不会凭空多一条）。
@@ -1537,6 +1571,92 @@ mod tests {
             bufs: Mutex::new(Vec::new()),
             control: Arc::new(super::DownloadControl::default()),
         }
+    }
+
+    #[tokio::test]
+    async fn upload_overwrite_snapshots_existing_share_file() {
+        let dir = crate::test_support::TestDir::new("dl_trash");
+        let share_root = dir.join("share");
+        std::fs::create_dir_all(&share_root).unwrap();
+        let target = share_root.join("a.txt");
+        std::fs::write(&target, b"old content").unwrap();
+        let part = share_root.join(".part");
+        std::fs::write(&part, b"new content").unwrap();
+
+        let mut config = crate::config::test_config();
+        let share = crate::config::ShareItem::new(share_root.clone());
+        let share_id = share.id.clone();
+        config.shares.push(share);
+        let state = Arc::new(AppState::new(config, dir.join("config.toml")));
+
+        let size = 11u64;
+        let fw = Arc::new(FileWork {
+            rel: "a.txt".into(),
+            size,
+            mtime: 0,
+            expected_rev: None,
+            history_path: Some("a.txt".into()),
+            target: target.clone(),
+            part: part.clone(),
+            key: "k1".into(),
+            total_blocks: 1,
+            done_blocks: AtomicU32::new(1),
+            record: Mutex::new(FileResume::new(
+                size,
+                0,
+                BLOCK,
+                part.to_string_lossy().into_owned(),
+            )),
+            failed: AtomicBool::new(false),
+            retried: Mutex::new(Vec::new()),
+            finalized: AtomicBool::new(false),
+            adopted: String::new(),
+        });
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let s = Session {
+            state: state.clone(),
+            peer_id: "peer-up".into(),
+            invite_id: "inv-trash".into(),
+            dest_share_id: Some(share_id.clone()),
+            peer_name: "发送方".into(),
+            callback: None,
+            base_url: String::new(),
+            dial_host: String::new(),
+            token: None,
+            block_size: BLOCK,
+            workers: 1,
+            files: vec![fw.clone()],
+            by_path: HashMap::from([("a.txt".to_string(), fw.clone())]),
+            queue: Mutex::new(VecDeque::new()),
+            notify: tokio::sync::Notify::new(),
+            received: Arc::new(AtomicU64::new(0)),
+            total: size,
+            cancel: Arc::new(AtomicBool::new(false)),
+            cancel_tx,
+            cancel_rx,
+            local_cancel: AtomicBool::new(false),
+            sender_cancel: AtomicBool::new(false),
+            source_changed: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            failed: Mutex::new(Vec::new()),
+            bufs: Mutex::new(Vec::new()),
+            control: Arc::new(super::DownloadControl::default()),
+        };
+        s.finalize(&fw).await.unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new content");
+        let limits = crate::share::trash::TrashLimits::from_config(&state.config.lock());
+        let filter = crate::share::trash::TrashFilter {
+            share_id: Some(share_id.clone()),
+            rel_path: Some("a.txt".into()),
+        };
+        let (entries, _, count) = state
+            .trash
+            .list(&filter, &limits, crate::chat::now_ms() as i64);
+        assert_eq!(count, 1, "上传覆盖已有文件必须留快照");
+        assert_eq!(entries[0].op, "overwrite");
+        assert_eq!(entries[0].source, "upload");
+        assert_eq!(entries[0].actor_id, "peer-up");
+        assert_eq!(entries[0].size, b"old content".len() as u64);
     }
 
     /// 重试会重发同一批块：同一块完成两次**不能**记两次数（P1-9）。

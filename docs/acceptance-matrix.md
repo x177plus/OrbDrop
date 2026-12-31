@@ -433,7 +433,7 @@
 
 **前置条件**
 - Windows x64 测试机与一个可写目录（如 `D:\OrbDropUpd\orbdrop.exe`）；已有一份较低版本 release exe（记录版本/大小/SHA-256），并保留备份。
-- 仓库可用 Node；准备本机镜像台脚本与测试更新包（按 `docs/update.md` §10–§11：`node scripts/release.mjs --local --skip-build --version <新版本>` 生成 `update.json` 与产物，`node scripts/dev-mirror.mjs --port 8788 --gh-hang --gitee-kbps 0` 起镜像台）。
+- 仓库可用 Node；准备本机镜像台脚本与测试更新包（按 `docs/update.md` §10–§11：`node scripts/release.mjs --local --skip-build --version <新版本>` 生成 `update.json` 与产物，`node scripts/dev-mirror.mjs --port 8788 --gh-hang --proxy-kbps 0` 起镜像台）。
 - 用临时数据目录与 `ORBDROP_ALLOW_MULTI=1` 启动被测旧版 exe，并设置 `ORBDROP_UPDATE_MANIFEST=http://127.0.0.1:8788/manifest.json`；确认旧版界面显示当前版本。
 
 **操作步骤**

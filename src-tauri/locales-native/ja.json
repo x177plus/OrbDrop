@@ -1,0 +1,22 @@
+{
+  "tray.open": "パネルを開く",
+  "tray.copy_address": "アドレスをコピー",
+  "tray.open_inbox": "受信フォルダ",
+  "tray.check_update": "更新を確認",
+  "tray.status": "状態",
+  "tray.online": "オンライン",
+  "tray.offline": "オフライン",
+  "tray.quit": "終了",
+  "tray.tooltip.online": "OrbDrop · オンライン",
+  "tray.tooltip.offline": "OrbDrop · オフライン（LAN 内で非表示）",
+  "tray.tip.copied": "OrbDrop · {value} をコピーしました",
+  "tray.tip.copy_failed": "OrbDrop · コピーに失敗しました",
+  "tray.tip.open_inbox_failed": "OrbDrop · 受信フォルダを開けませんでした",
+  "tray.tip.update_uptodate": "OrbDrop · 最新バージョンです",
+  "tray.tip.update_available": "OrbDrop · 新バージョン {value} があります",
+  "tray.tip.update_failed": "OrbDrop · 更新の確認に失敗しました",
+  "tray.tip.update_checking": "OrbDrop · 更新を確認中…",
+  "notify.image": "[画像]",
+  "notify.group": "グループチャット",
+  "group_notification_body": "{who}：{body}"
+}

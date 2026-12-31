@@ -1,0 +1,22 @@
+{
+  "tray.open": "Ouvrir le panneau",
+  "tray.copy_address": "Copier l'adresse",
+  "tray.open_inbox": "Dossier de réception",
+  "tray.check_update": "Rechercher des mises à jour",
+  "tray.status": "Statut",
+  "tray.online": "En ligne",
+  "tray.offline": "Hors ligne",
+  "tray.quit": "Quitter",
+  "tray.tooltip.online": "OrbDrop · En ligne",
+  "tray.tooltip.offline": "OrbDrop · Hors ligne (invisible sur le réseau local)",
+  "tray.tip.copied": "OrbDrop · {value} copié",
+  "tray.tip.copy_failed": "OrbDrop · Échec de la copie",
+  "tray.tip.open_inbox_failed": "OrbDrop · Impossible d'ouvrir le dossier de réception",
+  "tray.tip.update_uptodate": "OrbDrop · Vous êtes à jour",
+  "tray.tip.update_available": "OrbDrop · Version {value} disponible",
+  "tray.tip.update_failed": "OrbDrop · Échec de la recherche de mises à jour",
+  "tray.tip.update_checking": "OrbDrop · Recherche de mises à jour…",
+  "notify.image": "[Image]",
+  "notify.group": "Discussion de groupe",
+  "group_notification_body": "{who} : {body}"
+}

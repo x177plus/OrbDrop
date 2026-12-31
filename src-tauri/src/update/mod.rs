@@ -27,11 +27,14 @@
 //! # 清单与地址
 //!
 //! 清单地址是**编译期常量**（[`MANIFEST_ENDPOINTS`]）：检查更新用的地址必须与版本无关，
-//! 所以 GitHub 那条走 `releases/latest/download/update.json`（要求最新一版不是 prerelease），
-//! Gitee 那条优先走 `releases/download/latest/update.json`（Release 附件，落在
-//! `foruda.gitee.com`），仓库根的 `raw/master/update.json` 留作兜底 —— 后者会 302 到
-//! `raw.giteeusercontent.com`，部分网络会按 SNI 重置 TLS（见 `docs/update.md` §13）。
-//! 而**产物**地址由清单里的 `mirrors` 给（钉住 tag，避免"清单说是 0.0.2、下到的却是别的东西"）。
+//! 新版本客户端只依赖 GitHub 与 gh-proxy 代理：第一条直连 GitHub 的
+//! `releases/latest/download/update.json`（要求最新一版不是 prerelease），第二条是同一条
+//! 地址的 `gh-proxy.com` 代理（国内直连 github.com 实测 connect 21 秒才失败）。
+//! Gitee 不在新客户端的常量里：Gitee 只保留给 0.4.7 及更早老客户端的过渡清单
+//! （`update.json`，不含安装包附件），见 `docs/update.md` §21。
+//! 而**产物**地址由清单里的 `mirrors` 给（钉住 tag，避免"清单说是 0.0.2、下到的却是别的东西"）：
+//! GitHub 版清单是 `[GitHub 直链, gh-proxy 代理]`，Gitee 过渡版清单是
+//! `[gh-proxy 代理, GitHub 直链]`；客户端对任意合法的 https 镜像都照常尝试。
 //!
 //! 本机演练（还没有远端仓库时）用环境变量 `ORBDROP_UPDATE_MANIFEST` 覆盖上面那份常量，
 //! 指向本机镜像台 —— 见 `scripts/dev-mirror.mjs`。
@@ -65,17 +68,17 @@ use crate::ws::events::ui;
 // 常量（要改的地方都在这）
 // ---------------------------------------------------------------------------
 
-/// 检查更新用的清单地址，**顺序即优先级**（先 GitHub，失败再 Gitee Release 附件，最后 raw）。
+/// 检查更新用的清单地址，**顺序即优先级**（先 GitHub 直连，失败再走 gh-proxy 代理）。
 ///
-/// ⚠️ `x177plus/OrbDrop` 是待填的仓库位：GitHub/Gitee 上的发布仓建好后，如果 owner 或仓库名
+/// Gitee 不在这里：新客户端不再依赖 Gitee；0.4.7 及更早客户端的编译期常量里仍有 Gitee，
+/// 过渡期由发布脚本继续在 Gitee 维护 `update.json`（见 `docs/update.md` §21）。
+///
+/// ⚠️ `x177plus/OrbDrop` 是待填的仓库位：GitHub 上的发布仓建好后，如果 owner 或仓库名
 /// 不是这个，改这几行就够了（清单里的产物地址由发布脚本生成，不在这里）。
 const MANIFEST_ENDPOINTS: &[&str] = &[
     "https://github.com/x177plus/OrbDrop/releases/latest/download/update.json",
-    // Gitee Release 附件：与 GitHub 的 `latest` 同一语义，且不经过 `raw.giteeusercontent.com`
-    // —— 那个域名在部分网络会被按 SNI 重置 TLS，raw 也就从"兜底"变成了"必挂"。
-    "https://gitee.com/x177plus/OrbDrop/releases/download/latest/update.json",
-    // 仓库根 raw：给 `foruda.gitee.com` 不可达、但 raw CDN 可达的网络留的最后一条路。
-    "https://gitee.com/x177plus/OrbDrop/raw/master/update.json",
+    // gh-proxy 是第三方 GitHub 代理：直连失败/太慢时的第二条路（URL = 前缀 + GitHub 直链）。
+    "https://gh-proxy.com/https://github.com/x177plus/OrbDrop/releases/latest/download/update.json",
 ];
 
 /// 更新包的签名公钥（minisign，`npm run tauri -- signer generate` 生成，**base64 的
@@ -86,7 +89,7 @@ const MANIFEST_ENDPOINTS: &[&str] = &[
 const UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUyQjg3QkM5NzM2N0NGRDcKUldUWHoyZHp5WHU0NHN4a0dFc3liWjhjMi9RSm11WEE0QlJaRktWWjROSmdaU01tT0RXNUJTaFAK";
 
 /// 建立连接的超时：用户要的就是"短暂超时"。国内直连 github.com 实测 21 秒才失败，
-/// 3 秒就放弃能让"切到 Gitee"快一个数量级。
+/// 3 秒就放弃能让"切到 gh-proxy"快一个数量级。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// 清单这一趟（连接 + 读完 body）的总超时：清单只有几百字节，8 秒还没完就是这条路不行。
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(8);
@@ -157,7 +160,7 @@ pub struct Artifact {
     /// minisign 签名（`.sig` 文件的内容，base64）。桌面端**必须有**；安卓端不用它。
     #[serde(default)]
     sig: Option<String>,
-    /// 下载地址，按优先级排列（GitHub 在前、Gitee 在后）。
+    /// 下载地址，按优先级排列（GitHub 版：GitHub 直链 → gh-proxy；Gitee 过渡版：gh-proxy → GitHub 直链）。
     mirrors: Vec<String>,
 }
 
@@ -295,7 +298,7 @@ pub struct UpdateState {
     pub size: Option<u64>,
     /// 已下载字节（`Downloading` 时界面用它画进度条）。
     pub received: u64,
-    /// 当前正在用的镜像主机名（界面显示"正在从 gitee.com 下载"）。
+    /// 当前正在用的镜像主机名（界面显示"正在从 github.com / gh-proxy.com 下载"）。
     pub mirror: Option<String>,
     /// 用户按过「稍后」的那一版：**同版本不再自动弹**（角标仍挂着），更新的一版照弹。
     /// 落盘在 `update.json`，重启之后同样有效。
@@ -869,7 +872,7 @@ async fn fetch_manifest(app: &AppHandle) -> Result<Manifest, String> {
         }
     }
     // 所有地址都失败时，界面与日志要同时看见**每条**的原因：只留最后一条会把 GitHub 的超时
-    // 藏到 Gitee 的 reset 后面，排障时最容易误判成"只有 Gitee 挂了"。
+    // 藏到 gh-proxy 的 reset 后面，排障时最容易误判成"只有 gh-proxy 挂了"。
     let reason = if failures.is_empty() {
         "没有任何清单地址".to_string()
     } else {
@@ -915,9 +918,10 @@ fn manifest_endpoints() -> Vec<String> {
 
 /// 下载到 `dest`：按 `mirrors` 顺序试，"连不上 / 太慢 / 校验不过"都接着换下一个。
 ///
-/// 换镜像时**从零重下**（`File::create` 会截断）：Gitee 的发行版附件实测**不支持 Range**
-/// （发 `Range: bytes=…` 回来的是 `200` + 完整 `Content-Length`，没有 `Content-Range`），
-/// 而断点续传一旦跨了镜像，"已下多少"就没有意义了 —— 两个地址是两份独立文件。
+/// 换镜像时**从零重下**（`File::create` 会截断）：镜像不保证支持 Range（Gitee 的发行版附件
+/// 实测发 `Range: bytes=…` 回来的是 `200` + 完整 `Content-Length`，没有 `Content-Range`；
+/// gh-proxy 虽实测支持 Range），而断点续传一旦跨了镜像，"已下多少"就没有意义了 ——
+/// 两个地址是两份独立文件/两条独立链路。
 async fn download(app: &AppHandle, art: &Artifact, dest: &Path) -> Result<(), String> {
     // 清单自身只受 HTTPS 保护，`size` 是远端可控的数字：超过硬上限直接拒，
     // 否则它能把"按 size 截断"变成"按 8GB 截断"。
@@ -1363,7 +1367,7 @@ fn read_pref(app: &AppHandle) -> Option<String> {
     let cfg = state.config.lock();
     let pref = cfg.update_mirror.as_ref()?;
     if !pref_age_ok(pref, now_ms()) {
-        // 过期就当作没有：网络环境可能变了（挂上代理、Gitee 抽风），别把用户永久钉在
+        // 过期就当作没有：网络环境可能变了（挂上代理、gh-proxy 抽风），别把用户永久钉在
         // 一条坏路上。
         return None;
     }
@@ -1378,8 +1382,8 @@ fn remember_mirror(app: &AppHandle, url: &str) {
     let now = now_ms();
     let state = app.state::<Arc<AppState>>();
     let mut cfg = state.config.lock();
-    // 同一个 host 也要看时间戳：过期后再成功必须续期。否则"清单已经从 Gitee 拿到了"
-    // 却因为 24h 窗口过期而让下载又先试 GitHub，正好违背"GitHub 不通就整趟走 Gitee"。
+    // 同一个 host 也要看时间戳：过期后再成功必须续期。否则"清单已经从 gh-proxy 拿到了"
+    // 却因为 24h 窗口过期而让下载又先试 GitHub，正好违背"GitHub 不通就整趟走 gh-proxy"。
     if cfg
         .update_mirror
         .as_ref()

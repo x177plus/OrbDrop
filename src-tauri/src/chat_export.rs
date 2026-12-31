@@ -239,11 +239,25 @@ pub struct ChatExportResult {
 
 // ── 纯构建 ──────────────────────────────────────────────────────────────────
 
-fn is_en(lang: &str) -> bool {
-    lang.trim()
-        .replace('_', "-")
-        .to_ascii_lowercase()
-        .starts_with("en")
+/// 是否简体中文（与前端 `normalizeLocale` 同一口径）：`zh` / `zh-Hans*` / `zh-CN` / `zh-SG`
+/// 等归简体；`zh-TW*` / `zh-HK*` / `zh-MO*` / `zh-Hant*` 归繁體，不算简体；其余语言不算。
+fn is_zh_cn(lang: &str) -> bool {
+    let raw = lang.trim().replace('_', "-").to_ascii_lowercase();
+    if raw.is_empty() {
+        return false;
+    }
+    if raw == "zh-hant"
+        || raw.starts_with("zh-hant-")
+        || raw == "zh-tw"
+        || raw.starts_with("zh-tw-")
+        || raw == "zh-hk"
+        || raw.starts_with("zh-hk-")
+        || raw == "zh-mo"
+        || raw.starts_with("zh-mo-")
+    {
+        return false;
+    }
+    raw == "zh" || raw.starts_with("zh-")
 }
 
 fn iso_time(ms: u64) -> String {
@@ -364,7 +378,12 @@ fn member_name(ctx: &ExportContext, id: &str, roster_name: &str) -> String {
 
 fn broadcast_title(name: &str, lang: &str) -> String {
     let name = name.trim();
-    if is_en(lang) {
+    if is_zh_cn(lang) {
+        format!(
+            "群发 · {}",
+            if name.is_empty() { "未命名群发" } else { name }
+        )
+    } else {
         format!(
             "Broadcast · {}",
             if name.is_empty() {
@@ -372,11 +391,6 @@ fn broadcast_title(name: &str, lang: &str) -> String {
             } else {
                 name
             }
-        )
-    } else {
-        format!(
-            "群发 · {}",
-            if name.is_empty() { "未命名群发" } else { name }
         )
     }
 }
@@ -388,20 +402,20 @@ fn group_title(group: &GroupView, ctx: &ExportContext, lang: &str) -> String {
         .iter()
         .map(|m| member_name(ctx, &m.id, &m.name))
         .collect();
-    if is_en(lang) {
+    if is_zh_cn(lang) {
         if !name.is_empty() {
-            format!("Group · {name}")
+            format!("群聊 · {name}")
         } else if names.is_empty() {
-            "Group chat".to_string()
+            "群聊".to_string()
         } else {
-            names.join(", ")
+            names.join("、")
         }
     } else if !name.is_empty() {
-        format!("群聊 · {name}")
+        format!("Group · {name}")
     } else if names.is_empty() {
-        "群聊".to_string()
+        "Group chat".to_string()
     } else {
-        names.join("、")
+        names.join(", ")
     }
 }
 
@@ -903,7 +917,7 @@ struct HtmlLabels {
 }
 
 fn html_labels(lang: &str) -> HtmlLabels {
-    if is_en(lang) {
+    if !is_zh_cn(lang) {
         HtmlLabels {
             lang_attr: "en",
             chat_history: "Chat history",
@@ -2006,8 +2020,12 @@ mod tests {
         assert_eq!(fids, vec!["gf1"], "只留这个群的文件记录并去重");
         assert_eq!(doc.files[0].local_file_state, "missing");
 
-        let en = build_export(&context(), &snapshot, &[group], "group", "g1", 9000, "en").unwrap();
+        let en = build_export(&context(), &snapshot, &[group.clone()], "group", "g1", 9000, "en").unwrap();
         assert_eq!(en.conversation.title, "客厅电脑, Peer-B");
+        let tw = build_export(&context(), &snapshot, &[group.clone()], "group", "g1", 9000, "zh-TW").unwrap();
+        assert_eq!(tw.conversation.title, "客厅电脑, Peer-B");
+        let ja = build_export(&context(), &snapshot, &[group], "group", "g1", 9000, "ja").unwrap();
+        assert_eq!(ja.conversation.title, "客厅电脑, Peer-B");
     }
 
     #[test]
@@ -2074,6 +2092,50 @@ mod tests {
         assert!(en.contains("Attachments not included"));
         assert!(en.contains("Missing on this device"));
         assert!(en.contains("not a full backup"));
+
+        // 非简体语言（繁體、日语、德语等）统一回退英文标签，绝不显示简体中文。
+        for lang in ["zh-TW", "zh-Hant", "zh-HK", "zh-MO", "ja", "de"] {
+            let html = render_html(&doc, lang);
+            assert!(html.contains("<html lang=\"en\">"), "{lang}");
+            assert!(html.contains("Attachments not included"), "{lang}");
+            assert!(html.contains("Missing on this device"), "{lang}");
+            assert!(!html.contains("附件未包含"), "{lang}");
+            assert!(!html.contains("不是完整备份"), "{lang}");
+        }
+    }
+
+    #[test]
+    fn export_labels_only_use_chinese_for_simplified_chinese() {
+        for lang in ["zh-CN", "zh-Hans", "zh-Hans-CN", "zh", "zh-SG", "zh_CN"] {
+            assert!(is_zh_cn(lang), "{lang} 应视为简体中文");
+            let labels = html_labels(lang);
+            assert_eq!(labels.lang_attr, "zh-CN", "{lang}");
+            assert_eq!(labels.chat_history, "聊天记录", "{lang}");
+            assert_eq!(broadcast_title("团队", lang), "群发 · 团队", "{lang}");
+            assert_eq!(broadcast_title("  ", lang), "群发 · 未命名群发", "{lang}");
+        }
+        for lang in [
+            "en",
+            "en-US",
+            "zh-TW",
+            "zh-Hant",
+            "zh-Hant-TW",
+            "zh-Hant-CN",
+            "zh-HK",
+            "zh-MO",
+            "ja",
+            "de",
+            "fr",
+            "",
+            "   ",
+        ] {
+            assert!(!is_zh_cn(lang), "{lang} 不应视为简体中文");
+            let labels = html_labels(lang);
+            assert_eq!(labels.lang_attr, "en", "{lang}");
+            assert_eq!(labels.chat_history, "Chat history", "{lang}");
+            assert_eq!(broadcast_title("团队", lang), "Broadcast · 团队", "{lang}");
+            assert_eq!(broadcast_title("", lang), "Broadcast · Untitled broadcast", "{lang}");
+        }
     }
 
     #[test]

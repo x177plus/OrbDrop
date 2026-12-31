@@ -7,8 +7,18 @@
  * 一次性 key、再各写两份译文，这里采用 gettext 那套做法：**中文原文就是 msgid**。
  *
  * - 源语言（`zh-CN`）不需要译文：查不到就直接用 msgid 本身，占位符照旧替换。
- * - `en` 的译文按 msgid 存在 `i18n/locales/en/*.json` 里。
+ * - 其他语言的译文按 msgid 存在 `i18n/locales/<id>/*.json` 里（`meta.json` 除外）。
+ * - 非源语言缺少某条 msgid 时先回退到 `en` 译文，再回退 msgid 本身，避免回退到中文原文。
  * - 系统语言不在支持列表里 → 一律英语（`en`）。
+ *
+ * ## 语言自动发现（新增语言不改本文件）
+ *
+ * `i18n/locales/<id>/` 下的所有 `*.json` 由 Vite `import.meta.glob` 自动发现并合并：
+ * - `<id>/meta.json`：`{ "label": "日本語", "order": 30 }`（`order` 可省略，缺省排在最后并按 id 排序）；
+ * - `<id>/<片段>.json`：与 en 同名的词典片段（`zh-CN` 是源语言，只需 `meta.json`）。
+ *
+ * 设置里的语言顺序 = `meta.json` 的 `order`（升序，再按 id）。语言标签解析除了中文/英语的
+ * 显式别名外，也按 `SUPPORTED_LOCALES` 自动匹配：新增 `locales/ja/` 后 `ja` / `ja-JP` 即生效。
  *
  * 代价与约定：
  * - 同一条中文在不同上下文要译成不同英文时，改中文原文区分（加一个词），不要造第二套 key。
@@ -23,55 +33,78 @@
  *
  * ## 默认语言
  *
- * **没有「跟随系统」这一档**：首次启动直接取系统语言（支持 `en*` / `zh-CN` / `zh-Hans*`），
- * 不支持时用英语；解析出来的**具体语言**就是设置里的当前值，也写进后端配置与 localStorage。
+ * **没有「跟随系统」这一档**：首次启动直接取系统语言（支持 `en*` / 简体 `zh-*` / 繁體 `zh-Hant*`、
+ * `zh-TW` / `zh-HK` / `zh-MO` 以及 locales/<id>/ 自动发现的其他语言），不支持时用英语；
+ * 解析出来的**具体语言**就是设置里的当前值，也写进后端配置与 localStorage。
  * 之后系统语言再变也不会悄悄改掉用户的选择 —— 想换语言在设置里手动选。
  * 旧版本留下的 `auto` 仍在读取时解析成系统语言（配置与 localStorage 都是），随后写成具体值。
  */
 
-import common from './i18n/locales/en/common.json';
-import app from './i18n/locales/en/app.json';
-import desktopSettings from './i18n/locales/en/desktop-settings.json';
-import desktopConvo from './i18n/locales/en/desktop-convo.json';
-import desktopComponents from './i18n/locales/en/desktop-components.json';
-import stores from './i18n/locales/en/stores.json';
-import mobileCore from './i18n/locales/en/mobile-core.json';
-import mobileTabs from './i18n/locales/en/mobile-tabs.json';
-import mobileSheetsA from './i18n/locales/en/mobile-sheets-a.json';
-import mobileSheetsB from './i18n/locales/en/mobile-sheets-b.json';
-import mobileShares from './i18n/locales/en/mobile-shares.json';
-
-export type Locale = 'en' | 'zh-CN';
+export type Locale = string;
 
 export type TParams = Record<string, string | number | undefined>;
 
 type PluralForms = Partial<Record<Intl.LDMLPluralRule, string>> & { other: string };
 type Translation = string | PluralForms;
 
-const CATALOGS: Record<Locale, Record<string, Translation> | null> = {
-  en: Object.assign(
-    {},
-    common,
-    app,
-    desktopSettings,
-    desktopConvo,
-    desktopComponents,
-    stores,
-    mobileCore,
-    mobileTabs,
-    mobileSheetsA,
-    mobileSheetsB,
-    mobileShares,
-  ) as Record<string, Translation>,
-  // 源语言：msgid 就是中文，不需要再抄一份。
-  'zh-CN': null,
-};
+type LocaleMeta = { label: string; order: number };
 
-/** 支持的语言。顺序 = 设置里的排列顺序；`label` 用该语言自己的写法。 */
+/** eager glob 的 JSON 在不同 Vite 版本下可能带一层 `default`；统一取出真正的 JSON 对象。 */
+function jsonObject(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const obj = raw as Record<string, unknown>;
+  const inner = obj.default;
+  if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+    return inner as Record<string, unknown>;
+  }
+  return obj;
+}
+
+const LOCALE_MODULES = import.meta.glob('./i18n/locales/*/*.json', { eager: true }) as Record<
+  string,
+  unknown
+>;
+
+const CATALOGS: Record<string, Record<string, Translation>> = {};
+const LOCALE_META = new Map<string, LocaleMeta>();
+
+for (const [file, raw] of Object.entries(LOCALE_MODULES)) {
+  const match = /^\.\/i18n\/locales\/([^/]+)\/([^/]+)\.json$/.exec(file);
+  if (!match) continue;
+  const [, id, name] = match;
+  const data = jsonObject(raw);
+  if (name === 'meta') {
+    // 元数据文件不是词条片段：只读 label / order。
+    const label = typeof data.label === 'string' && data.label.trim() ? data.label.trim() : id;
+    const order =
+      typeof data.order === 'number' && Number.isFinite(data.order)
+        ? data.order
+        : Number.MAX_SAFE_INTEGER;
+    LOCALE_META.set(id, { label, order });
+    continue;
+  }
+  let catalog = CATALOGS[id];
+  if (!catalog) CATALOGS[id] = catalog = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (key === 'default') continue;
+    catalog[key] = value as Translation;
+  }
+}
+
+// 只带词典片段、没写 meta.json 的目录也能被发现（label 退回 id）；正常情况都应有 meta.json。
+for (const id of new Set([...Object.keys(CATALOGS), ...LOCALE_META.keys()])) {
+  if (!LOCALE_META.has(id)) LOCALE_META.set(id, { label: id, order: Number.MAX_SAFE_INTEGER });
+}
+
+/** 支持的语言。顺序 = meta.json 的 `order`（升序，再按 id）；`label` 用该语言自己的写法。 */
 export const SUPPORTED_LOCALES: ReadonlyArray<{ id: Locale; label: string }> = [
-  { id: 'en', label: 'English' },
-  { id: 'zh-CN', label: '简体中文' },
-];
+  ...LOCALE_META.entries(),
+]
+  .sort(([idA, metaA], [idB, metaB]) => {
+    if (metaA.order !== metaB.order) return metaA.order - metaB.order;
+    return idA < idB ? -1 : idA > idB ? 1 : 0;
+  })
+  .map(([id, meta]) => ({ id, label: meta.label }));
 
 const STORAGE_KEY = 'orbdrop.language';
 const PLURAL_KEYS: Record<string, true> = {
@@ -102,23 +135,31 @@ function storageSet(value: string): void {
 /**
  * 把 BCP 47 语言标签收进支持列表。返回 `null` = 不支持。
  *
- * `zh` / `zh-Hans*` / `zh-CN` / `zh-SG` 归到简体中文；繁体（`zh-Hant*`、`zh-TW`、
- * `zh-HK`、`zh-MO`）**不**假装是简体 —— 按规则回退到英语。
+ * 繁体（`zh-Hant*`、`zh-TW*`、`zh-HK*`、`zh-MO*`）归到繁體中文；
+ * `zh` / `zh-Hans*` / `zh-CN` / `zh-SG` 等归到简体中文；`en*` 归到英语；
+ * 其他语言按 `locales/<id>/` 自动发现的支持列表匹配（先完整 id / `id-` 前缀，再按主语言）。
  */
 export function normalizeLocale(tag: string | null | undefined): Locale | null {
   if (!tag) return null;
   const raw = tag.trim().replace(/_/g, '-').toLowerCase();
   if (!raw) return null;
-  if (raw === 'zh-hant' || raw.startsWith('zh-hant-')) return null;
-  if (raw === 'zh-tw' || raw.startsWith('zh-tw-')) return null;
-  if (raw === 'zh-hk' || raw.startsWith('zh-hk-')) return null;
-  if (raw === 'zh-mo' || raw.startsWith('zh-mo-')) return null;
-  if (raw === 'en' || raw.startsWith('en-')) return 'en';
+  if (raw === 'zh-hant' || raw.startsWith('zh-hant-')) return 'zh-TW';
+  if (raw === 'zh-tw' || raw.startsWith('zh-tw-')) return 'zh-TW';
+  if (raw === 'zh-hk' || raw.startsWith('zh-hk-')) return 'zh-TW';
+  if (raw === 'zh-mo' || raw.startsWith('zh-mo-')) return 'zh-TW';
   if (raw === 'zh' || raw.startsWith('zh-')) {
     // 剩下的是 zh-Hans* / zh-CN / zh-SG 一类；`zh-*` 的未知子标签按简体处理。
     return 'zh-CN';
   }
-  return null;
+  if (raw === 'en' || raw.startsWith('en-')) return 'en';
+  const exact = SUPPORTED_LOCALES.find(({ id }) => {
+    const lower = id.toLowerCase();
+    return raw === lower || raw.startsWith(`${lower}-`);
+  });
+  if (exact) return exact.id;
+  const primary = raw.split('-')[0];
+  const byPrimary = SUPPORTED_LOCALES.find(({ id }) => id.toLowerCase().split('-')[0] === primary);
+  return byPrimary ? byPrimary.id : null;
 }
 
 /** 系统语言；都不支持时英语。只看主语言（与后端 `sys-locale` 同一口径）。 */
@@ -132,7 +173,7 @@ export function systemLocale(): Locale {
  * 把配置 / localStorage 里的值收成设置里真正选中的语言。
  *
  * - 空值或旧版的 `auto` = 首次启动（或旧数据迁移）：取系统语言。
- * - 支持的语言原样保留；其他明确写下的语言（含繁体）按规则回退英语。
+ * - 支持的语言原样保留；其他明确写下的语言按规则回退英语。
  */
 export function normalizePreference(pref: string | null | undefined): Locale {
   if (!pref || pref.trim().toLowerCase() === 'auto') return systemLocale();
@@ -208,23 +249,32 @@ function pluralText(forms: PluralForms, count: number | undefined): string {
  * @param params 占位符表；数量放 `count`（或 `n`）以便按语言选复数形式
  */
 export function t(msgid: string, params?: TParams): string {
-  const table = CATALOGS[locale];
-  const entry = table?.[msgid];
-  let text: string;
-  if (entry === undefined) {
-    text = msgid;
-  } else if (typeof entry === 'string') {
-    text = entry;
-  } else {
-    const raw = params?.count ?? params?.n;
-    const count = typeof raw === 'number' ? raw : raw !== undefined ? Number(raw) : undefined;
-    text = pluralText(entry, count);
-  }
+  const entry = lookupEntry(msgid);
+  const text = entry === undefined ? msgid : entryText(entry, params);
   if (!params) return text;
   return text.replace(/\{(\w+)\}/g, (whole, name: string) => {
     const value = params[name];
     return value === undefined ? whole : String(value);
   });
+}
+
+/**
+ * 查一条译文：源语言直接走 msgid（返回 `undefined` 表示用 msgid 本身）；
+ * 其他语言缺词时回退到英文译文，避免给用户看简体中文原文。
+ */
+function lookupEntry(msgid: string): Translation | undefined {
+  if (locale === 'zh-CN') return undefined;
+  const entry = CATALOGS[locale]?.[msgid];
+  if (entry !== undefined) return entry;
+  if (locale !== 'en') return CATALOGS.en?.[msgid];
+  return undefined;
+}
+
+function entryText(entry: Translation, params: TParams | undefined): string {
+  if (typeof entry === 'string') return entry;
+  const raw = params?.count ?? params?.n;
+  const count = typeof raw === 'number' ? raw : raw !== undefined ? Number(raw) : undefined;
+  return pluralText(entry, count);
 }
 
 /** 供校验脚本与测试读：所有已登记的英文 msgid。 */

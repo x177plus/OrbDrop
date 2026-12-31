@@ -69,6 +69,16 @@
   let transferWorkers = $state("4");
   let transferBlockMb = $state("4");
 
+  /** 共享项回收站设置（后端 `AppSettings.shareTrash*`）：容量/条数/保留天数与占用。 */
+  // 容量默认值与后端 `default_share_trash_max_mb()` 一致：Android 256 MB，其余 1024 MB。
+  const defaultTrashMaxMb = () => (platform().os === "android" ? 256 : 1024);
+  let trashEnabled = $state(true);
+  let trashMaxMb = $state(defaultTrashMaxMb());
+  let trashMaxEntries = $state(200);
+  let trashRetentionDays = $state(7);
+  let trashUsage = $state<{ count: number; bytes: number; maxBytes: number; maxEntries: number } | null>(null);
+  let trashClearing = $state(false);
+
   /**
    * 「允许中转」（后端 `AppSettings.allowRelay` + `groupRelay`，**默认开**）：与桌面端**同一颗
    * 开关管两条路** —— ① 替够不着彼此的其它设备**盲转字节**（F-106 / S-09）：有些 AP 把同网段客户端
@@ -227,7 +237,45 @@
     relay = next.allowRelay || next.groupRelay;
     transferWorkers = String(next.transferWorkers);
     transferBlockMb = String(next.transferBlockMb);
+    trashEnabled = next.shareTrashEnabled !== false;
+    trashMaxMb = next.shareTrashMaxMb ?? defaultTrashMaxMb();
+    trashMaxEntries = next.shareTrashMaxEntries ?? 200;
+    trashRetentionDays = next.shareTrashRetentionDays ?? 7;
     store.resetForm({ deviceName: next.deviceName, port: next.port });
+  }
+
+  async function refreshTrashUsage(): Promise<void> {
+    try {
+      const res = await api.listShareTrash();
+      trashUsage = {
+        count: res.totalCount,
+        bytes: res.totalBytes,
+        maxBytes: res.maxBytes,
+        maxEntries: res.maxEntries,
+      };
+    } catch (e) {
+      console.error("Load share trash usage failed:", e);
+    }
+  }
+
+  async function clearTrashAll(): Promise<void> {
+    const ok = await store.confirmAction({
+      title: t("清空全部"),
+      desc: t("将清空全部共享项的回收站快照，清空后无法恢复。"),
+      confirmLabel: t("清空"),
+      danger: true,
+    });
+    if (!ok) return;
+    trashClearing = true;
+    try {
+      const n = await api.clearShareTrash(null);
+      store.toast(n > 0 ? t("已清空 {n} 条快照", { n }) : t("回收站已经是空的"), "trash");
+      await refreshTrashUsage();
+    } catch (e) {
+      store.failed(t("清空"), e);
+    } finally {
+      trashClearing = false;
+    }
   }
 
   async function load(): Promise<void> {
@@ -238,6 +286,7 @@
       languagePref = normalizePreference(s.language);
       adoptLanguagePreference(s.language);
       applyServer(s);
+      void refreshTrashUsage();
       // LocalSend 开关独立走 `set_localsend_enabled`，不参与这套表单：这里只读一次显示值，
       // 之后由开关自己更新（保存别的设置时不回写它）。
       localsendEnabled = s.localsendEnabled;
@@ -386,6 +435,10 @@
       allowRelay: relay,
       transferWorkers: clampNum(transferWorkers, 1, 8, saved.transferWorkers),
       transferBlockMb: clampNum(transferBlockMb, 1, 32, saved.transferBlockMb),
+      shareTrashEnabled: trashEnabled,
+      shareTrashMaxMb: trashMaxMb,
+      shareTrashMaxEntries: trashMaxEntries,
+      shareTrashRetentionDays: trashRetentionDays,
     };
   }
 
@@ -425,6 +478,7 @@
         }
       }
       saveState = "idle";
+      void refreshTrashUsage();
     } catch (e) {
       failed = true;
       saveState = "error";
@@ -623,6 +677,112 @@
               {t("安卓上固定保存到下载目录。")}
             </p>
           {/if}
+        </div>
+      </div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-label" use:stickyHead><span>{t("共享项回收站")}</span></div>
+      <div class="card gcard">
+        <div class="srow toggle-row">
+          <div class="srow-top">
+            <label class="slabel" for="mShareTrashEnabled">{t("启用共享项回收站")}<Hint>
+              {t("开启后，共享项里的旧内容在 WebDAV 覆盖/删除/MOVE/COPY、上传覆盖已有文件、共享树删除前会在本机留一份快照（只存在本机，不上传、不同步，对端不可见）。在资源管理器里直接改删共享目录、新建文件、移除共享项都不留快照。")}
+            </Hint></label>
+            <label class="switch">
+              <input
+                id="mShareTrashEnabled"
+                type="checkbox"
+                checked={trashEnabled}
+                aria-label={t("启用共享项回收站")}
+                onchange={(e: Event) => {
+                  trashEnabled = (e.currentTarget as HTMLInputElement).checked;
+                  scheduleSave();
+                }}
+              />
+              <span class="track"></span>
+            </label>
+          </div>
+          <p class="shelp">{t("覆盖或删除前保留旧内容快照")}</p>
+        </div>
+        <div class="srow">
+          <label class="slabel" for="mShareTrashMaxMb">{t("容量上限")}</label>
+          <select
+            class="input"
+            id="mShareTrashMaxMb"
+            value={trashMaxMb}
+            onchange={(e: Event) => {
+              trashMaxMb = Number((e.currentTarget as HTMLSelectElement).value);
+              scheduleSave();
+            }}
+          >
+            {#each [...new Set([256, 512, 1024, 2048, 5120, trashMaxMb])].sort((a, b) => a - b) as mb}
+              <option value={mb}>{t("{n} MB", { n: mb })}</option>
+            {/each}
+          </select>
+          <p class="shelp">{t("超过上限时按最旧优先淘汰；单条大于上限时跳过快照并放行原操作")}</p>
+        </div>
+        <div class="srow">
+          <label class="slabel" for="mShareTrashMaxEntries">{t("最大条数")}</label>
+          <select
+            class="input"
+            id="mShareTrashMaxEntries"
+            value={trashMaxEntries}
+            onchange={(e: Event) => {
+              trashMaxEntries = Number((e.currentTarget as HTMLSelectElement).value);
+              scheduleSave();
+            }}
+          >
+            {#each [...new Set([50, 100, 200, 500, trashMaxEntries])].sort((a, b) => a - b) as n}
+              <option value={n}>{t("{n} 条", { n })}</option>
+            {/each}
+          </select>
+          <p class="shelp">{t("一个被覆盖/删除的文件或一整棵目录树算 1 条")}</p>
+        </div>
+        <div class="srow">
+          <label class="slabel" for="mShareTrashRetentionDays">{t("保留天数")}</label>
+          <select
+            class="input"
+            id="mShareTrashRetentionDays"
+            value={trashRetentionDays}
+            onchange={(e: Event) => {
+              trashRetentionDays = Number((e.currentTarget as HTMLSelectElement).value);
+              scheduleSave();
+            }}
+          >
+            {#each [...new Set([1, 7, 30, 0, trashRetentionDays])].sort((a, b) => a - b) as d}
+              <option value={d}>{d === 0 ? t("永久（仅受容量/条数限制）") : t("{n} 天", { n: d })}</option>
+            {/each}
+          </select>
+          <p class="shelp">{t("过期条目在启动、新增快照或打开回收站时惰性清理")}</p>
+        </div>
+        <div class="srow">
+          <span class="slabel">{t("当前占用")}</span>
+          <p class="shelp">
+            {#if trashUsage}
+              {t("{count} 项 · {used} / 上限 {max}（最多 {entries} 条）", {
+                count: trashUsage.count,
+                used: formatFileSize(trashUsage.bytes),
+                max: formatFileSize(trashUsage.maxBytes),
+                entries: trashUsage.maxEntries,
+              })}
+            {:else}
+              {t("正在读取占用…")}
+            {/if}
+          </p>
+          <div style="display:flex;flex-wrap:wrap;gap:calc(8 * var(--u));margin-top:calc(4 * var(--u));">
+            <button
+              class="btn btn-secondary btn-sm"
+              type="button"
+              onclick={() => store.openSheet({ kind: "shareTrash", shareId: null, relPath: null, name: "" })}
+            >{t("查看全部…")}</button>
+            <button
+              class="btn btn-danger btn-sm"
+              type="button"
+              disabled={trashClearing || !trashUsage?.count}
+              onclick={() => void clearTrashAll()}
+            >{t("清空全部")}</button>
+          </div>
         </div>
       </div>
     </div>

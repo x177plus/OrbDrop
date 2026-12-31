@@ -609,6 +609,10 @@ function mockData(platform, options = {}) {
       transferWorkers: 4,
       transferBlockMb: 4,
       localsendEnabled: false,
+      shareTrashEnabled: true,
+      shareTrashMaxMb: 1024,
+      shareTrashMaxEntries: 200,
+      shareTrashRetentionDays: 7,
     },
     devices: options.devices ?? [
       {
@@ -663,6 +667,7 @@ function mockData(platform, options = {}) {
     peerTrees: options.peerTrees ?? FILE_PEER_TREES_FIXTURE,
     localTrees: options.localTrees ?? FILE_LOCAL_TREES_FIXTURE,
     trayCard: options.trayCard ?? null,
+    trashEntries: options.trashEntries ?? [],
   };
 }
 
@@ -700,6 +705,25 @@ function mockBootstrap(data) {
     clipboard_sync_accept: () => '',
     clipboard_sync_reject: () => undefined,
     list_shares: () => data.shares ?? [],
+    share_trash_list: (args) => {
+      const all = data.trashEntries ?? [];
+      const entries = all.filter(
+        (e) => (!args?.shareId || e.shareId === args.shareId) && (!args?.relPath || e.relPath === args.relPath),
+      );
+      const share = args?.shareId ? all.filter((e) => e.shareId === args.shareId) : [];
+      return {
+        entries,
+        totalBytes: entries.reduce((n, e) => n + e.size, 0),
+        totalCount: entries.length,
+        shareBytes: args?.shareId ? share.reduce((n, e) => n + e.size, 0) : null,
+        shareCount: args?.shareId ? share.length : null,
+        maxBytes: (data.settings.shareTrashMaxMb ?? 1024) * 1024 * 1024,
+        maxEntries: data.settings.shareTrashMaxEntries ?? 200,
+        retentionDays: data.settings.shareTrashRetentionDays ?? 7,
+        enabled: data.settings.shareTrashEnabled !== false,
+      };
+    },
+    share_trash_clear: () => 0,
     list_inbox: () => data.inbox ?? [],
     list_inbox_children: (args) => data.inboxTrees?.[args?.path] ?? [],
     peer_shares: (args) => ({ shares: data.peerShares?.[args?.peerId] ?? [] }),
@@ -844,6 +868,10 @@ function mockBootstrap(data) {
     update_settings: (args) => {
       // 真实后端会落盘并返回整份 AppSettings；冒烟只需要写回并能被 get_settings 读到。
       Object.assign(data.settings, args?.req ?? {});
+      return data.settings;
+    },
+    set_language: (args) => {
+      data.settings.language = args?.preference ?? data.settings.language;
       return data.settings;
     },
   };
@@ -5911,6 +5939,123 @@ async function scenarioDesktop(browser, url) {
   }
 }
 
+/** 设置页语言切换（11 种语言）与共享项回收站弹窗：真实浏览器渲染无运行时错误。 */
+async function scenarioShareTrashAndLanguage(browser, url) {
+  console.log('\n--- 语言切换与共享项回收站弹窗（桌面 488px）---');
+  const trashEntry = {
+    id: 'trash-smoke-1',
+    shareId: 'share-docs',
+    shareName: '项目文档',
+    shareRoot: 'C:\\Work\\项目文档',
+    relPath: '旧版本.txt',
+    isDir: false,
+    size: 2048,
+    fileCount: 0,
+    op: 'overwrite',
+    source: 'local',
+    actorId: 'me',
+    actorName: '',
+    createdAt: Date.now() - 60_000,
+    originalMtime: null,
+    shareExists: true,
+    shareAvailable: true,
+    targetExists: false,
+    payloadPath: 'C:\\trash\\trash-smoke-1',
+  };
+  const { cdp } = await openPage(browser, url, 'desktop', 488, 660, { trashEntries: [trashEntry] });
+  try {
+    await cdp.click('.orb');
+    await cdp.waitFor(`document.querySelector('.orb-stage')?.classList.contains('open')`, '主面板展开');
+    await cdp.click('.ua-tab', 3);
+    await cdp.waitFor(`!!document.querySelector('.ua-main.is-settings') && !!document.querySelector('#language')`, '设置页与语言选择器');
+    const initialLang = await cdp.eval(`({
+      label: document.querySelector('#language')?.getAttribute('aria-label') ?? '',
+      lang: document.documentElement.lang,
+    })`);
+    assert(
+      initialLang.lang === 'zh-CN' && initialLang.label.includes('简体中文'),
+      '默认界面语言为简体中文',
+      JSON.stringify(initialLang),
+    );
+
+    await cdp.click('#language');
+    await cdp.waitFor(`document.querySelectorAll('.lang-menu .lang-option').length === 11`, '语言菜单 11 项');
+    const labels = await cdp.eval(
+      `[...document.querySelectorAll('.lang-menu .lang-option')].map((el) => el.textContent.trim())`,
+    );
+    assert(
+      JSON.stringify(labels) ===
+        JSON.stringify([
+          'English',
+          '简体中文',
+          '繁體中文',
+          '日本語',
+          '한국어',
+          'Deutsch',
+          'Français',
+          'Español',
+          'Português (Brasil)',
+          'Русский',
+          'Italiano',
+        ]),
+      '语言菜单按顺序列出 11 种语言',
+      JSON.stringify(labels),
+    );
+    await cdp.click('.lang-menu .lang-option', 3);
+    await cdp.waitFor(
+      `document.documentElement.lang === 'ja' && document.querySelector('.ua-tab.active')?.textContent?.trim() === '設定'`,
+      '界面切换为日本語',
+    );
+    const jaHead = await cdp.eval(`document.querySelector('.ua-main.is-settings .ua-set-head')?.textContent?.trim() ?? ''`);
+    assert(jaHead === '言語', '切换日语后设置栏目文案同步', jaHead);
+
+    await clickByText(cdp, '.ua-main.is-settings .btn', 'すべて表示…');
+    await cdp.waitFor(`!!document.querySelector('#shareTrashDialog .trash-row')`, '回收站弹窗条目');
+    const trash = await cdp.eval(`({
+      title: document.querySelector('#shareTrashTitle')?.textContent?.trim() ?? '',
+      name: document.querySelector('#shareTrashDialog .trash-name')?.textContent?.trim() ?? '',
+      meta: document.querySelector('#shareTrashDialog .trash-meta')?.textContent?.trim() ?? '',
+      rows: document.querySelectorAll('#shareTrashDialog .trash-row').length,
+      actions: [...document.querySelectorAll('#shareTrashDialog .trash-actions .btn')].map((el) => el.textContent.trim()),
+    })`);
+    assert(
+      trash.title === '共有アイテムのごみ箱' && trash.rows === 1 && trash.name === '旧版本.txt',
+      '回收站弹窗显示快照条目',
+      JSON.stringify(trash),
+    );
+    assert(
+      trash.meta.includes('上書き済み') && trash.actions.includes('復元') && trash.actions.includes('別名で保存…'),
+      '回收站弹窗文案随界面语言切换',
+      JSON.stringify(trash),
+    );
+    await cdp.click('#shareTrashDialog .dialog-close');
+    await cdp.waitFor(`!document.querySelector('#shareTrashDialog')`, '关闭回收站弹窗');
+
+    await cdp.click('#language');
+    await cdp.waitFor(`document.querySelectorAll('.lang-menu .lang-option').length === 11`, '语言菜单再次展开');
+    await cdp.click('.lang-menu .lang-option', 0);
+    await cdp.waitFor(
+      `document.documentElement.lang === 'en' && document.querySelector('.ua-tab.active')?.textContent?.trim() === 'Settings'`,
+      '界面切换为 English',
+    );
+    const langCalls = await cdp.eval(
+      `(window.__MOCK_CALLS__ || []).filter((c) => c.cmd === 'set_language').map((c) => c.args?.preference)`,
+    );
+    assert(
+      JSON.stringify(langCalls) === JSON.stringify(['ja', 'en']),
+      '语言切换调用后端 set_language',
+      JSON.stringify(langCalls),
+    );
+    assert(cdp.errors.length === 0, '语言切换与回收站弹窗无未捕获异常', cdp.errors.join('; '));
+    assert(cdp.consoleErrors.length === 0, '语言切换与回收站弹窗无 console.error', cdp.consoleErrors.join('; '));
+  } catch (err) {
+    await logScenarioDiagnostics(cdp);
+    throw err;
+  } finally {
+    await cdp.close();
+  }
+}
+
 async function scenarioMobile(browser, url, width, height, { exerciseInvite = false } = {}) {
   console.log(`\n--- 移动 ${width}px ---`);
   const { cdp } = await openPage(browser, url, 'mobile', width, height);
@@ -10079,6 +10224,7 @@ async function main() {
     mobileVite = await startVite('mobile');
     browser = await launchBrowser(browserPath);
     await scenarioDesktop(browser, desktopVite.url);
+    await scenarioShareTrashAndLanguage(browser, desktopVite.url);
     await scenarioMobile(browser, mobileVite.url, 393, 852, { exerciseInvite: true });
     await scenarioMobile(browser, mobileVite.url, 360, 780);
     await scenarioConvoSearchInvitesAndEmpty(browser, desktopVite.url);

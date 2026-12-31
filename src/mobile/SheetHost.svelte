@@ -24,6 +24,7 @@
   import DeviceShareSettingsSheet from "./sheets/DeviceShareSettingsSheet.svelte";
   import ShareEntryActionsSheet from "./sheets/ShareEntryActionsSheet.svelte";
   import ShareHistorySheet from "./sheets/ShareHistorySheet.svelte";
+  import ShareTrashSheet from "./sheets/ShareTrashSheet.svelte";
   import BrowseEntryActionsSheet from "./sheets/BrowseEntryActionsSheet.svelte";
   import RenameShareSheet from "./sheets/RenameShareSheet.svelte";
   import LocalAddressSheet from "./sheets/LocalAddressSheet.svelte";
@@ -86,6 +87,13 @@
     path={sheet.path}
     name={sheet.name}
     isDir={sheet.isDir}
+    {onClose}
+  />
+ {:else if sheet.kind === "shareTrash"}
+  <ShareTrashSheet
+    shareId={sheet.shareId}
+    relPath={sheet.relPath}
+    name={sheet.name}
     {onClose}
   />
  {:else if sheet.kind === "localAddresses"}

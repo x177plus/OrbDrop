@@ -28,6 +28,7 @@ OrbDrop（中文名「遨桌」）是一个局域网文件工具，界面主体�
 - **上传到共享项（真写入）** —— 在对端共享树里的目录上右键「上传到此文件夹…」（或把本机文件拖到那个目录上），文件直接写进对端磁盘上的那个目录。对端共享项开着广播、这台设备在共享范围内且允许写回、且两台设备有长连接时，文件**直接写入（同名覆盖），不再弹接收确认**；写权限与 Beyond Compare 那条 WebDAV 面同一口径。传输复用会话文件消息的断点续传内核。
 - **更新记录** —— 在共享项的文件/目录上右键，向**共享项设备**查询谁在什么时候改过。记录只存在共享项设备上（本机编辑、WebDAV/Beyond Compare 写入、OrbDrop 自动写回只有它知道是谁）；其他设备通过长连接向它查询。文件显示「本机/对端最近更新」+ 时间线；目录列出有变化的文件及每个文件的最新一条。
 - **删除共享文件/文件夹** —— 本机 / 对端共享树里的文件或目录右键「删除文件 / 删除文件夹」（红色，菜单第一组）：确认后真的删掉共享项里的这一份，文件直接删、目录递归删（确认框写明"及其全部内容"）；共享项根不给。本机删除直接落盘；对端删除走共享项设备带 token 的 `DELETE /entry`，由对端执行。两端「更新记录」都会记一条 `deleted`，写清是谁删的、什么时候。
+- **共享项回收站（快照）** —— 共享项设备本机的安全网（数据目录 `share-trash/`，不上传、不同步、对端不可见）：WebDAV `PUT` 覆盖、`DELETE`、`MOVE`/`COPY` 覆盖目标、`/push/upload` 覆盖已有同名文件、共享树删除（本机与对端 `DELETE /entry`）之前，旧内容会留一份快照（一条 = 一个文件或一整棵目录树；目录树内的文件字节计入容量）。本机共享项行右键「回收站…」、共享树内文件/文件夹右键「历史版本…」、设置页「共享项回收站」（开关、容量上限、最大条数、保留天数、占用、查看全部/清空全部）都可查看；可恢复到原位置（冲突确认后覆盖前再快照一次）或另存为（目录打包/选目录，保留条目），恢复后更新记录追加 `restored`。默认开：桌面 1024 MB / Android 256 MB、最多 200 条、保留 7 天；超限按最旧淘汰，单条超限跳过快照并放行原操作（本机删除确认框提前提示），回收站 I/O 异常会阻断本次删除/覆盖。资源管理器里直接改删共享目录、新建文件、移除共享项不留快照。
 - **直接打开文件** —— 本机与对端共享树里的文件都**双击**用系统默认程序打开（右键也有「打开」；对端文件右键还有「打开所在文件夹」，打开本机工作副本所在目录；「下载到本地」仍在对端项右键菜单里）；双击目录是展开。正在下载的那一行双击仍是暂停/继续。Windows 用按需水合的占位符（程序读到哪段才拉哪段）；macOS / Linux / 安卓保留一份**稳定本地工作副本**。一个远端项在生命周期内**永远对应同一个本地路径**：保存后大小/mtime 稳定约 2s 自动写回；对端更新时，本地没有修改就**原地刷新同一路径**（Windows 更新同一个 CFAPI 占位符，macOS / Linux / 安卓写入同一个文件，不再删掉重建/rename 替换；编辑器看到的是修改而不是删除；已经打开文件的编辑器可能仍需自行重载）。两侧都改过时会提示冲突，绝不静默覆盖；「强制写回」才用本地副本覆盖。要求对端已配对且有长连接。单文件共享项根也支持写回（整份原子替换那个文件）。
 
 只在局域网内使用：不做公网穿透、不做中继服务器、不依赖云、不需要账号。
@@ -37,8 +38,8 @@ OrbDrop（中文名「遨桌」）是一个局域网文件工具，界面主体�
 ## 下载
 
 先选平台，再按“应该下载”那一列拿文件；`<版本>` 是 Release 的版本号（例如 `0.4.7`）。
-GitHub / Gitee 的下载页：[GitHub 最新版](https://github.com/x177plus/OrbDrop/releases/latest) ·
-[Gitee 最新版](https://gitee.com/x177plus/OrbDrop/releases) · [官网](https://app.177.plus/OrbDrop/)。
+下载页：[GitHub 最新版](https://github.com/x177plus/OrbDrop/releases/latest) ·
+[官网](https://app.177.plus/OrbDrop/)。（Gitee 只保留给 0.4.7 及更早客户端的过渡 `update.json`，安装包发布在 GitHub。）
 
 | 平台 | 应该下载 | 说明 |
 | --- | --- | --- |
@@ -60,11 +61,12 @@ APK 装不上时按机型选包：手机上绝大多数是 arm64（`OrbDrop_<版
 
 ### 更新清单与校验
 
-清单地址是客户端的**编译期常量**，所以本仓承担这几个固定位置：
+清单地址是客户端的**编译期常量**（0.4.8 起），只探测两个固定位置：
 
 - GitHub：Release 附件 `update.json` —— `https://github.com/x177plus/OrbDrop/releases/latest/download/update.json`
-- Gitee：Release 附件 `update.json` —— `https://gitee.com/x177plus/OrbDrop/releases/download/latest/update.json`
-- Gitee 兜底：仓库根目录 `update.json` —— `https://gitee.com/x177plus/OrbDrop/raw/master/update.json`
+- gh-proxy：同一条 GitHub 地址的 `gh-proxy.com` 代理 —— `https://gh-proxy.com/https://github.com/x177plus/OrbDrop/releases/latest/download/update.json`
+
+每个产物带两条镜像：GitHub 直链在前、gh-proxy 代理链在后；Gitee 上的过渡清单（仅给 0.4.7 及更早客户端）顺序相反。Gitee 只保留过渡用 `update.json`（Release 附件 `releases/download/latest/update.json` 与 `raw/master/update.json` 兜底），**不再上传安装包**。
 
 清单里的下载地址都钉了 tag（`releases/download/vX.Y.Z/...`），老版本客户端不会因为新版本发布而下错包。每个产物都带 `size` 与 `sha256`（Windows / macOS / Linux 版另有 Tauri 更新签名 `sig`），下载后可以自己核对：`sha256sum OrbDrop_<版本>_windows_x64.exe` 或 `shasum -a 256 OrbDrop_<版本>_macos_universal.app.zip`。
 
@@ -139,10 +141,10 @@ APK 装不上时按机型选包：手机上绝大多数是 arm64（`OrbDrop_<版
 | 共享权限 | 「共享设置」可选所有设备或仅指定设备（离线设备可预选），并逐台设置「可写」「含隐藏」。隐藏项默认不进入远程目录树、文件/状态、公开共享链接、WebDAV、更新记录、上传与 ZIP；关闭「可写」后仍可浏览/下载，但上传、删除与 WebDAV 写方法会被拒绝。 |
 | 搜索与快捷键 | 会话、设备（≥4 台）与文件三页签都有标题旁行内搜索；聊天搜索覆盖会话、消息、文件名、发言人、引用与原设备名，支持原文 / 全拼 / 首字母、命中提示、只显示文件传输记录与每批 60 条分页。`Ctrl+F` 搜索当前页面，`Ctrl+K` 全局搜会话；Windows 关闭 WebView2 原生快捷键。 |
 | 导出 | 单会话导出 JSON / 自包含 HTML（桌面保存对话框 / 安卓系统保存），包含本机保留的消息与文件传输元数据并标注缺失附件；不内嵌附件本体、不加密、不提供完整备份 / 恢复。 |
-| 设置 | 下载目录与下载模式、文件消息按发送方分目录（设置项当前文案仍为「推送按发送方分目录」）、本机名称、端口、开机自启、**全局显隐快捷键**（默认 ``Alt + ` ``，macOS 为 ``Control + Option + ` ``；可录制新组合或恢复默认）、中转开关、传输并发与分块、**可选的 LocalSend v2.2 兼容**（文字和图片批次自动接收，图片静默落盘有小时预算），以及**界面语言**（首次启动直接采用系统语言，不支持时回退英语；之后可随时在 English / 简体中文之间手动切换）。选中即刻生效，并同步切换托盘菜单与安卓通知。**所有改动自动保存**：开关与单选改完立刻落盘，文本输入在失焦或回车时落盘，状态条显示「正在保存 / 已自动保存 / 保存失败」，没有「保存设置」按钮。日志按天轮转，落在数据目录。 |
+| 设置 | 下载目录与下载模式、文件消息按发送方分目录（设置项当前文案仍为「推送按发送方分目录」）、本机名称、端口、开机自启、**全局显隐快捷键**（默认 ``Alt + ` ``，macOS 为 ``Control + Option + ` ``；可录制新组合或恢复默认）、中转开关、传输并发与分块、**可选的 LocalSend v2.2 兼容**（文字和图片批次自动接收，图片静默落盘有小时预算），以及**界面语言**（首次启动直接采用系统语言，不支持时回退英语；之后可随时在 English / 简体中文 / 繁體中文 / 日本語 / 한국어 / Deutsch / Français / Español / Português (Brasil) / Русский / Italiano 之间手动切换）。选中即刻生效，并同步切换托盘菜单与安卓通知。**所有改动自动保存**：开关与单选改完立刻落盘，文本输入在失焦或回车时落盘，状态条显示「正在保存 / 已自动保存 / 保存失败」，没有「保存设置」按钮。日志按天轮转，落在数据目录。 |
 | LocalSend 兼容 | 默认关闭。开启且本机在线时加入 LocalSend 的 UDP 组播（`224.0.0.167:53317`）、应答 `register`，能与同一局域网的 LocalSend 设备互发消息与文件/文件夹；文本消息和整批图片自动接收并显示在会话里（图片静默落盘有小时预算，超出后那一批改为确认），普通文件仍要你确认。LocalSend 设备在列表里带 `LocalSend` 徽标，点开是一对一会话，不参与配对、长连接、群聊、共享浏览与中转。切到「离线」时两套协议一起停。开关立即生效；53317 被占用时回落主端口并在设置里显示状态，端口空出后自动接管。WebRTC / `web.localsend.org` 不在这一版里。 |
 | 安卓端 | 前台服务保活（后台仍在线、仍能收到文件消息），消息通知与保活通知是**两个渠道**（能单独关掉提醒而保住在线），可以在会话里发文件或**整个文件夹**（系统的目录选择器选一棵树，原生先把整棵拷进缓存再发送；对端收到同一棵相对路径），也可以把一个已安装应用的安装包发过去（落盘名带应用名、版本与包名），收件点一下用系统程序打开（`.apk` 直接进系统安装器），收件里还能把一份文件**保存到手机**（复制进相册 / 下载，别的应用因此看得见它；图片/视频进相册，其余进下载，不需要存储权限）；文件页「本机」段还能把手机上的文件/文件夹登记成共享项（首次按需申请「所有文件访问」，Android 11+；权限只控制能力，共享范围仍由用户逐项选择），之后 PC 走同一套广播 / 浏览 / 下载 / WebDAV，空目录也能当投递箱；手机也能当中转方。 |
-| 自更新 | 清单里的产物同时带 `sha256` 与 minisign 签名；桌面端就地更新（Windows 单文件 exe 用刚下好的新 exe 当 helper 覆盖自己，失败回滚旧版；Linux AppImage 用 shell helper 原子替换并重启；macOS 用 helper 替换 `.app`）；下载按 GitHub → Gitee 顺序测速切换，并记住 24 小时内的优选镜像。 |
+| 自更新 | 清单里的产物同时带 `sha256` 与 minisign 签名；桌面端就地更新（Windows 单文件 exe 用刚下好的新 exe 当 helper 覆盖自己，失败回滚旧版本；Linux AppImage 用 shell helper 原子替换并重启；macOS 用 helper 替换 `.app`）；清单按 GitHub 直连 → gh-proxy 代理顺序获取，产物下载也按 GitHub 直链 → gh-proxy 顺序测速切换，并记住 24 小时内的优选镜像。 |
 
 ## 明确不做
 
@@ -179,7 +181,7 @@ npm run android:build:arm64  # 只编 arm64 的安卓 release 包
 
 质量门禁：`npm run check:i18n`、`npm run tokens:check`、`npm run legacy:check`、`npm run check:compat`、`npm run version:check`、`npm test`、`npm run test:smoke`，以及 Rust 的 `cargo test -- --test-threads=1`；GitHub Actions 在 Windows 上跑这些检查（[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)）。
 
-打包：`npm run build`（Windows 桌面端单文件 exe，无安装包）、`npm run mac:build`（macOS .app/.dmg）、`npm run linux:artifact`（Linux AppImage + deb）、`npm run android:release`（arm64 APK 并安装到设备）、`npm run release`（构建 + 发布到两个发行仓；版本号先用 `npm run bump -- 0.4.7` 升，正式发布需同时传入 `--macos-zip`/`--macos-dmg` 与 `--linux-appimage`/`--linux-deb`，保证每个桌面端都有产物）。`npm run mirror` 启动本机镜像演练台，用来测更新链路。
+打包：`npm run build`（Windows 桌面端单文件 exe，无安装包）、`npm run mac:build`（macOS .app/.dmg）、`npm run linux:artifact`（Linux AppImage + deb）、`npm run android:release`（arm64 APK 并安装到设备）、`npm run release`（构建 + 把全部产物发布到 GitHub Release，Gitee 侧只保留过渡用 `update.json`；版本号先用 `npm run bump -- 0.4.7` 升，正式发布需同时传入 `--macos-zip`/`--macos-dmg` 与 `--linux-appimage`/`--linux-deb`，保证每个桌面端都有产物）。`npm run mirror` 启动本机镜像演练台，用来测更新链路。
 
 在一台机器上开多份（拿自己当两台设备测）需要每份各自的数据目录与端口：设 `ORBDROP_ALLOW_MULTI=1` 与对应的 `ORBDROP_DATA_DIR`。这个模式下 mDNS 默认只走回环：局域网上其他机器（包括本机那份正式版）都看不见这些实例。确实需要让调试实例出现在局域网里时，单独给它设 `ORBDROP_MDNS_SCOPE=lan`；完全不广播则设 `off`（手动添加仍然可用）。
 

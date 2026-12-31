@@ -1,0 +1,61 @@
+<resources>
+    <string name="app_name">"OrbDrop"</string>
+    <string name="main_activity_title">"OrbDrop"</string>
+    <!-- The persistent foreground-service notification (F-81): its only job is to keep the system from reclaiming the process. -->
+    <string name="notif_channel_keepalive">"Mantenerse conectado"</string>
+    <string name="notif_channel_keepalive_desc">"Mantiene OrbDrop en línea en segundo plano para que nunca te pierdas los archivos que te envíen."</string>
+    <string name="notif_keepalive_title">"OrbDrop está en ejecución"</string>
+    <string name="notif_keepalive_text">"En línea en la red local, listo para recibir archivos."</string>
+    <!-- The incoming-message notification (F-108): a separate channel from the persistent one above, so the
+         message alerts can be turned off on their own in system settings while "Stay connected" keeps running. -->
+    <string name="notif_channel_messages">"Notificaciones de mensajes"</string>
+    <string name="notif_channel_messages_desc">"Te avisa cuando un dispositivo te envía un mensaje. Desactivarlo no afecta a que OrbDrop siga en línea en segundo plano."</string>
+
+    <!-- User-facing errors surfaced from the Android plugins (invoke.reject / thrown exceptions). -->
+    <string name="file_open_missing">"El archivo ya no existe: %1$s"</string>
+    <string name="file_open_is_directory">"Esto es una carpeta: Android no tiene una app genérica para abrir carpetas"</string>
+
+    <!-- “Save to phone” (ExportFilePlugin): copies one inbox file into the system gallery / Downloads. -->
+    <string name="export_not_owned">"Solo se pueden guardar archivos que pertenezcan a esta app: %1$s"</string>
+    <string name="export_missing">"El archivo ya no existe: %1$s"</string>
+    <string name="export_is_directory">"Esto es una carpeta: Guardar en el teléfono maneja un archivo cada vez"</string>
+    <string name="export_no_output">"El sistema no proporcionó un lugar para escribir este archivo"</string>
+    <string name="export_publish_failed">"No se pudo terminar de guardar el archivo en la galería"</string>
+    <string name="export_unknown_state">"No se pudo limpiar el marcador provisional de la galería; el estado del guardado es desconocido: %1$s"</string>
+    <string name="export_open_failed">"No se puede abrir el diálogo del sistema “Guardar en”"</string>
+
+    <string name="pick_open_failed">"No se puede abrir el selector del sistema"</string>
+    <string name="pick_cache_dir_failed">"No se puede crear el directorio temporal de envío: %1$s"</string>
+    <string name="pick_read_failed">"No se puede leer el elemento seleccionado: %1$s"</string>
+    <string name="pick_empty">"El elemento seleccionado está vacío: %1$s"</string>
+    <string name="pick_folder_read_failed">"No se puede leer la carpeta seleccionada: %1$s"</string>
+    <string name="pick_folder_copy_failed">"No se puede copiar “%1$s” fuera de la carpeta seleccionada: %2$s"</string>
+    <string name="pick_folder_empty">"La carpeta seleccionada no contiene archivos para enviar"</string>
+
+    <string name="paste_cache_dir_failed">"No se puede crear el directorio temporal de pegado: %1$s"</string>
+    <string name="paste_read_failed">"No se puede leer esta imagen del portapapeles: %1$s"</string>
+    <string name="paste_empty">"La imagen del portapapeles está vacía"</string>
+
+    <string name="settings_battery_optimization_failed">"No se pueden abrir los ajustes de optimización de batería: ve manualmente a Configuración → Batería → Gestión de inicio de apps / Más ajustes de batería"</string>
+    <string name="settings_autostart_failed">"No se pueden abrir los ajustes del sistema: ve manualmente a Configuración → Apps → OrbDrop y activa el inicio automático / inicio asociado / actividad en segundo plano"</string>
+    <string name="settings_background_power_failed">"No se pueden abrir los ajustes del sistema: ve manualmente a Configuración → Batería → Gestión de consumo en segundo plano → OrbDrop y elige Permitir actividad en segundo plano / Permitir alto consumo en segundo plano"</string>
+
+    <string name="store_no_handler">"Ninguna app de este dispositivo puede abrir %1$s"</string>
+
+    <string name="notif_settings_failed">"No se pueden abrir los ajustes de notificaciones: ve manualmente a Configuración → Notificaciones y barra de estado → OrbDrop"</string>
+
+    <string name="apps_missing_package">"No se indicó ningún nombre de paquete"</string>
+
+    <string name="clipboard_unavailable">"Este dispositivo no tiene servicio de portapapeles del sistema"</string>
+
+    <!-- System share target (MainActivity SEND / SEND_MULTIPLE intent filters). -->
+    <string name="share_target_label">"Enviar a OrbDrop"</string>
+    <string name="share_no_files">"Nada que enviar: comparte una imagen o un archivo"</string>
+
+    <!-- Sharing this device's own files as OrbDrop share items (ShareStoragePlugin). -->
+    <string name="share_storage_unsupported">"El uso compartido directo requiere Android 11 o superior"</string>
+    <string name="share_storage_not_granted">"No se ha concedido “Acceso a todos los archivos”"</string>
+    <string name="share_storage_request_failed">"No se puede abrir la página de ajustes de “Acceso a todos los archivos”: ve manualmente a Configuración → Apps → Acceso especial a apps → Acceso a todos los archivos → OrbDrop"</string>
+    <string name="share_storage_read_failed">"No se puede leer esta carpeta: %1$s"</string>
+    <string name="share_storage_out_of_root">"Esta ruta está fuera del almacenamiento compartido"</string>
+</resources>

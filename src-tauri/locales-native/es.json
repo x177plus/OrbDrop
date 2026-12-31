@@ -1,0 +1,22 @@
+{
+  "tray.open": "Abrir panel",
+  "tray.copy_address": "Copiar dirección",
+  "tray.open_inbox": "Carpeta de recepción",
+  "tray.check_update": "Buscar actualizaciones",
+  "tray.status": "Estado",
+  "tray.online": "En línea",
+  "tray.offline": "Sin conexión",
+  "tray.quit": "Salir",
+  "tray.tooltip.online": "OrbDrop · En línea",
+  "tray.tooltip.offline": "OrbDrop · Sin conexión (invisible en la red local)",
+  "tray.tip.copied": "OrbDrop · Se copió {value}",
+  "tray.tip.copy_failed": "OrbDrop · Error al copiar",
+  "tray.tip.open_inbox_failed": "OrbDrop · No se pudo abrir la carpeta de recepción",
+  "tray.tip.update_uptodate": "OrbDrop · Ya tienes la última versión",
+  "tray.tip.update_available": "OrbDrop · Versión {value} disponible",
+  "tray.tip.update_failed": "OrbDrop · Error al buscar actualizaciones",
+  "tray.tip.update_checking": "OrbDrop · Buscando actualizaciones…",
+  "notify.image": "[Imagen]",
+  "notify.group": "Chat grupal",
+  "group_notification_body": "{who}: {body}"
+}

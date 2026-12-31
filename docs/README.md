@@ -19,7 +19,7 @@
 | [cfapi-mirror.md](cfapi-mirror.md) | F-46 拖拽下载的第二条实现：CFAPI 占位符（0.22 ms / 0 字节）+ 目标进程真读时才从对端拉字节 | **现行**；核心链路已端到端验证，**实机拖放手势未验证**（§6） | `src-tauri/src/mirror/` |
 | [p2-beyondcompare.md](p2-beyondcompare.md) | Beyond Compare 集成：`BCProfiles.xml` 注入与密码信封、回环代理与命名空间改写、写回 | **现行**；读路径已实测，**写回未用真机 BC 验证**（§4） | `src-tauri/src/bc.rs`、`src-tauri/src/server/proxy.rs` |
 | [relay.md](relay.md) | 局域网中转：盲转（F-106）、跨网段中转记忆与失效转移（F-107）、锚点与反向传播、安卓当锚点 | **现行**（已实现；与设计的偏离与未验部分见 §17） | `src-tauri/src/relay.rs`、`server/routes_relay.rs`、`server/routes_discover.rs`、`config.rs` |
-| [update.md](update.md) | 自更新与发行链路（F-110）：不用官方 updater 的理由、清单与信任链、Gitee 镜像切换、覆盖 exe、发布流程 | **现行**（运维向） | `src-tauri/src/update/`、`scripts/release.mjs` |
+| [update.md](update.md) | 自更新与发行链路（F-110）：不用官方 updater 的理由、清单与信任链、GitHub 直连 → gh-proxy 镜像切换、Gitee 过渡清单计划、覆盖 exe、发布流程 | **现行**（运维向） | `src-tauri/src/update/`、`scripts/release.mjs` |
 | [macos.md](macos.md) | macOS 移植：窗口外壳、拖出/暂存、BC、自更新、构建与真机验证清单 | **现行代码，已构建/启动冒烟，功能待逐项验证** | 全仓的 `cfg(target_os = "macos")` 分支、`Info.plist`、`scripts/macos-artifact.mjs` |
 | [linux.md](linux.md) | Linux 桌面端（x86_64）：AppImage/deb、平台差异、已知限制、桌面环境检查清单 | **已支持**（AppImage/deb；Ubuntu 22.04 构建与 Ubuntu 24.04 WSL2 运行已实测） | `cfg(target_os = "linux")` 分支、`scripts/linux-artifact.mjs`、`.github/workflows/linux.yml` |
 | [stickers.md](stickers.md) | 表情包：本机收藏面板（两行横滑、上传、长按删除、管理多选）、压缩、表情联想、发送形态；数据源为 ChineseBQB 本地索引 + 斗图啦 HTML 直取（C 方案） | **已实现**（v0.2，2026-12-08） | 已落地 |

@@ -26,11 +26,14 @@
 
 **单仓**：发布与源码是**同一个仓库**（GitHub / Gitee 两个远端同址）。GitHub 的 `master` 是唯一的
 开发历史，发布脚本在它上面追加提交、打 tag、push；Gitee 的 `master` 是一条**发布快照链**（见 §19），
-不承载逐条开发提交。清单地址是编译期常量里的那几条（GitHub 走 Release 附件 `update.json`；
-Gitee 优先走 Release 附件 `releases/download/latest/update.json`，仓库根 `raw/master/update.json`
-作最后兜底）—— 所以**发布必须落在 `master` 分支**，`update.json` 必须在仓库根，且每个 Gitee
-Release 都要带 `update.json` 附件。tag 分两套：发布的 `vX.Y.Z` 指向那次发布提交、Release 挂在它上面；
-源码侧的对应关系用 `src-vX.Y.Z`（0.0.1 / 0.0.2 的源码提交是 `0f4a760` / `8b4582a`），两套不撞名。
+不承载逐条开发提交。**新版本客户端（0.4.8 起）只依赖 GitHub**：清单地址是编译期常量里的两条
+（GitHub 直连 Release 附件 `releases/latest/download/update.json` → `gh-proxy.com` 代理的同一条地址，
+见 §4 / §5）；Gitee 只保留**过渡用的 `update.json`**（Gitee Release 唯一附件 +
+`raw/master/update.json` 兜底），给 0.4.7 及更早的老客户端读清单，**不再上传安装包**（见 §21）——
+所以**发布必须落在 `master` 分支**，根 `update.json` 是 GitHub 版（GitHub 直链优先），Gitee 快照
+分支根的 `update.json` 是 Gitee 过渡版（gh-proxy 优先），两份清单除 mirrors 顺序外完全一致。
+tag 分两套：发布的 `vX.Y.Z` 指向那次发布提交、Release 挂在它上面；源码侧的对应关系用
+`src-vX.Y.Z`（0.0.1 / 0.0.2 的源码提交是 `0f4a760` / `8b4582a`），两套不撞名。
 Gitee 侧只保留 `vX.Y.Z`，`src-vX.Y.Z` 只在 GitHub。
 
 > **口径变更（2026-10-14 / 2026-10-20）**：本节原写「发布仓（公开）+ 源码仓（私有）」与「源码将来要
@@ -68,24 +71,36 @@ arm64 包，armv7/x86 的机器装上去只会得到 `INSTALL_FAILED_NO_MATCHING
 
 ```json
 {
-  "version": "0.0.2", "versionCode": 2, "notes": "…", "pubDate": "2026-10-09T12:00:00Z",
-  "desktop": { "windows-x86_64": { "size": 0, "sha256": "…", "sig": "…", "mirrors": ["<GitHub>", "<Gitee>"] } },
-  "android": { "universal": { "size": 0, "sha256": "…", "mirrors": ["<GitHub>", "<Gitee>"] },
-               "arm64-v8a": { "size": 0, "sha256": "…", "mirrors": ["<GitHub>", "<Gitee>"] } }
+  "version": "0.4.8", "versionCode": 4008, "notes": "…", "pubDate": "2026-12-31T00:00:00Z",
+  "desktop": { "windows-x86_64": { "size": 0, "sha256": "…", "sig": "…",
+                                   "mirrors": ["<GitHub 直链>", "<gh-proxy 代理链>"] } },
+  "android": { "universal": { "size": 0, "sha256": "…",
+                              "mirrors": ["<GitHub 直链>", "<gh-proxy 代理链>"] },
+               "arm64-v8a": { "size": 0, "sha256": "…",
+                              "mirrors": ["<GitHub 直链>", "<gh-proxy 代理链>"] } }
 }
 ```
 
-- **清单地址是编译期常量**（`update::MANIFEST_ENDPOINTS`），与版本无关：GitHub 走
-  `releases/latest/download/update.json`；Gitee 优先走 Release 附件
-  `releases/download/latest/update.json`，仓库根 `raw/master/update.json` 是最后兜底。
-  - 发行版页上那个 `releases/download/v0.0.1/update.json`、GitHub 的 `latest` 与本次 Gitee Release
-    附件是**同一份文件**：`latest` 是别名，服务器 302 到当前最新那一版（`draft`/`prerelease` 不指）。
-    Gitee 仓库根那条则**不是**发行版附件，而是仓库文件 —— 发布脚本会把同一份清单写成**三处**
-    （仓库根 + GitHub Release 附件 + Gitee Release 附件），所以内容一致、地址不同。
-  - **为什么 Gitee 不再把 raw 当第一条**：`gitee.com/.../raw/...` 会 302 到
-    `raw.giteeusercontent.com`；这个域名在部分网络会被按 SNI 重置 TLS（本机实测 connect 后
-    `tls handshake eof`，同一 IP 换 SNI 能完成握手）。Release 附件落在 `foruda.gitee.com`，
-    不受这条路径影响。raw 仍保留为最后一条，给 foruda 不可达、但 raw CDN 可达的网络。
+- **清单地址是编译期常量**（`update::MANIFEST_ENDPOINTS`），与版本无关（新版本客户端只认两条）：
+  1. GitHub 直连：`https://github.com/x177plus/OrbDrop/releases/latest/download/update.json`
+  2. gh-proxy 代理：`https://gh-proxy.com/https://github.com/x177plus/OrbDrop/releases/latest/download/update.json`
+  - gh-proxy 链接的格式就是**前缀 + 原始 GitHub 直链**；`latest` 是别名，服务器 302 到当前最新
+    那一版（`draft`/`prerelease` 不指）。实测 gh-proxy 可访问且支持 Range。
+  - **Gitee 已从新客户端常量移除**：发布侧仍为 0.4.7 及更早客户端维护 Gitee 过渡清单
+    （`releases/download/latest/update.json` 与 `raw/master/update.json`），客户端不再读它（见 §21）。
+- **两份清单**：发布脚本生成两份，**除 mirrors 顺序外逐字段一致**（version / versionCode / notes /
+  pubDate / size / sha256 / sig 等）：
+  - **GitHub 版**（mirrors = `[GitHub 直链, gh-proxy]`）：写入 `master` 根 `update.json`，并作为
+    GitHub Release 附件；GitHub 的 `latest` 别名指向它。
+  - **Gitee 过渡版**（mirrors = `[gh-proxy, GitHub 直链]`，不含任何 `gitee.com` 产物链接）：写入
+    Gitee 快照分支（`gitee-mirror` → Gitee `master`）根 `update.json`，并作为 Gitee Release 的
+    **唯一附件** `update.json`；Gitee 上不再上传安装包。
+  - 老客户端（≤0.4.7）的下载 mirrors 没有域名白名单（只要求 https），所以拿到 Gitee 过渡版清单后
+    会用 gh-proxy 链接（失败再试 GitHub 直链）下载安装包；新客户端读 GitHub 版清单，以 GitHub 直连
+    为先、gh-proxy 为备。
+  - 发行版页上 `releases/download/v{ver}/update.json`（GitHub 附件）与 master 根 `update.json`
+    是**同一份** GitHub 版文件；Gitee Release 的 `update.json` 附件与 Gitee 快照分支根 `update.json`
+    是**同一份** Gitee 过渡版文件。
 - **这些地址连的是公网域名，靠 reqwest 内置的公共 CA 列表校验**（`rustls-tls-webpki-roots-no-provider`）。
   到对端那一跳用指纹判身份、用不到信任库，但自更新只能走普通证书校验 —— 别把那条 reqwest 特性
   改回 `rustls-tls-no-provider`（= manual-roots = **空**信任库），出事的样子见 §13。
@@ -93,18 +108,18 @@ arm64 包，armv7/x86 的机器装上去只会得到 `INSTALL_FAILED_NO_MATCHING
   清单与安装包下载（国内直连 GitHub 时通时不通，代理是用户已有的兜底）。到对端的局域网 client
   在 `net::client_builder_with_trust` 里显式 `no_proxy()`，不会被系统代理劫走；改这一层时
   必须同时跑局域网配对/传输回归。
-- **产物地址由清单给**，且钉住 tag（`releases/download/v0.0.2/...`）：老客户端不会因为新版本发布
-  而下错包。两条镜像都指向同一份内容。
+- **产物地址由清单给**，且钉住 tag（`releases/download/v0.4.8/...`）：老客户端不会因为新版本发布
+  而下错包。两条镜像都指向同一份内容（GitHub 直链与其 gh-proxy 代理链）。
 - `versionCode` 是安卓的安装门槛（`major*1000000 + minor*1000 + patch`，Tauri 的算法）。客户端在
   检查阶段就比对它，挡住"版本号涨了、versionCode 没涨"这种发布事故（真装下去系统只会报一句
   `INSTALL_FAILED_VERSION_DOWNGRADE`）。
 - 地址策略：只放行 `https` 与**环回** `http`（本机演练台要 http）。清单里的地址是远端可控的字符串，
   这一关松了就等于允许别人把用户导到任意 http 源上。
 
-## 5. 镜像策略：GitHub 优先，慢/挂就切 Gitee
+## 5. 镜像策略：GitHub 直连优先，慢/挂就切 gh-proxy
 
-顺序 = 清单里 `mirrors` 的顺序（发布脚本写的是 GitHub 在前）。下载时逐条试，任一条"连不上 / 太慢 /
-挂了"就换下一条：
+顺序 = 清单里 `mirrors` 的顺序（GitHub 版清单写的是 GitHub 在前，Gitee 过渡版清单是 gh-proxy 在前）。
+下载时逐条试，任一条"连不上 / 太慢 / 挂了"就换下一条：
 
 | 关卡 | 值 | 管什么 |
 | --- | --- | --- |
@@ -114,18 +129,22 @@ arm64 包，armv7/x86 的机器装上去只会得到 `INSTALL_FAILED_NO_MATCHING
 | 静默超时 | 10s | 传到一半卡住 |
 | 速率下限 | 32 KB/s（10s 窗口） | "能下但只有几 B" |
 
-每个清单地址是 8 秒总超时（几百字节的东西）；按 `MANIFEST_ENDPOINTS` 顺序逐条试，任一条成功即停。
+每个清单地址是 8 秒总超时（几百字节的东西）；按 `MANIFEST_ENDPOINTS` 顺序逐条试（GitHub 直连 →
+gh-proxy 代理），任一条成功即停。
 
-换镜像时**从零重下**：Gitee 的发行版附件实测**不支持 Range**（发 `Range: bytes=…` 回来的是 `200`
-+ 完整 `Content-Length`，没有 `Content-Range`），跨镜像续传没有意义。
+换镜像时**从零重下**：镜像不保证支持 Range（Gitee 的历史发行版附件实测发 `Range: bytes=…` 回来
+的是 `200` + 完整 `Content-Length`，没有 `Content-Range`；gh-proxy 实测支持 Range），跨镜像续传
+没有意义 —— 两个地址是两份独立链路。
 
 **镜像记忆**：成功的镜像主机名落盘在 `config.toml` 的 `updateMirror`，24 小时内优先用它。没有这条，
 国内用户每次检查都要先白等一遍 GitHub 那条超时路径。每次成功（清单或安装包）都会**续期**——同一个
-host 也续期，否则 24h 后清单虽从 Gitee 拿到，下载又会先试 GitHub。过期自动作废（挂上代理、Gitee
-抽风的场景能自己爬回来）。
+host 也续期，否则 24h 后清单虽从 gh-proxy 拿到，下载又会先试 GitHub。过期自动作废（挂上代理、
+gh-proxy 抽风的场景能自己爬回来）。
 
-清单与下载都会在**演练台**（`scripts/dev-mirror.mjs`）上实测三档：挂起（`--gh-hang`）、限速
-（`--gh-kbps` / `--gitee-kbps`）、正常。
+清单与下载都会在**演练台**（`scripts/dev-mirror.mjs`）上实测三档：挂起（`--gh-hang`，模拟直连
+GitHub 不通）、限速（`--gh-kbps` / `--proxy-kbps`，后者模拟 gh-proxy 慢）、正常。演练台的两个前缀
+是本地模拟：`/gh/**` 与 `/proxy/**` 都映射到仓库根，`--local` 生成的本机 mirrors 是
+`http://127.0.0.1:8788/gh/assets/...` 与 `/proxy/assets/...`，**不会**误写成真实的 `gh-proxy.com` 地址。
 
 ## 6. 桌面端：用新 exe 覆盖当前 exe
 
@@ -283,13 +302,37 @@ macOS 包用 `--macos-zip` / `--macos-dmg` 显式传入，Linux 包用 `--linux-
 历史版本回读时不强制要求 Linux 档位）。v0.4.3 起 Linux x86_64 随版正式发布：AppImage 进清单
 并同步官网 `linuxAppImage`，`.deb` 作为 Release 附件并同步官网 `linuxDeb`。
 
-远端发布并回读校验通过后，`release.mjs` 会顺手把同一份清单里的版本号、发布日期与下载数据（文件名 /
-大小 / SHA-256 / GitHub 与 Gitee 链接）写进官网仓库的 `src/data/release.json`，只提交这一个文件并
-推送到官网 `main`，由 Vercel 自动部署；官网的文案、FAQ 与截图不自动改。官网仓库路径默认
+远端发布并回读校验通过后，`release.mjs` 会顺手把清单里的版本号、发布日期与下载数据（文件名 /
+大小 / SHA-256 / GitHub 直链与 gh-proxy 链接）写进官网仓库的 `src/data/release.json`，只提交这一个
+文件并推送到官网 `main`，由 Vercel 自动部署；官网的文案、FAQ 与截图不自动改。官网仓库路径默认
 `../../_websites/orbdrop`，可在 `scripts/release.local.json` 用 `website.repoPath` / `remote` / `branch`
 改，或用环境变量 `ORBDROP_WEBSITE_DIR`；仓库不存在时只提示跳过。补同步单独执行
 `npm run sync:website`（`--dry-run` 只检查，`--no-push` 不推送）。首次把官网仓库建好时，可以先用
 `npm run sync:website` 写入当前 `update.json` 对应的 `release.json`。
+
+`release.json` 的产物字段契约（0.4.8 起，官网展示代码由官网仓库单独适配）：
+
+```json
+{
+  "version": "0.4.8",
+  "released": "2026-12-31",
+  "artifacts": {
+    "windowsX64": {
+      "name": "OrbDrop_0.4.8_windows_x64.exe",
+      "size": 22163968,
+      "sha256": "…",
+      "github": "https://github.com/x177plus/OrbDrop/releases/download/v0.4.8/OrbDrop_0.4.8_windows_x64.exe",
+      "proxy": "https://gh-proxy.com/https://github.com/x177plus/OrbDrop/releases/download/v0.4.8/OrbDrop_0.4.8_windows_x64.exe"
+    }
+  }
+}
+```
+
+- 每个产物字段由 `github` + `gitee` 改为 `github` + `proxy`（`proxy` 恒等于 `https://gh-proxy.com/`
+  + `github` 链接）；不再写 `gitee` 字段。`androidArm64` / `androidUniversal` / `macosUniversal` /
+  `linuxAppImage` 直接取自清单；`macosDmg` / `linuxDeb` 按对应清单镜像换扩展名（`.app.zip` → `.dmg`、
+  `.AppImage` → `.deb`）得到同样的 `github` + `proxy` 两条链接，大小与 sha256 取本地文件。
+- 清单里缺 GitHub 直链或 gh-proxy 链接、或两者不对应时，同步脚本会直接报错，不写半成品数据。
 
 远端模式要两个 token 调 API：**先读环境变量**（`GITHUB_TOKEN` / `GITEE_TOKEN`），**没有就读
 `scripts/release.local.env`**（已 gitignore，一行一个 `KEY=VALUE`，模板里写了去哪申请与要勾的权限；
@@ -298,20 +341,25 @@ macOS 包用 `--macos-zip` / `--macos-dmg` 显式传入，Linux 包用 `--linux-
 `--ci-artifacts` 还要求 `GITHUB_TOKEN` 有触发 Actions 工作流的权限（fine-grained token 需
 Actions 读写；classic token 需 `repo`，要改工作流文件另需 `workflow`）；缺权限时 dispatch 返回
 HTTP 403 并提示，不会触发任何工作流，可先按手动路径传四个产物。
-随时复核某个已发布的版本：`node scripts/release.mjs --verify-only --version 0.0.1`（只读远端，
-不构建、不 push、不调 API）。
+随时复核某个已发布的版本：`node scripts/release.mjs --verify-only --version 0.4.8`（只读远端，
+不构建、不 push、不调 API）。新形态版本会分别核验 GitHub 版清单（GitHub 直连 + gh-proxy 两个清单
+地址）、Gitee 过渡清单（Release 附件 + `raw/master/update.json`），校验两份清单除 mirrors 外逐字段
+一致、Gitee 过渡版不含 `gitee.com` 产物链接，并检查清单里的全部镜像 URL（GitHub 直链与 gh-proxy，
+Range 探测）可访问；不会再校验任何 Gitee 安装包镜像。0.4.7 及更早版本 `--verify-only` 仍按旧形态
+（GitHub + Gitee 两条产物镜像）校验。
 
 **同版本重发**（版本号不动、**产物必须换掉**的那种补发 —— 比如发布之后才发现客户端有缺陷）：
 `node scripts/release.mjs --version 0.0.1 --republish --notes "…"`。它与普通发布的差别只有两处，
 都跟"这一版已经存在"有关：
 
 - **仓库里的 tag 不新建、也不移动**：只往本仓 `master` 上追加一个提交（`update.json` 与 `CHANGELOG.md`
-  变了）。于是 tag 指向的那次提交与 Release 的附件不再一致 —— 客户端读的是清单（GitHub 与 Gitee
-  都优先走 Release 附件，Gitee 分支上的仓库文件只作兜底），这些地方都是新的；只有"拿 git 去核对
-  tag 内容"的场合要知道这一层。
+  变了）。于是 tag 指向的那次提交与 Release 的附件不再一致 —— 客户端读的是清单（新客户端读 GitHub
+  Release 附件里的 GitHub 版清单，经直连或 gh-proxy；老客户端读 Gitee Release 附件里的 Gitee 过渡
+  清单，Gitee 分支上的仓库文件只作兜底），这些地方都是新的；只有"拿 git 去核对 tag 内容"的场合
+  要知道这一层。
 - **Release 是复用的**：GitHub 先 `DELETE` 掉旧附件再传新的（不删的话同名附件会 422）；Gitee 直接
-  删掉整个 Release（连同附件，顺带释放配额）再建一个同 tag 的。**这是脚本唯一会删远端东西的地方**，
-  只在显式给了 `--republish` 时才发生。
+  删掉整个 Release（连同附件）再建一个同 tag 的，并且只上传 Gitee 过渡版 `update.json`。**这是脚本
+  唯一会删远端东西的地方**，只在显式给了 `--republish` 时才发生。
 
 注意它**解决不了"已装的旧客户端"**：客户端拿去和本机版本比的是清单里的版本号，同版本重发之后
 0.0.1 的客户端只会说"已是最新版"。重发的作用是"让**新装**的人拿到修好的包"（本机与真机重装、
@@ -326,14 +374,14 @@ GitHub/Gitee 的 GET/PATCH/DELETE API 请求遇到网络失败或 408/425/429/5x
 建 Release 与上传附件（POST）不自动重放，请求失败时会提示先确认远端状态，再用 `--republish`
 复用 / 重建 Release 重传。
 
-**Gitee 只保留最新版本**：GitHub 保留完整历史，Gitee 只保留最新版本的 Release 与附件。每次远端发布
-在本次附件全部上传成功后，`scripts/release.mjs` 会自动删除 Gitee 上除本次 Release 以外的所有旧
-Release（连同附件，顺带释放配额）；清理失败只告警并提示到 Gitee 网页手工删除，不影响本次发布结果。
-Gitee 的快照分支与 tag 仍按 §19 保留，用于 `raw/master/update.json` 兜底与源快照，不占附件配额。
+**Gitee 只保留最新版本且只挂过渡 update.json**：GitHub 保留完整历史与全部安装包附件，Gitee Release
+只保留最新一版的 `update.json`（Gitee 过渡版），不再上传安装包。每次远端发布在本次 `update.json`
+上传成功后，`scripts/release.mjs` 会自动删除 Gitee 上除本次 Release 以外的所有旧 Release（连同附件，
+顺带清掉历史大附件）；清理失败只告警并提示到 Gitee 网页手工删除，不影响本次发布结果。Gitee 的快照
+分支与 tag 仍按 §19 保留，分支根 `update.json` 会替换为 Gitee 过渡版，用于 `raw/master/update.json`
+兜底与源快照，不占附件配额。Gitee 的单附件 ≤100MB / 仓库总量 ≤1GB 配额检查已随安装包上传一并移除
+（现在只传几 KB 的清单；历史残留附件由旧 Release 清理顺带释放）。
 
-Gitee 侧有两道容量约束（官方帮助中心）：单附件 ≤ 100MB、仓库附件总量 ≤ 1GB。一次发布约 80–150MB
-（Windows exe + macOS zip/dmg + Linux AppImage/deb + 两个 Android APK），只保留最新一版时远低于上限；
-若因历史残留超限，先在 Gitee 网页删掉旧版本 Release（或通过 API 删除）再重跑发布。
 脚本反而会拦住几类"发错包"：产物不存在、产物是空的，以及 **APK 里烙的 versionCode/versionName 与清单要写的不一致**（最常见的事故就是忘了 bump）。产物 mtime 只当**提示**不当把关：增量构建在输入没变时本来就不会重写输出（cargo 判定 crate 无事可做、Gradle 判定打包任务 up-to-date，字节相同的产物连 mtime 都不动），拿它当失败条件会误伤 —— 实测撞过一次，那次两个 APK 确实是当前源码编出来的。
 
 Gitee 的公开仓需人工审核，审核期仓库"仅限成员访问"——所以首版发布前先把仓建好过审，GitHub 那条路
@@ -346,9 +394,9 @@ Gitee 的公开仓需人工审核，审核期仓库"仅限成员访问"——所
 | 场景 | 做法 | 结果 |
 | --- | --- | --- |
 | 基本自替换 | `update.json` 指向本机镜像，0.0.1 实例启动 → 检查 → 下载 → 校验 → helper 覆盖 → 重启 | 1.2s 原进程退出；覆盖后 `orbdrop.exe` 与更新包**逐字节相同**（13692416 → 13692452 字节） |
-| GitHub 挂起 | `dev-mirror --gh-hang`（只收请求、永不回数据） | 5 秒判死 → 换 Gitee → 8.4s 完成覆盖 |
-| GitHub 慢 | `--gh-kbps 5` | 10 秒窗口实测 5.7 KB/s < 32 KB/s → 换 Gitee → 14.1s 完成覆盖 |
-| 两条都坏 | `--gh-hang --gitee-kbps 5` | "所有镜像都没下成"，**不覆盖**、进程留在旧版本（安装文件哈希未变） |
+| GitHub 挂起 | `dev-mirror --gh-hang`（只收请求、永不回数据） | 5 秒判死 → 换代理档（现在的 `/proxy`）→ 8.4s 完成覆盖 |
+| GitHub 慢 | `--gh-kbps 5` | 10 秒窗口实测 5.7 KB/s < 32 KB/s → 换代理档 → 14.1s 完成覆盖 |
+| 两条都坏 | `--gh-hang --proxy-kbps 5` | "所有镜像都没下成"，**不覆盖**、进程留在旧版本（安装文件哈希未变） |
 | 包体篡改（sha256 不符） | 改包体、清单不动 | 拒装：`sha256 对不上（清单 … ≠ 实际 …）` |
 | 包体篡改（sha256 对齐、签名过期） | 清单的 sha256/size 改成新值、签名仍是旧包的 | 拒装：`签名校验不过：The signature verification failed` |
 | 界面接线 | 桌面设置面板在真实浏览器 + 打桩 IPC（`__TAURI_INTERNALS__`）里跑 | 渲染出「当前 v0.0.1 / 检查更新 / 立即更新 / 有新版 v0.0.2 · 13.1 MB」，点「检查更新」发出 `update_check`、点「立即更新」发出 `update_apply` |
@@ -374,21 +422,26 @@ Gitee 的公开仓需人工审核，审核期仓库"仅限成员访问"——所
 
 ## 11. 验收清单（改更新链路时重跑）
 
-1. `node scripts/release.mjs --local --skip-build --version <版本>`：本机发布一次，拿到镜像台命令。
-2. `node scripts/dev-mirror.mjs --port 8788 --gh-hang --gitee-kbps 0`：起镜像台（默认伺服本仓根的 `assets/`）。
+1. `node scripts/release.mjs --local --skip-build --version <版本>`：本机发布一次，拿到镜像台命令；
+   根 `update.json` 是 GitHub 版（本机 `/gh` → `/proxy`），`assets/v<版本>/update.gitee.json` 是
+   Gitee 过渡版（`/proxy` → `/gh`）。
+2. `node scripts/dev-mirror.mjs --port 8788 --gh-hang --proxy-kbps 0`：起镜像台（默认伺服本仓根的 `assets/`）。
 3. 桌面：把上一版 exe 放到一个临时目录、按 §10 的方式启动它（`ORBDROP_UPDATE_MANIFEST` 指向
    `/manifest.json`、`ORBDROP_ALLOW_MULTI=1`、`ORBDROP_DATA_DIR` 指到临时目录），点界面上的
    「立即更新」；确认 exe 被换掉、重启后版本变了、`<数据目录>/logs/update.log` 里有 helper 的记录。
 4. 重跑 §10 的镜像三档（`--gh-hang` / `--gh-kbps 5` / 两者都坏）：该成功的成功，该失败的一次都不装。
-5. `cargo test --lib update::`：签名、地址策略、调度与 `update.json` 的回归。**联网的那条另跑**：
-   `cargo test --lib update:: -- --ignored`（`manifest_endpoints_really_load_over_https` —— 用客户端
-   自己的 reqwest 拿一遍编译期那几条清单地址，钉住 §13 那个信任库；至少一条通就算过，失败的会打印
-   在输出里）。这一条现在还会顺便验证 reqwest 的 `system-proxy`：本机开着系统代理时，失败原因从
-   直连的 `os error 10054` 变成代理链路上的 `tls handshake eof`。
+5. `cargo test --lib update::`：签名、地址策略（含 gh-proxy https 链接）、调度、清单端点与 `update.json`
+   的回归。**联网的那条另跑**：`cargo test --lib update:: -- --ignored`
+   （`manifest_endpoints_really_load_over_https` —— 用客户端自己的 reqwest 拿一遍编译期那两条清单
+   地址（GitHub 直连与 gh-proxy），钉住 §13 那个信任库；至少一条通就算过，失败的会打印在输出里）。
+   这一条现在还会顺便验证 reqwest 的 `system-proxy`：本机开着系统代理时，失败原因从直连的
+   `os error 10054` 变成代理链路上的 `tls handshake eof`。
 6. 安卓：`npm run tauri -- android build --apk`（通用包）与 `--apk --split-per-abi`（arm64 包）→ 装到
    设备上确认能起来（旧的 versionCode 更大时要先卸载）；清单地址与仓库建好后，在手机上点一次
    「检查更新 → 下载并安装」，确认走到系统安装器。
-7. `node scripts/release.mjs --verify-only --version <版本>`：随时复核已发布的那一版（只读远端）。
+7. `node scripts/release.mjs --verify-only --version <版本>`：随时复核已发布的那一版（只读远端）：
+   新版本分别校验 GitHub 版清单、gh-proxy 清单、Gitee 过渡清单与清单里全部 GitHub 直链/gh-proxy
+   镜像；旧版本（≤0.4.7）按旧形态校验。
 8. 主动提示那一格（§16 / §18）：清单版本**高于**本机时，桌面右下角要自己多出一条「有新版本」气泡
    （后台静默检查与手动「检查更新」两条路都要出现；铃铛收着时要自动展开）、悬浮球角标 +1；手机
    前台静默检查弹「发现新版本」底板，底栏「设置」上挂数字角标 `1`（按掉「稍后」后角标仍在）。
@@ -625,15 +678,19 @@ Gitee 的 `master` 不再承载逐条开发提交，只保留**每个发布版�
 - 本地快照分支：`gitee-mirror`。它的每个提交都是一整棵树：`C1` = v0.0.1 的树、`C2` = v0.0.2、
   `C3` = v0.0.3、`C4` = 当前 `HEAD`。所有提交的 author/committer 都是
   `x177plus <x177plus@users.noreply.github.com>`，不继承本机全局身份。
-- Gitee `master` = `gitee-mirror` 的 tip；客户端优先读本次 Release 的 `update.json` 附件，
-  `raw/master/update.json` 作为最后兜底仍由这条分支的树提供，所以发布分支必须继续是 `master`。
+- Gitee `master` = `gitee-mirror` 的 tip；**0.4.7 及更早的老客户端**优先读本次 Release 的
+  `update.json` 附件（Gitee 过渡版），`raw/master/update.json` 作为最后兜底仍由这条分支的树提供，
+  所以发布分支必须继续是 `master`。新客户端（0.4.8 起）不再读 Gitee，见 §21。
 - Gitee 的 `vX.Y.Z` tag 指向对应的快照提交（`C1`/`C2`/`C3`），Release 附件挂同名 tag；
   `src-vX.Y.Z` 只在 GitHub 保留。
-- **Gitee Release 与附件只保留最新版本**：发布脚本在本次附件上传成功后清理旧 Release（连同附件）；
+- **Gitee Release 与附件只保留最新版本**：Gitee Release 只挂 `update.json`（Gitee 过渡版），不再
+  上传安装包；发布脚本在本次附件上传成功后清理旧 Release（连同附件，顺带清掉历史大附件）；
   快照链与历史 tag 仍保留，用于 `raw/master/update.json` 兜底与源快照，不占附件配额。
-- 发布脚本里 Gitee 侧改为：`rev-parse HEAD:` 取根树 → `commit-tree <tree> -p gitee-mirror` → 推
-  `gitee-mirror:master` → 打镜像 tag `gitee-vX.Y.Z` 并推到 Gitee 的 `vX.Y.Z`。GitHub 侧完全不变。
-  （不用 `HEAD^{tree}`：Windows 的发布脚本经 cmd 执行，`^` 会被当成转义符吃掉。）
+- 发布脚本里 Gitee 侧改为：读 `HEAD` 整树到临时 index → 把根 `update.json` 替换成 Gitee 过渡版
+  （gh-proxy 优先）→ `write-tree` 得新树 → `commit-tree <tree> -p gitee-mirror` → 推
+  `gitee-mirror:master` → 打镜像 tag `gitee-vX.Y.Z` 并推到 Gitee 的 `vX.Y.Z`。GitHub 侧保持
+  GitHub 版 `update.json` 不变。（不用 `HEAD^{tree}`：Windows 的发布脚本经 cmd 执行，`^` 会被
+  当成转义符吃掉。）
 
 **不要**再往 Gitee 推本仓 `master`。一次 `git push gitee master` 就会把旧历史带回来；建议装
 `.git/hooks/pre-push` 拦住（见下）。
@@ -741,3 +798,80 @@ exit 0
   观察日志里的「下一次更新检查已排好」与镜像台每次都有 GET；断网后确认退避间隔递增，且已经查到的
   「有新版本」气泡/角标/「立即更新」按钮不被后台失败抹掉。
 - 折叠交互在桌面通知气泡、桌面设置面板、手机底板、手机设置页各点一次展开/收起。
+
+## 21. Gitee 过渡计划（0.4.7 及更早客户端兼容，2026-12-31 起）
+
+### 21.1 为什么需要过渡
+
+- **0.4.7 及更早客户端**的清单地址是编译期常量，共三条：GitHub `releases/latest/download/update.json`、
+  Gitee `releases/download/latest/update.json`、Gitee `raw/master/update.json`，按顺序逐条尝试，
+  第一个能解析的清单赢。
+- 老客户端下载 mirrors **没有域名白名单**（只要求 https），所以 Gitee 清单里的安装包地址可以直接写
+  gh-proxy 链接（`https://gh-proxy.com/https://github.com/...`，实测可访问且支持 Range）。
+- **关键顺序**：老客户端读 Gitee 清单时**先读 Gitee Release 的 `latest/update.json`，再读
+  `raw/master/update.json`**。如果 Gitee 上留着旧 Release（如 v0.4.7）的 `update.json`，老客户端会
+  拿到旧清单直接判定「已是最新」，而不会落到 raw 兜底。因此**每次发布都必须在 Gitee 建一个
+  `vX.Y.Z` Release，只上传最新的 Gitee 过渡版 `update.json` 一个附件**（不上传安装包），并继续清理
+  旧 Gitee Release；同时把 Gitee 快照分支 `master` 根目录的 `update.json` 替换为同一份过渡版，给
+  raw 兜底。
+
+### 21.2 发布脚本每次新版本自动完成的事
+
+- 生成**两份清单**（除 mirrors 顺序外逐字段一致：version / versionCode / notes / pubDate / size /
+  sha256 / sig 等）：
+  - **GitHub 版**：每个产物 mirrors = `[GitHub 直链, gh-proxy 代理链]`；写入 `master` 根
+    `update.json`，并作为 GitHub Release 附件。GitHub Release 继续上传全部产物（exe / zip / dmg /
+    AppImage / deb / 两个 APK / `update.json`）。
+  - **Gitee 过渡版**：每个产物 mirrors = `[gh-proxy 代理链, GitHub 直链]`（gh-proxy 优先），
+    **不含任何 `gitee.com` 产物链接**；写入 Gitee 快照分支根 `update.json`（通过临时 index 改树，
+    不改工作区里的 GitHub 版），并作为 Gitee Release 的**唯一附件**（附件名 `update.json`）。
+    本地演练时还会在 `assets/<tag>/update.gitee.json` 留一份便于检查。
+- Gitee Release 不再上传安装包；`checkGiteeQuota`（100MB 单附件 / 1GB 仓库总量）已移除，现在只传
+  几 KB 的清单。旧 Release 清理仍保留（顺带释放历史安装包附件占用的配额）。
+- `--verify-only` / 回读校验按版本形态分别核验：新版本核验 GitHub 版清单（GitHub 直连 + gh-proxy
+  两个清单地址）、Gitee 过渡清单（Release 附件 + `raw/master/update.json`）、两份清单除 mirrors 外
+  字段一致、Gitee 过渡版不含 `gitee.com` 产物链接，以及清单里全部 GitHub 直链与 gh-proxy 镜像
+  （Range 探测）；**不再把 Gitee 当安装包镜像校验**。0.4.7 及更早版本仍按旧形态（GitHub + Gitee
+  双产物镜像）校验。
+- 官网 `src/data/release.json` 同步字段改为 `github` + `proxy`（gh-proxy 链接），不再写 `gitee`；
+  官网仓库展示代码由官网会话另行适配。
+
+### 21.3 要维护多久、何时可以停
+
+- **只要还希望 0.4.7 及更早客户端能通过应用内更新升级，Gitee 过渡清单就必须继续维护**。建议至少再
+  维护 **2–3 个后续版本**（覆盖更新慢的用户）；实际以新版客户端占比/老客户端升级情况为准，在确认
+  老版本占比可忽略前不要停止。
+- 新客户端（0.4.8 起，清单只走 GitHub 直连 → gh-proxy）发布后，已升级用户不再依赖 Gitee；但未升级的
+  老用户仍会一直读 Gitee，所以不能因为「已经发过一版新客户端」就立刻停掉过渡清单。
+- **退出条件与做法**：确认可以放弃 ≤0.4.7 的应用内更新后，停止创建 Gitee Release；同时要处理掉 Gitee
+  上旧的过渡 `update.json`（Release 与快照分支根），否则残留旧清单会让老客户端误判为「已是最新」。
+  退出前务必确认 `master` 根 `update.json` 不再指向会被老客户端误读的旧版本；快照 `master` 分支本身
+  不要删除（`raw/master/update.json` 是老客户端编译期常量）。
+
+### 21.4 风险与兜底
+
+- **gh-proxy 是第三方依赖、单点服务**：可能限速、抽风、改域名或被网络屏蔽。缓解措施：
+  - 新客户端清单地址：GitHub 直连第一条、gh-proxy 第二条；GitHub 版产物 mirrors：GitHub 直链第一条、
+    gh-proxy 第二条。gh-proxy 不可用时新客户端仍能走 GitHub 直连。
+  - 老客户端经 Gitee 过渡清单拿到的 mirrors：gh-proxy 第一条、GitHub 直链第二条，gh-proxy 不可用时
+    仍能回退到 GitHub 直链下载。
+  - 客户端有 24 小时镜像偏好记忆 + 连接/首字节/速率看门狗，失败会按顺序自动切下一条；清单与下载
+    各自独立切换。
+  - 每次发布回读校验会用 `Range: bytes=0-0` 探测 gh-proxy 清单与每个 gh-proxy 资产链接；本机网络
+    不通只降级为警告并打印待人工确认的 URL，发版机网络正常时应人工确认这些 URL。
+- Gitee 仍承载过渡 `update.json` 与快照分支：Gitee 故障时老客户端仍可先尝试 GitHub 清单；新客户端
+  完全不依赖 Gitee。
+- 若 gh-proxy 长期不可用，可在下一版更换代理前缀：同步修改
+  `src-tauri/src/update/mod.rs` 的 `MANIFEST_ENDPOINTS` 与 `scripts/lib/release-common.mjs` 的
+  `GH_PROXY_PREFIX`，Gitee 过渡版会随该次发布自动刷新 mirrors；README / 本文档与官网同步字段需一起更新。
+
+### 21.5 验证清单
+
+- `cargo test --lib update::`：`manifest_endpoints_prefer_github_then_gh_proxy`、
+  `new_style_manifests_with_gh_proxy_parse`、地址策略（gh-proxy https 链接）、旧夹具解析等。
+- `node scripts/test-release-manifest.mjs`：两份清单 mirrors 顺序、除 mirrors 外字段一致、Gitee 过渡版
+  无 `gitee.com` 产物链接、`--local` 演练 mirrors 不误用真实 gh-proxy、官网 `github` + `proxy` 契约。
+- `node scripts/release.mjs --verify-only --version <新版本>`：按 21.2 的口径分别核验 GitHub 版、
+  gh-proxy 代理、Gitee 过渡清单与全部镜像 URL。
+- 本机演练（不联网）：`node scripts/release.mjs --local --skip-build --version <版本>` 后起
+  `node scripts/dev-mirror.mjs --port 8788 --gh-hang --proxy-kbps 20`，按 §10 / §11 跑三档镜像。

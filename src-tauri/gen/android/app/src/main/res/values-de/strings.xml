@@ -1,0 +1,61 @@
+<resources>
+    <string name="app_name">"OrbDrop"</string>
+    <string name="main_activity_title">"OrbDrop"</string>
+    <!-- Die dauerhafte Benachrichtigung des Vordergrunddienstes (F-81): Ihre einzige Aufgabe ist es, das System davon abzuhalten, den Prozess zu beenden. -->
+    <string name="notif_channel_keepalive">"Verbunden bleiben"</string>
+    <string name="notif_channel_keepalive_desc">"Hält OrbDrop im Hintergrund online, damit an dich gesendete Dateien nie verloren gehen."</string>
+    <string name="notif_keepalive_title">"OrbDrop läuft"</string>
+    <string name="notif_keepalive_text">"Im lokalen Netzwerk online und bereit, Dateien zu empfangen."</string>
+    <!-- Die Benachrichtigung bei eingehenden Nachrichten (F-108): ein eigener Kanal getrennt von der dauerhaften oben,
+         damit Nachrichtenhinweise in den Systemeinstellungen separat ausgeschaltet werden können, während „Verbunden bleiben“ weiterläuft. -->
+    <string name="notif_channel_messages">"Nachrichtenbenachrichtigungen"</string>
+    <string name="notif_channel_messages_desc">"Benachrichtigt dich, wenn ein Gerät dir eine Nachricht sendet. Das Ausschalten beeinträchtigt nicht, dass OrbDrop im Hintergrund online bleibt."</string>
+
+    <!-- Fehlermeldungen aus den Android-Plugins (invoke.reject / geworfene Ausnahmen). -->
+    <string name="file_open_missing">"Die Datei ist nicht mehr vorhanden: %1$s"</string>
+    <string name="file_open_is_directory">"Das ist ein Ordner: Android hat keine allgemeine App zum Öffnen eines Ordners"</string>
+
+    <!-- „Auf Smartphone speichern“ (ExportFilePlugin): kopiert eine Datei aus dem Posteingang in die Systemgalerie / Downloads. -->
+    <string name="export_not_owned">"Nur Dateien, die dieser App gehören, können gespeichert werden: %1$s"</string>
+    <string name="export_missing">"Die Datei ist nicht mehr vorhanden: %1$s"</string>
+    <string name="export_is_directory">"Das ist ein Ordner: „Auf Smartphone speichern“ verarbeitet immer nur eine Datei"</string>
+    <string name="export_no_output">"Das System hat keinen Ort zum Schreiben dieser Datei bereitgestellt"</string>
+    <string name="export_publish_failed">"Speichern der Datei in der Galerie konnte nicht abgeschlossen werden"</string>
+    <string name="export_unknown_state">"Der Platzhalter in der Galerie konnte nicht bereinigt werden; Speicherstatus unbekannt: %1$s"</string>
+    <string name="export_open_failed">"Der Systemdialog „Speichern unter“ kann nicht geöffnet werden"</string>
+
+    <string name="pick_open_failed">"Der Systemauswähler kann nicht geöffnet werden"</string>
+    <string name="pick_cache_dir_failed">"Das Staging-Verzeichnis zum Senden kann nicht erstellt werden: %1$s"</string>
+    <string name="pick_read_failed">"Der ausgewählte Eintrag kann nicht gelesen werden: %1$s"</string>
+    <string name="pick_empty">"Der ausgewählte Eintrag ist leer: %1$s"</string>
+    <string name="pick_folder_read_failed">"Der ausgewählte Ordner kann nicht gelesen werden: %1$s"</string>
+    <string name="pick_folder_copy_failed">"„%1$s“ kann nicht aus dem ausgewählten Ordner kopiert werden: %2$s"</string>
+    <string name="pick_folder_empty">"Der ausgewählte Ordner enthält keine Dateien zum Senden"</string>
+
+    <string name="paste_cache_dir_failed">"Das Staging-Verzeichnis zum Einfügen kann nicht erstellt werden: %1$s"</string>
+    <string name="paste_read_failed">"Dieses Bild kann nicht aus der Zwischenablage gelesen werden: %1$s"</string>
+    <string name="paste_empty">"Das Bild in der Zwischenablage ist leer"</string>
+
+    <string name="settings_battery_optimization_failed">"Die Akku-Optimierungseinstellungen können nicht geöffnet werden: Bitte gehe manuell zu Einstellungen → Akku → App-Startverwaltung / Weitere Akkueinstellungen"</string>
+    <string name="settings_autostart_failed">"Die Systemeinstellungen können nicht geöffnet werden: Bitte gehe manuell zu Einstellungen → Apps → OrbDrop und aktiviere Autostart / verknüpften Start / Hintergrundaktivität"</string>
+    <string name="settings_background_power_failed">"Die Systemeinstellungen können nicht geöffnet werden: Bitte gehe manuell zu Einstellungen → Akku → Hintergrund-Akkuverwaltung → OrbDrop und wähle „Hintergrundausführung zulassen / Hohen Akkuverbrauch im Hintergrund zulassen“"</string>
+
+    <string name="store_no_handler">"Keine App auf diesem Gerät kann %1$s verarbeiten"</string>
+
+    <string name="notif_settings_failed">"Die Benachrichtigungseinstellungen können nicht geöffnet werden: Bitte gehe manuell zu Einstellungen → Benachrichtigungen und Statusleiste → OrbDrop"</string>
+
+    <string name="apps_missing_package">"Kein Paketname angegeben"</string>
+
+    <string name="clipboard_unavailable">"Dieses Gerät hat keinen System-Zwischenablagedienst"</string>
+
+    <!-- System-Teilen-Ziel (MainActivity SEND / SEND_MULTIPLE Intent-Filter). -->
+    <string name="share_target_label">"An OrbDrop senden"</string>
+    <string name="share_no_files">"Nichts zum Senden: Teile ein Bild oder eine Datei"</string>
+
+    <!-- Eigene Dateien dieses Geräts als OrbDrop-Freigaben teilen (ShareStoragePlugin). -->
+    <string name="share_storage_unsupported">"Direktes Teilen erfordert Android 11 oder neuer"</string>
+    <string name="share_storage_not_granted">"„Zugriff auf alle Dateien“ ist nicht erteilt"</string>
+    <string name="share_storage_request_failed">"Die Einstellungsseite „Zugriff auf alle Dateien“ kann nicht geöffnet werden: Bitte öffne manuell Einstellungen → Apps → Spezieller App-Zugriff → Zugriff auf alle Dateien → OrbDrop"</string>
+    <string name="share_storage_read_failed">"Dieser Ordner kann nicht gelesen werden: %1$s"</string>
+    <string name="share_storage_out_of_root">"Dieser Pfad liegt außerhalb des gemeinsamen Speichers"</string>
+</resources>

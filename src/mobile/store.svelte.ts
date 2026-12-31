@@ -1586,6 +1586,7 @@ export type Sheet =
   | { kind: "shareActions"; shareId: string }
   | { kind: "shareSettings"; shareId: string }
   | { kind: "shareHistory"; peerId: string | null; shareId: string; path: string; name: string; isDir: boolean }
+  | { kind: "shareTrash"; shareId: string | null; relPath: string | null; name: string }
   | { kind: "localAddresses" }
   | { kind: "shareEntryActions"; shareId: string; path: string; name: string; isDir: boolean; size: number }
   | { kind: "browseEntryActions"; peerId: string; shareId: string; path: string; name: string; isDir: boolean; size: number; writeAllowed: boolean }

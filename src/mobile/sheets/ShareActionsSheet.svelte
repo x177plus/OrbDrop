@@ -95,6 +95,17 @@
     });
   }
 
+  function openTrash(): void {
+    const s = share;
+    if (!s) return;
+    store.openSheet({
+      kind: "shareTrash",
+      shareId: s.id,
+      relPath: null,
+      name: s.name,
+    });
+  }
+
   async function move(delta: number): Promise<void> {
     const s = share;
     if (!s) return;
@@ -216,6 +227,14 @@
       <span class="om">
         <span class="on">{t("更新记录…")}</span>
         <span class="od">{t("查看本机与对端对这项共享内容的修改记录。")}</span>
+      </span>
+    </button>
+
+    <button class="opt" type="button" onclick={openTrash}>
+      <span class="oi"><Icon name="trash" /></span>
+      <span class="om">
+        <span class="on">{t("回收站…")}</span>
+        <span class="od">{t("查看被覆盖或删除内容的快照，可恢复或另存。")}</span>
       </span>
     </button>
 

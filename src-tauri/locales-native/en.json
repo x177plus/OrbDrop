@@ -1,0 +1,22 @@
+{
+  "tray.open": "Open panel",
+  "tray.copy_address": "Copy address",
+  "tray.open_inbox": "Inbox folder",
+  "tray.check_update": "Check updates",
+  "tray.status": "Status",
+  "tray.online": "Online",
+  "tray.offline": "Offline",
+  "tray.quit": "Quit",
+  "tray.tooltip.online": "OrbDrop · Online",
+  "tray.tooltip.offline": "OrbDrop · Offline (invisible on LAN)",
+  "tray.tip.copied": "OrbDrop · Copied {value}",
+  "tray.tip.copy_failed": "OrbDrop · Copy failed",
+  "tray.tip.open_inbox_failed": "OrbDrop · Couldn't open inbox",
+  "tray.tip.update_uptodate": "OrbDrop · You're up to date",
+  "tray.tip.update_available": "OrbDrop · Version {value} available",
+  "tray.tip.update_failed": "OrbDrop · Update check failed",
+  "tray.tip.update_checking": "OrbDrop · Checking for updates…",
+  "notify.image": "[Image]",
+  "notify.group": "Group chat",
+  "group_notification_body": "{who}: {body}"
+}

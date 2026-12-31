@@ -1,0 +1,61 @@
+<resources>
+    <string name="app_name">"OrbDrop"</string>
+    <string name="main_activity_title">"OrbDrop"</string>
+    <!-- The persistent foreground-service notification (F-81): its only job is to keep the system from reclaiming the process. -->
+    <string name="notif_channel_keepalive">"Оставаться на связи"</string>
+    <string name="notif_channel_keepalive_desc">"Поддерживает OrbDrop в сети в фоне, чтобы вы не пропустили отправленные вам файлы."</string>
+    <string name="notif_keepalive_title">"OrbDrop работает"</string>
+    <string name="notif_keepalive_text">"На связи в локальной сети, готово принимать файлы."</string>
+    <!-- The incoming-message notification (F-108): a separate channel from the persistent one above, so the
+         message alerts can be turned off on their own in system settings while "Stay connected" keeps running. -->
+    <string name="notif_channel_messages">"Уведомления о сообщениях"</string>
+    <string name="notif_channel_messages_desc">"Сообщает, когда устройство отправляет вам сообщение. Отключение не влияет на то, что OrbDrop остаётся в сети в фоне."</string>
+
+    <!-- User-facing errors surfaced from the Android plugins (invoke.reject / thrown exceptions). -->
+    <string name="file_open_missing">"Файл отсутствует: %1$s"</string>
+    <string name="file_open_is_directory">"Это папка: в Android нет универсального приложения для открытия каталога"</string>
+
+    <!-- “Save to phone” (ExportFilePlugin): copies one inbox file into the system gallery / Downloads. -->
+    <string name="export_not_owned">"Сохранять можно только файлы, принадлежащие этому приложению: %1$s"</string>
+    <string name="export_missing">"Файл отсутствует: %1$s"</string>
+    <string name="export_is_directory">"Это папка: «Сохранить на телефон» работает только с одним файлом"</string>
+    <string name="export_no_output">"Система не предоставила место для записи этого файла"</string>
+    <string name="export_publish_failed">"Не удалось завершить сохранение файла в галерею"</string>
+    <string name="export_unknown_state">"Не удалось удалить временный элемент галереи; состояние сохранения неизвестно: %1$s"</string>
+    <string name="export_open_failed">"Не удалось открыть системный диалог «Сохранить в»"</string>
+
+    <string name="pick_open_failed">"Не удалось открыть системный выборщик"</string>
+    <string name="pick_cache_dir_failed">"Не удалось создать каталог подготовки отправки: %1$s"</string>
+    <string name="pick_read_failed">"Не удалось прочитать выбранный элемент: %1$s"</string>
+    <string name="pick_empty">"Выбранный элемент пуст: %1$s"</string>
+    <string name="pick_folder_read_failed">"Не удалось прочитать выбранную папку: %1$s"</string>
+    <string name="pick_folder_copy_failed">"Не удалось скопировать «%1$s» из выбранной папки: %2$s"</string>
+    <string name="pick_folder_empty">"В выбранной папке нет файлов для отправки"</string>
+
+    <string name="paste_cache_dir_failed">"Не удалось создать каталог подготовки вставки: %1$s"</string>
+    <string name="paste_read_failed">"Не удалось прочитать это изображение из буфера обмена: %1$s"</string>
+    <string name="paste_empty">"Изображение в буфере обмена пусто"</string>
+
+    <string name="settings_battery_optimization_failed">"Не удалось открыть настройки оптимизации батареи: перейдите вручную в «Настройки → Батарея → Управление запуском приложений / Дополнительные настройки батареи»"</string>
+    <string name="settings_autostart_failed">"Не удалось открыть страницу системных настроек: перейдите вручную в «Настройки → Приложения → OrbDrop» и включите автозапуск / связанный запуск / фоновую активность"</string>
+    <string name="settings_background_power_failed">"Не удалось открыть страницу системных настроек: перейдите вручную в «Настройки → Батарея → Управление фоновой энергией → OrbDrop» и выберите «Разрешить фоновую активность / Разрешить высокий расход батареи в фоне»"</string>
+
+    <string name="store_no_handler">"На этом устройстве нет приложения для обработки %1$s"</string>
+
+    <string name="notif_settings_failed">"Не удалось открыть настройки уведомлений: перейдите вручную в «Настройки → Уведомления и строка состояния → OrbDrop»"</string>
+
+    <string name="apps_missing_package">"Не указано имя пакета"</string>
+
+    <string name="clipboard_unavailable">"На этом устройстве нет системной службы буфера обмена"</string>
+
+    <!-- System share target (MainActivity SEND / SEND_MULTIPLE intent filters). -->
+    <string name="share_target_label">"Отправить в OrbDrop"</string>
+    <string name="share_no_files">"Нечего отправить: поделитесь изображением или файлом"</string>
+
+    <!-- Sharing this device's own files as OrbDrop share items (ShareStoragePlugin). -->
+    <string name="share_storage_unsupported">"Прямой общий доступ требует Android 11 или новее"</string>
+    <string name="share_storage_not_granted">"Разрешение «Доступ ко всем файлам» не выдано"</string>
+    <string name="share_storage_request_failed">"Не удалось открыть страницу настроек «Доступ ко всем файлам»: перейдите вручную в «Настройки → Приложения → Особые разрешения → Доступ ко всем файлам → OrbDrop»"</string>
+    <string name="share_storage_read_failed">"Не удалось прочитать эту папку: %1$s"</string>
+    <string name="share_storage_out_of_root">"Этот путь находится за пределами общего хранилища"</string>
+</resources>

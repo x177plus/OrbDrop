@@ -21,13 +21,17 @@
  *  3. `tauri signer sign` 会在**文件旁边**写 `<文件>.sig`。私钥不在仓库里，构建产物在
  *     `src-tauri/` 下（不该多出文件），而清单里的 sig 是**内联字符串**，所以这里先把 exe
  *     拷到临时目录去签，读完 .sig 就地删掉临时文件，磁盘上不留多余文件。
- *  4. update.json 要写**三处**：本仓根目录（Gitee raw 兜底）＋ GitHub Release 附件 ＋
- *     Gitee Release 附件（两边的 `latest` 别名都读各自的附件，所以 Release 绝不能是
- *     draft/prerelease，否则 `latest` 别名不指它）。
+ *  4. update.json 要生成**两份**（除 mirrors 顺序外完全一致）：
+ *     - GitHub 版（mirrors = GitHub 直链 → gh-proxy）：写入本仓根目录，并作为 GitHub Release 附件；
+ *     - Gitee 过渡版（mirrors = gh-proxy → GitHub 直链，不含 gitee.com 产物链接）：写入 Gitee
+ *       快照分支根 update.json（raw 兜底），并作为 Gitee Release **唯一**附件（给 0.4.7 及更早
+ *       老客户端读清单用）。
+ *     两边的 `latest` 别名都读各自的 Release 附件，所以 Release 绝不能是 draft/prerelease。
  *  5. 本仓**不提交** assets/ —— 那是本机演练用的产物缓存，十几 MB × N 个版本进 git 会把仓库搞爆
  *     （本仓根 `.gitignore` 已经忽略 `/assets/`）。
- *  6. **Gitee 只保留最新版本**：本次附件上传成功后自动删除 Gitee 上除本次 Release 以外的旧
- *     Release（连同附件，释放 1 GB 配额）；GitHub 保留完整历史。
+ *  6. **Gitee 只保留最新版本且不再上传安装包**：Gitee Release 只挂过渡版 update.json（给老客户端
+ *     读清单）；本次上传成功后自动删除 Gitee 上除本次 Release 以外的旧 Release（顺带清掉历史
+ *     大附件）；GitHub 保留完整历史与全部产物。
  *
  * 用法：
  *   node scripts/release.mjs --local --skip-build --version 0.0.1        # 本机演练（不联网）
@@ -41,15 +45,16 @@ import path from "node:path";
 import process from "node:process";
 import {
   ASSET_NAMES,
+  GH_PROXY_PREFIX,
   ROOT,
   assetNames,
+  buildManifestPair,
   die,
   fileSize,
   humanSize,
   loadConfig,
   log,
-  manifestUrls,
-  mirrorsFor,
+  manifestEndpoints,
   note,
   ok,
   parseVersion,
@@ -75,7 +80,8 @@ const USAGE = `用法：node scripts/release.mjs [选项]
   --version <版本号>   要发布的版本（默认取 src-tauri/tauri.conf.json 里的 version）
   --notes "<说明>"     本次更新说明（进 update.json 与 Release 说明；远端模式必填）
   --local              本机演练：不联网、不 push、不调 API，mirrors 指向本机镜像台
-  --verify-only        只回读校验某个已发布的版本（全部清单地址 + 每个资产 URL），不构建、不 push、不调 API
+  --verify-only        只回读校验某个已发布的版本（GitHub 版清单、gh-proxy 代理清单、Gitee 过渡清单
+                       与每个资产 URL），不构建、不 push、不调 API
   --skip-build         不构建，直接发布现有产物（本机演练、或刚手动构建过）
   --ci-artifacts       自动从 GitHub Actions 获取 macOS / Linux 产物（远端模式推荐）：
                        对 --ci-ref 指定的远端分支/标签（默认当前分支）用 REST workflow_dispatch
@@ -254,7 +260,7 @@ if (!notes) {
 /* ---------- 只回读校验（--verify-only）：不构建、不 push、不调 API ---------- */
 
 if (VERIFY_ONLY) {
-  step(`只回读校验 v${ver.raw}：全部清单地址 + 每个资产 URL`);
+  step(`只回读校验 v${ver.raw}：GitHub 版清单、gh-proxy 代理清单、Gitee 过渡清单与全部资产 URL`);
   await verifyRemote(cfg, ver);
   log();
   process.exit(0);
@@ -486,34 +492,37 @@ for (const a of UPLOAD_ARTIFACTS) {
   ok(`${a.name} · ${a.sha256}${EXTRA_ASSETS.includes(a) ? "（仅上传，不进清单）" : ""}`);
 }
 
-const entry = (a, extra = {}) => ({
-  size: a.size,
-  sha256: a.sha256,
-  ...extra,
-  // GitHub 在前、Gitee 在后：客户端先试 GitHub，超时/太慢再切 Gitee
-  mirrors: mirrorsFor(cfg, ver.raw, a.name, { local: LOCAL }),
-});
 const byKind = Object.fromEntries(ARTIFACTS.map((a) => [a.kind, a]));
-const desktop = {
-  "windows-x86_64": entry(byKind.exe, { sig: byKind.exe.sig }),
-};
-// macOS 只发通用包（Apple Silicon + Intel 都能跑）；客户端先找本机架构键，再退 `macos-universal`。
-if (byKind.macos) desktop["macos-universal"] = entry(byKind.macos, { sig: byKind.macos.sig });
 if (!LOCAL && !byKind.macos) {
   die("正式发布清单缺少 macOS 产物（macos-universal）", "每次发版必须包含 Windows / macOS / Linux / Android 全部端产物。");
 }
-if (byKind.linux) desktop["linux-x86_64"] = entry(byKind.linux, { sig: byKind.linux.sig });
 if (!LOCAL && !byKind.linux) {
   die("正式发布清单缺少 Linux 产物（linux-x86_64）", "每次发版必须包含 Windows / macOS / Linux / Android 全部端产物。");
 }
-const manifest = {
+const product = (group, key, a, extra = {}) => ({
+  group,
+  key,
+  name: a.name,
+  size: a.size,
+  sha256: a.sha256,
+  ...extra,
+});
+// 产物顺序决定清单里的键顺序；macOS 只发通用包（Apple Silicon + Intel 都能跑），客户端先找本机架构键，再退 `macos-universal`。
+const products = [product("desktop", "windows-x86_64", byKind.exe, { sig: byKind.exe.sig })];
+if (byKind.macos) products.push(product("desktop", "macos-universal", byKind.macos, { sig: byKind.macos.sig }));
+if (byKind.linux) products.push(product("desktop", "linux-x86_64", byKind.linux, { sig: byKind.linux.sig }));
+products.push(
+  product("android", "universal", byKind.universal),
+  product("android", "arm64-v8a", byKind.arm64),
+);
+const { github: manifest, gitee: giteeManifest } = buildManifestPair(cfg, {
   version: ver.raw,
   versionCode: ver.code,
   notes,
   pubDate,
-  desktop,
-  android: { universal: entry(byKind.universal), "arm64-v8a": entry(byKind.arm64) },
-};
+  products,
+  local: LOCAL,
+});
 
 /* ---------- 落入本仓根目录 ---------- */
 
@@ -530,22 +539,28 @@ for (const a of UPLOAD_ARTIFACTS) {
 upsertChangelog(cfg.repoPath, cfg, ver.raw, notes, pubDate.slice(0, 10));
 const manifestPath = path.join(cfg.repoPath, ASSET_NAMES.manifest);
 fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-ok(`${ASSET_NAMES.manifest} · 本仓根目录（Gitee raw 兜底）`);
+ok(`${ASSET_NAMES.manifest} · 本仓根目录（GitHub 版：GitHub 直链 → gh-proxy）`);
+// Gitee 过渡版：远端发布时写入 Gitee 快照分支根 update.json，并作为 Gitee Release 唯一附件。
+const giteeManifestPath = path.join(verDir, "update.gitee.json");
+fs.writeFileSync(giteeManifestPath, `${JSON.stringify(giteeManifest, null, 2)}\n`);
+ok(`update.gitee.json · ${rel(giteeManifestPath)}（Gitee 过渡版：gh-proxy → GitHub 直链，无 gitee.com 产物链接）`);
 for (const f of listTracked(cfg.repoPath)) note(`  跟踪文件 ${f}`);
 if (LOCAL) warn("根目录 update.json 现在指向本机镜像台；正式发布要重跑一次远端模式才会换回真实地址。");
 
-const uploadFiles = [
+const githubUploadFiles = [
   ...UPLOAD_ARTIFACTS.map((a) => ({ name: a.name, src: a.src, size: a.size })),
   { name: ASSET_NAMES.manifest, src: manifestPath, size: fileSize(manifestPath) },
 ];
+/** Gitee Release 唯一附件：附件名必须是 `update.json`（客户端 URL 固定），内容取 Gitee 过渡版。 */
+const giteeUploadFile = { name: ASSET_NAMES.manifest, src: giteeManifestPath, size: fileSize(giteeManifestPath) };
 
 /* ---------- 远端：git → Release → 回读校验 ---------- */
 
 let websiteSyncError = null;
 if (LOCAL) {
-  printLocalRecipe(cfg, manifest);
+  printLocalRecipe(cfg, manifest, giteeManifest);
 } else {
-  await publishRemote(cfg, tokens, ver, tag, notes, branchOfRepo(cfg), uploadFiles);
+  await publishRemote(cfg, tokens, ver, tag, notes, branchOfRepo(cfg), githubUploadFiles, giteeUploadFile);
   step("同步官网发布数据（OrbDrop-website）");
   try {
     const synced = await syncWebsiteRelease(manifest, cfg);
@@ -565,12 +580,14 @@ if (LOCAL) {
 
 step("完成");
 note(`${LOCAL ? "本机演练" : "远端发布"} · OrbDrop ${ver.raw}（versionCode ${ver.code}）· ${pubDate}`);
-note(`本仓 ${cfg.repoPath}/（assets/${tag}/ ${UPLOAD_ARTIFACTS.length} 个产物 + 清单）`);
+note(`本仓 ${cfg.repoPath}/（assets/${tag}/ ${UPLOAD_ARTIFACTS.length} 个产物 + 两份清单）`);
 for (const a of UPLOAD_ARTIFACTS) note(`  ${a.name.padEnd(30)} ${humanSize(a.size)}  sha256=${a.sha256.slice(0, 16)}…`);
-note("mirrors（GitHub → Gitee）：");
-for (const [key, art] of Object.entries(manifest.desktop)) {
-  note(`  ${key}:`);
-  for (const m of art.mirrors) note(`    ${m}`);
+for (const [label, m] of [["GitHub 版", manifest], ["Gitee 过渡版", giteeManifest]]) {
+  note(`${label} mirrors：`);
+  for (const [key, art] of Object.entries(m.desktop)) {
+    note(`  ${key}:`);
+    for (const mirror of art.mirrors) note(`    ${mirror}`);
+  }
 }
 log();
 if (websiteSyncError) {
@@ -584,19 +601,25 @@ if (websiteSyncError) {
  * ======================================================================= */
 
 /** 本机演练：打印镜像台 + 客户端启动命令，直接照抄。 */
-function printLocalRecipe(cfg, manifest) {
+function printLocalRecipe(cfg, manifest, giteeManifest) {
   const base = String(cfg.localMirrorBase).replace(/\/+$/, "");
   const port = new URL(base).port || "80";
+  const tag = tagOf(cfg, manifest.version);
   step("本机演练：让客户端读到这份清单（客户端的清单地址是编译期常量，只能这样覆盖）");
-  note("1) 另开一个终端起镜像台（GitHub 档挂起、Gitee 档限速）：");
-  log(`     node scripts/dev-mirror.mjs --port ${port} --gh-hang --gitee-kbps 20`);
+  note("1) 另开一个终端起镜像台（/gh 档挂起、/proxy 档限速）：");
+  log(`     node scripts/dev-mirror.mjs --port ${port} --gh-hang --proxy-kbps 20`);
   note("2) 覆盖清单地址后启动客户端：");
   log(`     ORBDROP_UPDATE_MANIFEST=${base}/manifest.json npm run tauri dev`);
   note("   Windows PowerShell 写法：");
   log(`     $env:ORBDROP_UPDATE_MANIFEST="${base}/manifest.json"; npm run tauri dev`);
   note("   安卓端把启动命令换成 npm run tauri -- android dev（设备侧 adb reverse 见项目文档）。");
-  note("3) 清单里每个桌面产物的两条镜像就是这个演练要打的地址（/gh 挂起 → 客户端应超时切 /gitee）：");
+  note("3) 清单里每个桌面产物的两条镜像就是这个演练要打的地址（/gh 挂起 → 客户端应超时切 /proxy）：");
   for (const [key, art] of Object.entries(manifest.desktop)) {
+    note(`   ${key}`);
+    for (const m of art.mirrors) log(`     ${m}`);
+  }
+  note(`4) Gitee 过渡版（assets/${tag}/update.gitee.json，仅用于老客户端兼容演练；/proxy 优先）：`);
+  for (const [key, art] of Object.entries(giteeManifest.desktop)) {
     note(`   ${key}`);
     for (const m of art.mirrors) log(`     ${m}`);
   }
@@ -618,14 +641,16 @@ function branchOfRepo(cfg) {
  * Gitee 侧只推“发布快照”，不推开发历史。
  *
  * GitHub 的 master 里是开发提交；Gitee 的 master 必须是一条从零开始的快照链，否则一推就把
- * 旧历史带回 Gitee。这里取 `HEAD` 的根树造一个父提交为 `gitee-mirror` 的新提交
- * （整棵树 = 本次发布提交），再把它推到 Gitee 的 manifestBranch。发布 tag 也打在这个快照提交上，
- * Release 附件照旧挂同名 tag。一次性建立快照链见 docs/update.md §19。
+ * 旧历史带回 Gitee。这里取 `HEAD` 的整棵树（整棵树 = 本次发布提交），把根目录的
+ * `update.json` 换成 **Gitee 过渡版**（mirrors = gh-proxy → GitHub 直链，给 0.4.7 及更早
+ * 老客户端读）后，造一个父提交为 `gitee-mirror` 的新提交，推到 Gitee 的 manifestBranch。
+ * 发布 tag 也打在这个快照提交上，Release 附件照旧挂同名 tag。一次性建立快照链见
+ * docs/update.md §19。
  *
  * 取树用 `HEAD:` 而不是 `HEAD^{tree}`：Windows 下 `run()` 走 cmd，`^` 是转义符，
  * 会把 `HEAD^{tree}` 吃成 `HEAD{tree}`（实测 rev-parse 直接失败）。
  */
-function pushGiteeMirror(cfg, tag) {
+function pushGiteeMirror(cfg, tag, giteeManifestPath) {
   const remote = cfg.gitee.remote;
   const mirrorBranch = cfg.gitee.mirrorBranch;
   const parent = git(["rev-parse", "--verify", `refs/heads/${mirrorBranch}`], { allowFail: true });
@@ -635,7 +660,21 @@ function pushGiteeMirror(cfg, tag) {
       "先按 docs/update.md §19 建立快照链（只需一次），再发版。",
     );
   }
-  const tree = git(["rev-parse", "HEAD:"]).stdout.trim();
+  // 用临时 index 把 HEAD 的整棵树读出来，只替换根 update.json 为 Gitee 过渡版，再写回一棵新树。
+  // 不能直接改工作区文件：GitHub 的 master 根 update.json 必须保持 GitHub 版。
+  const tmpIndex = path.join(os.tmpdir(), `orbdrop-gitee-index-${process.pid}-${Date.now()}`);
+  let tree;
+  try {
+    const env = { GIT_INDEX_FILE: tmpIndex };
+    git(["read-tree", "HEAD:"], { env });
+    const blob = git(["hash-object", "-w", giteeManifestPath]).stdout.trim();
+    if (!blob) die("Gitee 过渡清单写不进 git 对象库", giteeManifestPath);
+    git(["update-index", "--add", "--cacheinfo", `100644,${blob},${ASSET_NAMES.manifest}`], { env });
+    tree = git(["write-tree"], { env }).stdout.trim();
+  } finally {
+    fs.rmSync(tmpIndex, { force: true });
+  }
+  if (!tree) die("Gitee 快照树创建失败", "git write-tree 没有输出 SHA。");
   const mirror = git([
     "-c", `user.name=${cfg.gitee.mirrorAuthorName}`,
     "-c", `user.email=${cfg.gitee.mirrorAuthorEmail}`,
@@ -667,7 +706,7 @@ function pushGiteeMirror(cfg, tag) {
   return mirror;
 }
 
-async function publishRemote(cfg, tokens, ver, tag, notes, branch, files) {
+async function publishRemote(cfg, tokens, ver, tag, notes, branch, githubFiles, giteeFile) {
   /* git：commit + tag + push（先落仓库，再建 Release —— GitHub 建 Release 时 tag 必须已存在） */
   step("本仓：commit + tag + push");
   if (!fs.existsSync(path.join(cfg.repoPath, ".git"))) {
@@ -716,7 +755,7 @@ async function publishRemote(cfg, tokens, ver, tag, notes, branch, files) {
         `git -C "${cfg.repoPath}" remote add ${remote} git@${platform}.com:${conf.owner}/${conf.repo}.git`);
     }
     if (platform === "gitee" && cfg.gitee.mirrorBranch) {
-      const mirror = pushGiteeMirror(cfg, tag);
+      const mirror = pushGiteeMirror(cfg, tag, giteeFile.src);
       ok(`已推送 ${remote} → ${url.stdout.trim()}（${cfg.gitee.mirrorBranch} → ${cfg.gitee.manifestBranch} @ ${mirror.slice(0, 12)}）`);
       continue;
     }
@@ -727,10 +766,11 @@ async function publishRemote(cfg, tokens, ver, tag, notes, branch, files) {
     ok(`已推送 ${remote} → ${url.stdout.trim()}`);
   }
 
-  // Release 页面顶部先说清“下哪个”：清单/CHANGELOG 仍是纯更新说明，不掺下载指引。
-  const releaseBody = `${downloadGuide(ver, files)}\n---\n\n${notes}`;
-  await publishGithub(cfg, tokens.github, tag, releaseBody, files);
-  await publishGitee(cfg, tokens.gitee, tag, releaseBody, branch, files);
+  // GitHub Release 页面顶部先说清“下哪个”；Gitee 过渡 Release 只挂 update.json，单独写明去哪下安装包。
+  const githubBody = `${downloadGuide(ver, githubFiles)}\n---\n\n${notes}`;
+  const giteeBody = `${giteeTransitionGuide(cfg, tag)}\n---\n\n${notes}`;
+  await publishGithub(cfg, tokens.github, tag, githubBody, githubFiles);
+  await publishGitee(cfg, tokens.gitee, tag, giteeBody, branch, giteeFile);
   await verifyRemote(cfg, ver);
 }
 
@@ -759,9 +799,19 @@ function downloadGuide(ver, files) {
   return lines.join("\n");
 }
 
+/** Gitee 过渡 Release 顶部说明：这里只挂 update.json，安装包在 GitHub。 */
+function giteeTransitionGuide(cfg, tag) {
+  return [
+    "> 本页只保留 `update.json`（Gitee 过渡清单：供 0.4.7 及更早的老客户端检查更新）。",
+    `> 安装包与新客户端清单一律在 GitHub Release：https://github.com/${cfg.github.owner}/${cfg.github.repo}/releases/tag/${tag}`,
+    "> 新客户端从 GitHub 直连或 gh-proxy 读取清单，不再依赖 Gitee。",
+    "",
+  ].join("\n");
+}
+
 /* ---------- GitHub ---------- */
 
-async function publishGithub(cfg, token, tag, notes, files) {
+async function publishGithub(cfg, token, tag, releaseBody, files) {
   const gh = cfg.github;
   step(`GitHub：${REPUBLISH ? `复用 Release ${tag}（先删旧附件再传新的）` : "建 Release 并上传附件"}`);
   let release;
@@ -780,7 +830,7 @@ async function publishGithub(cfg, token, tag, notes, files) {
       {
         method: "PATCH",
         headers: { ...githubHeaders(token), "Content-Type": "application/json" },
-        body: JSON.stringify({ name: tag, body: notes, draft: false, prerelease: false }),
+        body: JSON.stringify({ name: tag, body: releaseBody, draft: false, prerelease: false }),
         timeoutMs: 120_000,
       },
       "GitHub 更新 Release 说明",
@@ -804,7 +854,7 @@ async function publishGithub(cfg, token, tag, notes, files) {
       {
         method: "POST",
         headers: { ...githubHeaders(token), "Content-Type": "application/json" },
-        body: JSON.stringify({ tag_name: tag, name: tag, body: notes, draft: false, prerelease: false }),
+        body: JSON.stringify({ tag_name: tag, name: tag, body: releaseBody, draft: false, prerelease: false }),
         timeoutMs: 120_000,
       },
       "GitHub 建 Release",
@@ -860,12 +910,11 @@ function githubHeaders(token) {
 
 /* ---------- Gitee ---------- */
 
-async function publishGitee(cfg, token, tag, notes, branch, files) {
+async function publishGitee(cfg, token, tag, releaseBody, branch, file) {
   const gt = cfg.gitee;
-  step(`Gitee：${REPUBLISH ? `重建 Release ${tag}（旧的那个连同附件一起删掉）` : "建 Release 并上传附件"}（成功后只保留最新版本）`);
+  step(`Gitee：${REPUBLISH ? `重建 Release ${tag}（旧的那个连同附件一起删掉）` : "建 Release 并上传过渡清单 update.json"}（成功后只保留最新版本）`);
 
-  // 重发先删旧的：Gitee 没有"删单个附件"，而且建同 tag 的 Release 要先让位；
-  // 先删也顺带把配额释放掉（下面的 checkGiteeQuota 才数得准）。
+  // 重发先删旧的：Gitee 没有"删单个附件"，而且建同 tag 的 Release 要先让位。
   if (REPUBLISH) {
     const old = await findGiteeRelease(gt, token, tag);
     if (!old) die(`Gitee 上找不到 tag ${tag} 的 Release`, "这一版在 Gitee 上还没发过？去掉 --republish 走普通发布。");
@@ -876,8 +925,6 @@ async function publishGitee(cfg, token, tag, notes, branch, files) {
     }
     ok(`已删旧 Release #${old.id}（${tag}，连同它的附件）`);
   }
-
-  await checkGiteeQuota(gt, token, files);
 
   // 官方 spec：POST /repos/{o}/{r}/releases 是 x-www-form-urlencoded，
   // 参数 access_token / tag_name / name / body / prerelease / target_commitish（后两个有默认值）
@@ -890,7 +937,7 @@ async function publishGitee(cfg, token, tag, notes, branch, files) {
         access_token: token,
         tag_name: tag,
         name: tag,
-        body: notes,
+        body: releaseBody,
         prerelease: "false",
         target_commitish: branch,
       }),
@@ -906,23 +953,22 @@ async function publishGitee(cfg, token, tag, notes, branch, files) {
   if (!release?.id) die("Gitee 建 Release 的响应里没有 id", JSON.stringify(release).slice(0, 400));
   ok(`Release #${release.id} · ${tag}`);
 
-  for (const file of files) {
-    // 附件是 multipart/form-data，字段名固定 `file`，access_token 也可以放在表单里
-    const form = new FormData();
-    form.append("access_token", token);
-    form.append("file", new Blob([fs.readFileSync(file.src)]), file.name);
-    const up = await fetchOrDie(
-      `https://gitee.com/api/v5/repos/${gt.owner}/${gt.repo}/releases/${release.id}/attach_files`,
-      { method: "POST", body: form, timeoutMs: 30 * 60 * 1000 },
-      `Gitee 上传附件 ${file.name}`,
-      "上传不会自动重放：Gitee 不能删单个附件，重跑时加 --republish 会删除并重建该 tag 的整个 Release 后重传全部附件。",
-    );
-    if (up.status !== 201 && up.status !== 200) {
-      die(`Gitee 上传附件失败（HTTP ${up.status}）：${file.name}`, [await bodySnippet(up), PUSHED_HINT].join("\n"));
-    }
-    const info = await up.json();
-    ok(`${file.name} · ${humanSize(file.size)} → ${info.browser_download_url ?? "uploaded"}`);
+  // Gitee Release 只挂过渡版 update.json（附件名固定 update.json；安装包不再上传 Gitee）。
+  // 附件是 multipart/form-data，字段名固定 `file`，access_token 也可以放在表单里。
+  const form = new FormData();
+  form.append("access_token", token);
+  form.append("file", new Blob([fs.readFileSync(file.src)]), file.name);
+  const up = await fetchOrDie(
+    `https://gitee.com/api/v5/repos/${gt.owner}/${gt.repo}/releases/${release.id}/attach_files`,
+    { method: "POST", body: form, timeoutMs: 30 * 60 * 1000 },
+    `Gitee 上传附件 ${file.name}`,
+    "上传不会自动重放：Gitee 不能删单个附件，重跑时加 --republish 会删除并重建该 tag 的整个 Release 后重传。",
+  );
+  if (up.status !== 201 && up.status !== 200) {
+    die(`Gitee 上传附件失败（HTTP ${up.status}）：${file.name}`, [await bodySnippet(up), PUSHED_HINT].join("\n"));
   }
+  const info = await up.json();
+  ok(`${file.name} · ${humanSize(file.size)} → ${info.browser_download_url ?? "uploaded"}（Gitee 过渡版清单）`);
 
   await pruneOldGiteeReleases(gt, token, release.id, tag);
 }
@@ -931,7 +977,7 @@ async function publishGitee(cfg, token, tag, notes, branch, files) {
  * Gitee 只保留最新版本：本次 Release 上传成功后，删除 Gitee 上其他所有旧 Release（连同附件）。
  *
  * 清理失败只告警、不 die：此时新版本已经发布完成，旧版本删不掉不应该把整次发布判为失败；
- * 但必须把手工清理提示打出来（配额可能仍然被旧版本占着）。
+ * 但必须把手工清理提示打出来（旧 Release 里可能还挂着历史安装包附件，占着配额）。
  */
 async function pruneOldGiteeReleases(gt, token, keepId, keepTag) {
   step(`Gitee：清理旧 Release（只保留 ${keepTag}）`);
@@ -1018,47 +1064,6 @@ async function findGiteeRelease(gt, token, tag) {
   return null;
 }
 
-/** Gitee 的硬限制：单附件 ≤100 MB、仓库附件总量 ≤1 GB。超了要在上传前就报清楚。 */
-async function checkGiteeQuota(gt, token, files) {
-  const LIMIT_FILE = 100 * 1024 * 1024;
-  const LIMIT_REPO = 1024 * 1024 * 1024;
-  let incoming = 0;
-  for (const f of files) {
-    if (f.size > LIMIT_FILE) {
-      die(`Gitee 单个附件上限 100 MB，${f.name} 有 ${humanSize(f.size)}`, "Gitee 放不下：客户端清单里 mirrors 会先试 GitHub，把大包只挂 GitHub。");
-    }
-    incoming += f.size;
-  }
-  const api = (u) => giteeApiUrl(gt, token, u);
-  let used = 0;
-  let releases = 0;
-  let truncated = false;
-  for (let page = 1; page <= 20; page++) {
-    const listRes = await fetchOrDie(api(`releases?per_page=100&page=${page}`), { timeoutMs: 60_000 }, "Gitee 列 Release（统计附件总量）");
-    if (!listRes.ok) {
-      warn(`拿不到已有 Release 列表（HTTP ${listRes.status}），跳过「仓库附件总量」估算`);
-      return;
-    }
-    const list = await listRes.json();
-    if (!Array.isArray(list) || list.length === 0) break;
-    if (list.length === 100 && page === 20) truncated = true;
-    for (const rel of list) {
-      releases++;
-      const attRes = await fetchOrDie(api(`releases/${rel.id}/attach_files?per_page=100`), { timeoutMs: 60_000 }, "Gitee 列附件");
-      if (!attRes.ok) continue;
-      const att = await attRes.json();
-      if (Array.isArray(att)) for (const f of att) used += Number(f.size) || 0;
-    }
-  }
-  note(`Gitee 现有附件约 ${humanSize(used)}（${releases} 个 Release${truncated ? "，只统计了前 2000 个" : ""}）+ 本次 ${humanSize(incoming)}`);
-  if (used + incoming > LIMIT_REPO) {
-    die(
-      `Gitee 仓库附件总量上限 1 GB：现有约 ${humanSize(used)} + 本次 ${humanSize(incoming)} 会超`,
-      "Gitee 只保留最新版本：先在 Gitee 网页上删掉旧版本的 Release（连同附件），再重跑发布。",
-    );
-  }
-}
-
 /* ---------- 回读校验 ---------- */
 
 /**
@@ -1083,8 +1088,104 @@ function unreachable(url, why) {
   warn(`  这只说明**这台机器**到那条路的网络不通，不代表发布失败 —— 稍后自己打开这个 URL 确认一下。`);
 }
 
+/**
+ * 0.4.7 及更早的发布是旧形态：所有清单地址指向同一份清单（mirrors = [GitHub, Gitee]），
+ * Gitee Release 挂全部安装包。0.4.8 起改为两份清单（GitHub 版 GitHub 直链优先；Gitee 过渡版
+ * gh-proxy 优先、不含 gitee.com 产物链接），Gitee Release 只挂 update.json。
+ * `--verify-only` 按版本选择校验口径，既能复核旧版本，也能复核新版本。
+ */
+function usesLegacyMirrorLayout(ver) {
+  return ver.major === 0 && (ver.minor < 4 || (ver.minor === 4 && ver.patch <= 7));
+}
+
+/** 按清单形态校验每个产物的 mirrors，并把要回读的镜像地址加进 `assetUrls`。 */
+function checkManifestMirrors(json, { url, variant, cfg, tag, assetUrls }) {
+  const ghPrefix = `https://github.com/${cfg.github.owner}/${cfg.github.repo}/releases/download/${tag}/`;
+  const problems = [];
+  for (const table of ["desktop", "android"]) {
+    for (const [key, art] of Object.entries(json[table] ?? {})) {
+      const label = `${table}.${key}`;
+      const mirrors = art?.mirrors;
+      if (!Array.isArray(mirrors) || mirrors.length !== 2 || mirrors.some((m) => typeof m !== "string")) {
+        problems.push(`${label}: mirrors 必须是 2 条地址`);
+        continue;
+      }
+      const [first, second] = mirrors;
+      if (variant === "legacy") {
+        const hasGithub = mirrors.some((m) => m.startsWith(ghPrefix));
+        const hasGitee = mirrors.some((m) => m.startsWith("https://gitee.com/"));
+        if (!hasGithub || !hasGitee) {
+          problems.push(`${label}: 旧版清单应含 GitHub 直链与 Gitee 两条产物镜像`);
+          continue;
+        }
+      } else if (variant === "github") {
+        if (!first.startsWith(ghPrefix) || second !== `${GH_PROXY_PREFIX}${first}`) {
+          problems.push(`${label}: GitHub 版应为 [GitHub 直链, gh-proxy]，实际 ${JSON.stringify(mirrors)}`);
+          continue;
+        }
+      } else {
+        if (mirrors.some((m) => /gitee\.com/i.test(m))) {
+          problems.push(`${label}: Gitee 过渡版不能含 gitee.com 产物链接：${JSON.stringify(mirrors)}`);
+          continue;
+        }
+        if (
+          !first.startsWith(`${GH_PROXY_PREFIX}${ghPrefix}`) ||
+          second !== first.slice(GH_PROXY_PREFIX.length) ||
+          !second.startsWith(ghPrefix)
+        ) {
+          problems.push(`${label}: Gitee 过渡版应为 [gh-proxy, GitHub 直链]，实际 ${JSON.stringify(mirrors)}`);
+          continue;
+        }
+      }
+      for (const m of mirrors) assetUrls.add(m);
+    }
+  }
+  if (problems.length) {
+    die(`清单 mirrors 校验失败：${url}`, `${problems.join("\n")}\n${PUSHED_HINT}`);
+  }
+}
+
+/** 除 mirrors 外两份清单必须逐字段一致（version/versionCode/notes/pubDate 与每个产物的 size/sha256/sig）。 */
+function assertManifestsMatch(a, b) {
+  for (const field of ["version", "versionCode", "notes", "pubDate"]) {
+    if (JSON.stringify(a[field]) !== JSON.stringify(b[field])) {
+      die(
+        `两份清单字段不一致（${field}）`,
+        `GitHub 版=${JSON.stringify(a[field])}\nGitee 过渡版=${JSON.stringify(b[field])}\n${PUSHED_HINT}`,
+      );
+    }
+  }
+  for (const table of ["desktop", "android"]) {
+    const aKeys = Object.keys(a[table] ?? {}).sort();
+    const bKeys = Object.keys(b[table] ?? {}).sort();
+    if (JSON.stringify(aKeys) !== JSON.stringify(bKeys)) {
+      die(
+        `两份清单的 ${table} 档位不一致`,
+        `GitHub 版=${aKeys.join(",")}\nGitee 过渡版=${bKeys.join(",")}\n${PUSHED_HINT}`,
+      );
+    }
+    for (const key of aKeys) {
+      for (const field of ["size", "sha256", "sig"]) {
+        const av = a[table][key]?.[field];
+        const bv = b[table][key]?.[field];
+        if (JSON.stringify(av) !== JSON.stringify(bv)) {
+          die(
+            `两份清单的 ${table}.${key}.${field} 不一致`,
+            `GitHub 版=${JSON.stringify(av)}\nGitee 过渡版=${JSON.stringify(bv)}\n${PUSHED_HINT}`,
+          );
+        }
+      }
+    }
+  }
+}
+
 async function verifyRemote(cfg, ver) {
-  step("回读校验：全部清单地址 + 每个资产 URL（GitHub 资产 + Gitee 资产）");
+  const legacy = usesLegacyMirrorLayout(ver);
+  step(
+    legacy
+      ? "回读校验（旧版清单形态）：全部清单地址 + 每个资产 URL（GitHub 资产 + Gitee 资产）"
+      : "回读校验：GitHub 版清单（GitHub 直连 + gh-proxy）、Gitee 过渡清单（Release 附件 + raw）与全部资产 URL（GitHub 直链 + gh-proxy）",
+  );
   // 资产 URL 从**清单本身**取：这样 `--verify-only` 也能校验 macOS 等所有已发布的档位，
   // 不依赖本次命令行有没有带 `--macos-zip`。
   const assetUrls = new Set();
@@ -1100,7 +1201,11 @@ async function verifyRemote(cfg, ver) {
   const skipUnreachable = (url, host) => {
     warn(`本机够不着 ${url}（${host} 已判定不可达：${unreachableHosts.get(host)}；跳过重复等待）`);
   };
-  for (const url of manifestUrls(cfg)) {
+  const tag = tagOf(cfg, ver.raw);
+  const seen = { github: null, gitee: null };
+  for (const endpoint of manifestEndpoints(cfg)) {
+    const { url, label } = endpoint;
+    const variant = legacy ? "legacy" : endpoint.variant;
     const host = hostOf(url);
     if (unreachableHosts.has(host)) {
       skipUnreachable(url, host);
@@ -1145,15 +1250,18 @@ async function verifyRemote(cfg, ver) {
         );
       }
     }
-    for (const table of ["desktop", "android"]) {
-      for (const art of Object.values(json[table] ?? {})) {
-        for (const mirror of art?.mirrors ?? []) assetUrls.add(mirror);
-      }
-    }
-    ok(`清单 OK（version=${json.version}，${assetUrls.size} 条资产地址）：${url}`);
+    checkManifestMirrors(json, { url, variant, cfg, tag, assetUrls });
+    const bucket = legacy ? "github" : endpoint.variant;
+    if (seen[bucket]) assertManifestsMatch(seen[bucket], json);
+    else seen[bucket] = json;
+    ok(`清单 OK（${label} · version=${json.version}，已收集 ${assetUrls.size} 条资产地址）：${url}`);
+  }
+  if (!legacy && seen.github && seen.gitee) {
+    assertManifestsMatch(seen.github, seen.gitee);
+    ok("GitHub 版与 Gitee 过渡清单除 mirrors 外字段一致");
   }
   if (assetUrls.size === 0) {
-    die("清单里没有任何资产地址", "所有清单地址都读不到内容？检查 Release 附件与 Gitee master 分支。");
+    die("清单里没有任何资产地址", "所有清单地址都读不到内容？检查 Release 附件与 Gitee 过渡清单。");
   }
   const checkAsset = async (url) => {
     const host = hostOf(url);
@@ -1200,7 +1308,7 @@ async function readManifest(url, attempts) {
       await sleep(5000);
     }
   }
-  die(`读清单失败：${url}`, `${last}\n确认该 Release 不是 draft/prerelease（否则 latest 别名不指它）。`);
+  die(`读清单失败：${url}`, `${last}\n确认该 Release 不是 draft/prerelease（否则 latest 别名不指它）；Gitee 那条确认过渡 Release/快照分支已有 update.json。`);
 }
 
 /* ---------- HTTP 小工具 ---------- */

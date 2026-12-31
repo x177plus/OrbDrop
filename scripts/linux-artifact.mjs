@@ -12,7 +12,7 @@
  *   `assets/<tag>/OrbDrop_<版本>_linux_x86_64.deb`（直接安装用）
  *
  * 发布机统一用 `release.mjs --linux-appimage <...> --linux-deb <...>` 签名、写清单、上传
- * GitHub / Gitee；本脚本只负责产出文件与核对大小/哈希。
+ * GitHub Release（Gitee 只保留过渡 update.json）；本脚本只负责产出文件与核对大小/哈希。
  */
 import fs from "node:fs";
 import path from "node:path";

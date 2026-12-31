@@ -1,6 +1,6 @@
 [package]
 name = "orbdrop"
-version = "0.4.7"
+version = "0.4.8"
 description = "OrbDrop — LAN file sharing tool"
 authors = ["you"]
 license = "GPL-3.0-or-later"
@@ -70,7 +70,8 @@ dirs = "5"
 # （`net::install_crypto_provider`），到对端那几条路再叠上装着 pinning 校验器的预配置
 # `rustls::ClientConfig`（`net::client_builder`）。
 # **但信任库必须带上**：到对端那一跳靠指纹判身份、用不到信任库，而自更新要连公网的
-# github.com / gitee.com —— 原先那条 `rustls-tls-no-provider` 等价于 manual-roots，给的是
+# github.com / gh-proxy.com（以及旧版本过渡用的 gitee.com）—— 原先那条
+# `rustls-tls-no-provider` 等价于 manual-roots，给的是
 # **空**信任库，表现是每条 https 都 `invalid peer certificate: UnknownIssuer`（2026-10-10
 # 真机上就是这么炸的：两条清单地址一条不落地全挂，而本机演练走的是明文回环 http、发布侧
 # 回读走 `curl`，两边都看不见）。

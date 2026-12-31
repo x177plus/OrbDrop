@@ -107,6 +107,8 @@ pub struct AppState {
     pub watchers: Mutex<std::collections::HashMap<String, notify::RecommendedWatcher>>,
     /// 共享项的更新记录（共享项设备是唯一真相源；对端通过 `/history` 查询）。
     pub history: crate::share::history::HistoryStore,
+    /// 共享项回收站（只存在共享项设备本机；快照 + 恢复 + 另存为，没有对外路由）。
+    pub trash: crate::share::trash::TrashStore,
     /// WebDAV class 2 写锁（RFC 4918 LOCK/UNLOCK）。只活在本进程内存里，按 Timeout 过期。
     pub dav_locks: crate::server::routes_dav::DavLockStore,
     /// OrbDrop 收件索引：只记顶层收件项，不记目录里的每个文件。
@@ -737,6 +739,9 @@ impl AppState {
             app_handle: Mutex::new(None),
             watchers: Mutex::new(std::collections::HashMap::new()),
             history: crate::share::history::HistoryStore::new(),
+            trash: crate::share::trash::TrashStore::with_root(
+                data_home.join(crate::share::trash::TRASH_DIR_NAME),
+            ),
             dav_locks: crate::server::routes_dav::DavLockStore::default(),
             inbox: crate::inbox::InboxStore::new(),
             browse_downloads: Mutex::new(HashMap::new()),

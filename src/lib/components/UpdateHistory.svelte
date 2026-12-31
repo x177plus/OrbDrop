@@ -49,6 +49,7 @@
   function kindLabel(kind: string): string {
     if (kind === 'created') return t('新建');
     if (kind === 'deleted') return t('删除');
+    if (kind === 'restored') return t('恢复');
     return t('修改');
   }
 

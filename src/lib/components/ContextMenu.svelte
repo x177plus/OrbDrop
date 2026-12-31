@@ -72,6 +72,12 @@
     onPeerUpload,
     /** 共享项（本机或对端）文件/目录：查看更新记录。 */
     onShareHistory,
+    /** 本机共享项根：打开共享项回收站。不传 = 不画。 */
+    onShareTrash,
+    /** 回收站条数（显示「回收站 (3)…」）；null/undefined = 未加载。 */
+    shareTrashCount = null,
+    /** 本机共享树内文件/文件夹：查看历史版本（只筛该 relPath 的快照）。不传 = 不画。 */
+    onShareVersions,
     /** 收件目录里的文件/目录：右键菜单四项。 */
     onInboxOpen,
     onInboxOpenFolder,
@@ -226,6 +232,12 @@
     onPeerForceWriteback?: () => void;
     /** 共享项（本机或对端）文件/目录：查看更新记录。不传 = 不画。 */
     onShareHistory?: () => void;
+    /** 本机共享项根：打开共享项回收站。不传 = 不画。 */
+    onShareTrash?: () => void;
+    /** 回收站条数（菜单里显示「回收站 (3)…」）。 */
+    shareTrashCount?: number | null;
+    /** 本机共享树内文件/文件夹：查看历史版本（按 relPath 过滤的快照）。不传 = 不画。 */
+    onShareVersions?: () => void;
     /** 收件目录里的文件/目录：打开自身、打开所在目录、复制路径、删除本地副本。 */
     onInboxOpen?: () => void;
     onInboxOpenFolder?: () => void;
@@ -685,10 +697,22 @@
         {#if shareBroadcast && !compact}<span class="ctx-current">{t('已开启')}</span>{/if}
       </button>
     {/if}
+    {#if onShareTrash && !path && !compact}
+      <button class="ctx-item" onclick={() => handleItem(onShareTrash)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/></svg>
+        <span class="ctx-label">{shareTrashCount != null ? t('回收站 ({n})…', { n: shareTrashCount }) : t('回收站…')}</span>
+      </button>
+    {/if}
     {#if onShareHistory && !compact}
       <button class="ctx-item" onclick={() => handleItem(onShareHistory)}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
         <span class="ctx-label">{t('更新记录…')}</span>
+      </button>
+    {/if}
+    {#if onShareVersions && path && !compact}
+      <button class="ctx-item" onclick={() => handleItem(onShareVersions)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/><path d="M12 11v6M9 14h6"/></svg>
+        <span class="ctx-label">{t('历史版本…')}</span>
       </button>
     {/if}
     <!-- 删除放第一组的最后，红色；共享项根（path 为空）不给。 -->

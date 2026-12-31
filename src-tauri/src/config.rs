@@ -523,7 +523,7 @@ pub struct AppSettings {
     pub auto_accept_paired: bool,
     pub download_mode: DownloadMode,
     pub device_name: String,
-    /// 界面语言（具体语言：`en` / `zh-CN`），见 `Config::language`。
+    /// 界面语言（具体语言 id，如 `en` / `zh-CN` / `zh-TW`；支持列表由 `locales-native/<id>.json` 自动发现），见 `Config::language`。
     ///
     /// 旧配置里的 `auto` 在 `settings()` 中解析成系统语言（启动阶段写回配置），
     /// 不会原样交给界面。
@@ -565,6 +565,14 @@ pub struct AppSettings {
     pub transfer_workers: u32,
     /// 分块大小（MB）：大文件按它切块并行。见 `Config::transfer_block_mb`。
     pub transfer_block_mb: u32,
+    /// 共享项回收站开关（默认开）。见 `Config::share_trash_enabled`。
+    pub share_trash_enabled: bool,
+    /// 回收站总容量上限（MB）。桌面默认 1024、Android 默认 256。
+    pub share_trash_max_mb: u64,
+    /// 回收站最大条数（默认 200）。
+    pub share_trash_max_entries: u32,
+    /// 回收站保留天数（默认 7；0 = 永久，仅受容量/条数限制）。
+    pub share_trash_retention_days: u32,
 }
 
 impl Default for AppSettings {
@@ -591,6 +599,10 @@ impl Default for AppSettings {
             relay_memory: true,
             transfer_workers: default_transfer_workers(),
             transfer_block_mb: default_transfer_block_mb(),
+            share_trash_enabled: default_share_trash_enabled(),
+            share_trash_max_mb: default_share_trash_max_mb(),
+            share_trash_max_entries: default_share_trash_max_entries(),
+            share_trash_retention_days: default_share_trash_retention_days(),
         }
     }
 }
@@ -654,7 +666,7 @@ pub fn orb_window_origin(center: OrbPos, shape: OrbShape, scale_factor: f64) -> 
 /// 上一次**成功**用过的更新镜像（主机名 + 时刻，epoch 毫秒）。
 ///
 /// 只服务一件事：下次检查/下载先试这一条。国内直连 github.com 实测 connect 21 秒才失败，
-/// 每次都从同一个坑里爬一遍没必要；但也不能永久记住 —— 用户挂上代理、或 Gitee 自己抽风时
+/// 每次都从同一个坑里爬一遍没必要；但也不能永久记住 —— 用户挂上代理、或 gh-proxy 自己抽风时
 /// 得能自己爬回来，所以带 24 小时保质期（见 `update::MIRROR_PREF_TTL`）。
 ///
 /// 存**主机名**而不是整条 URL：同一台主机同时是清单地址和产物地址的来源，一条就够用。
@@ -716,7 +728,7 @@ pub struct Config {
     pub schema_version: u32,
     #[serde(default = "default_device_name")]
     pub device_name: String,
-    /// 界面语言（具体语言）：`"en"` / `"zh-CN"`。
+    /// 界面语言（具体语言 id）：如 `"en"` / `"zh-CN"` / `"zh-TW"`，新增语言只需新增 `locales-native/<id>.json`。
     ///
     /// **没有「跟随系统」这一档**：[`default_language`] 只写迁移标记 `auto`，启动阶段
     /// `i18n::canonical_preference` 把它解析成具体系统语言（不支持时英语）并写回本字段；
@@ -932,6 +944,20 @@ pub struct Config {
     /// 是"一次传半个文件"，失败重试的代价也随之涨上去。
     #[serde(default = "default_transfer_block_mb")]
     pub transfer_block_mb: u32,
+    /// 共享项回收站开关（**默认开**）：覆盖/删除共享项里的旧内容前，在**共享项设备本机**
+    /// 留一份快照（`<data_dir>/share-trash/`，不上传、不同步、对端不可见）。
+    /// 关掉后所有写入/删除路径都不再快照（旧回收站条目仍可查看/另存/删除）。
+    #[serde(default = "default_share_trash_enabled")]
+    pub share_trash_enabled: bool,
+    /// 回收站总容量上限（MB）：桌面默认 1024，Android 默认 256（旧配置缺省按平台默认读）。
+    #[serde(default = "default_share_trash_max_mb")]
+    pub share_trash_max_mb: u64,
+    /// 回收站最大条数（默认 200）。一条 = 一个文件或一整棵目录树。
+    #[serde(default = "default_share_trash_max_entries")]
+    pub share_trash_max_entries: u32,
+    /// 回收站保留天数（默认 7；0 = 永久，仅受容量/条数限制）。
+    #[serde(default = "default_share_trash_retention_days")]
+    pub share_trash_retention_days: u32,
     /// 上次成功的更新镜像（见 [`UpdateMirror`]）。**不作为设置项**：它是本机对网络状况的
     /// 观察，不是用户意图，界面只读它（显示出"正在从 X 下载"），不给人改。
     #[serde(default)]
@@ -954,6 +980,40 @@ pub fn default_transfer_workers() -> u32 {
 
 pub fn default_transfer_block_mb() -> u32 {
     4
+}
+
+pub fn default_share_trash_enabled() -> bool {
+    true
+}
+
+/// 回收站总容量默认值（MB）：桌面 1024，Android 256。
+pub fn default_share_trash_max_mb() -> u64 {
+    if cfg!(target_os = "android") {
+        256
+    } else {
+        1024
+    }
+}
+
+pub fn default_share_trash_max_entries() -> u32 {
+    200
+}
+
+pub fn default_share_trash_retention_days() -> u32 {
+    7
+}
+
+/// 回收站容量取值域（MB）：下限 64、上限 10240（手改配置也不会失控）。
+pub fn clamp_share_trash_max_mb(v: u64) -> u64 {
+    v.clamp(64, 10_240)
+}
+
+pub fn clamp_share_trash_max_entries(v: u32) -> u32 {
+    v.clamp(1, 5000)
+}
+
+pub fn clamp_share_trash_retention_days(v: u32) -> u32 {
+    v.clamp(0, 3650)
 }
 
 /// S-06 的默认监听端口（同时是"手动添加、没填端口时"探测端口的**起点**：对端的监听端口
@@ -1055,6 +1115,12 @@ impl Config {
             relay_memory: self.relay_memory,
             transfer_workers: clamp_transfer_workers(self.transfer_workers),
             transfer_block_mb: clamp_transfer_block_mb(self.transfer_block_mb),
+            share_trash_enabled: self.share_trash_enabled,
+            share_trash_max_mb: clamp_share_trash_max_mb(self.share_trash_max_mb),
+            share_trash_max_entries: clamp_share_trash_max_entries(self.share_trash_max_entries),
+            share_trash_retention_days: clamp_share_trash_retention_days(
+                self.share_trash_retention_days,
+            ),
         }
     }
 
@@ -1463,6 +1529,10 @@ impl Default for Config {
             observed_fingerprints: HashMap::new(),
             transfer_workers: default_transfer_workers(),
             transfer_block_mb: default_transfer_block_mb(),
+            share_trash_enabled: default_share_trash_enabled(),
+            share_trash_max_mb: default_share_trash_max_mb(),
+            share_trash_max_entries: default_share_trash_max_entries(),
+            share_trash_retention_days: default_share_trash_retention_days(),
             update_mirror: None,
         }
     }
@@ -1604,7 +1674,7 @@ pub fn default_device_subdir() -> bool {
 ///
 /// 首次启动 / 老配置没有这一项时先落成 `auto`；`boot_state` 随后用
 /// `i18n::canonical_preference` 解析成**具体系统语言**并写回（系统不支持时英语）。
-/// 这样磁盘上最终存的是 `en` / `zh-CN`，设置页也只列这两种，没有「跟随系统」。
+/// 这样磁盘上最终存的是具体语言 id（如 `en` / `zh-CN` / `zh-TW`），设置页只列已有词典的语言，没有「跟随系统」。
 pub fn default_language() -> String {
     "auto".to_string()
 }
@@ -2772,6 +2842,10 @@ broadcastEnabled = false
             orb_pos: None,
             transfer_workers: default_transfer_workers(),
             transfer_block_mb: default_transfer_block_mb(),
+            share_trash_enabled: default_share_trash_enabled(),
+            share_trash_max_mb: default_share_trash_max_mb(),
+            share_trash_max_entries: default_share_trash_max_entries(),
+            share_trash_retention_days: default_share_trash_retention_days(),
             orb_shape: OrbShape::Rect,
             show_orb: false,
             online: false,
@@ -2853,7 +2927,7 @@ broadcastEnabled = false
             // 镜像记忆必须能落盘：它就是靠"重启后还记得上次哪条路走得通"来免掉
             // 国内每次检查都白等一遍 GitHub 超时的（见 `update::read_pref`）。
             update_mirror: Some(UpdateMirror {
-                host: "gitee.com".into(),
+                host: "gh-proxy.com".into(),
                 at: 1_791_000_000_000,
             }),
             shares: vec![ShareItem {
@@ -3422,6 +3496,42 @@ broadcastEnabled = false
             "\"circle\""
         );
         assert_eq!(serde_json::to_string(&OrbShape::Rect).unwrap(), "\"rect\"");
+    }
+
+    /// 共享项回收站配置跨重启有效；旧配置缺省按平台默认（桌面 1024 MB / Android 256 MB、
+    /// 200 条、保留 7 天），且 `AppSettings` 带出夹取后的值。
+    #[test]
+    fn share_trash_settings_default_and_round_trip() {
+        let old: Config = toml::from_str("deviceId = \"device-1\"\n").unwrap();
+        assert!(old.share_trash_enabled);
+        assert_eq!(
+            old.share_trash_max_mb,
+            if cfg!(target_os = "android") { 256 } else { 1024 }
+        );
+        assert_eq!(old.share_trash_max_entries, 200);
+        assert_eq!(old.share_trash_retention_days, 7);
+        let settings = old.settings();
+        assert!(settings.share_trash_enabled);
+        assert_eq!(settings.share_trash_max_entries, 200);
+        assert_eq!(settings.share_trash_retention_days, 7);
+
+        let custom: Config = toml::from_str(
+            "deviceId = \"device-1\"\nshareTrashEnabled = false\nshareTrashMaxMb = 512\nshareTrashMaxEntries = 50\nshareTrashRetentionDays = 0\n",
+        )
+        .unwrap();
+        assert!(!custom.share_trash_enabled);
+        assert_eq!(custom.share_trash_max_mb, 512);
+        assert_eq!(custom.share_trash_max_entries, 50);
+        assert_eq!(custom.share_trash_retention_days, 0);
+        let again: Config = toml::from_str(&toml::to_string(&custom).unwrap()).unwrap();
+        assert!(!again.share_trash_enabled);
+        assert_eq!(again.share_trash_max_mb, 512);
+        assert_eq!(again.share_trash_max_entries, 50);
+        assert_eq!(again.share_trash_retention_days, 0);
+        // 手改越界值会被夹住。
+        assert_eq!(clamp_share_trash_max_mb(1), 64);
+        assert_eq!(clamp_share_trash_max_entries(0), 1);
+        assert_eq!(clamp_share_trash_retention_days(0), 0);
     }
 
     /// 「显示悬浮窗」跨重启有效；**旧配置**（没有这一项）读出来是**开**（保持原来的行为），
