@@ -2770,6 +2770,21 @@ async fn live_probe(paths: Vec<String>) -> Result<Vec<crate::live::LiveProbe>, S
     crate::live::probe_paths(paths).await
 }
 
+/// vivo 双文件实况（JPEG + 同目录同 stem `.mp4`，两边尾部 livephoto ID 配对）→ 合成标准
+/// 单文件 JPEG+MP4 暂存副本，返回 `{ path, size }`（camelCase）。
+///
+/// 只有确认是 vivo 配对、MP4 严格校验通过且两边 ID 一致时才返回 `Some`；普通图片/单文件
+/// 实况/缺兄弟 MP4/ID 不一致/损坏/任何失败一律 `None`，不 reject、不打断插入。原 JPG 的
+/// `live_probe` 语义不变（仍为 `unknown("unconfirmed_trailer")`）。落点在 `paste::paste_dir()`，
+/// 与 `live_prepare_static` 共用 7 天龄限清理与离线队列/聊天记录引用保护。
+#[tauri::command]
+async fn live_materialize_paired(path: String) -> Option<crate::live::LivePaired> {
+    crate::live::run_parse(move || crate::live::materialize_vivo_pair(Path::new(&path)))
+        .await
+        .ok()
+        .flatten()
+}
+
 /// 需要发给对端的静态图结果：`extracted = true` 时 `path` 是新落盘的静态 JPEG。
 ///
 /// 提取失败（不是实况 / 解析失败 / 元数据无法安全移除 / 落盘失败）一律返回 `Err` 中文错误，
@@ -6576,6 +6591,7 @@ pub fn run() {
             save_pasted_image,
             read_image_data_url,
             live_probe,
+            live_materialize_paired,
             live_extract_static,
             live_prepare_static,
             live_video_data_url,

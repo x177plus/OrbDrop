@@ -11,7 +11,7 @@
  *   `unknown` 即便 prepare 意外成功也不发送（保守拦截）。
  */
 
-import { livePrepareStatic, liveProbe, type LivePreparedStatic, type LiveProbeState } from './api';
+import { liveMaterializePaired, livePrepareStatic, liveProbe, type LivePaired, type LivePreparedStatic, type LiveProbeState } from './api';
 import { getLocale, t } from './i18n.svelte';
 
 /** 四态探测里拿不到结果（缺项 / 非法 / 旧数据）一律按 `unknown`。 */
@@ -71,6 +71,48 @@ export async function prepareLiveStaticOrThrow(path: string, name: string): Prom
 /** 关闭实况发送时无法确认探测结果（unknown）的拦截提示。 */
 export function liveUnknownBlockedMessage(name: string): string {
   return t('无法确认「{name}」是否为实况照片，未发送（可重试或开启「发送实况照片」）', { name });
+}
+
+/** 发送链路上可尝试 vivo 双文件配对的条目（本机路径 / 显示名 / 字节数）。 */
+export interface PairableLiveEntry {
+  path: string;
+  name: string;
+  size: number;
+}
+
+export interface ResolvedLiveEntry<T extends PairableLiveEntry> {
+  entry: T;
+  state: LiveProbeState;
+  /** 命中 vivo 双文件配对合成：`entry.path` 已换成合成后的标准单文件路径，`state` 为 live。 */
+  paired: boolean;
+}
+
+/**
+ * vivo 双文件实况（JPG + 同目录同 stem MP4，尾部 livephoto ID 配对）发送入口共用判定：
+ * 只有探测为 `unknown` 时才尝试让后端合成标准单文件 JPEG+MP4 暂存副本；命中则替换路径、
+ * 更新总大小并置 `live` 状态（保留原显示名）；非 `unknown`、未配对或任何失败原样返回，
+ * 不改变普通图片与其他品牌的行为。不依赖 DOM，桌面/移动/输入区/文件选择/重发/重试共用。
+ */
+export async function resolvePairedLiveEntry<T extends PairableLiveEntry>(
+  entry: T,
+  state: LiveProbeState,
+): Promise<ResolvedLiveEntry<T>> {
+  if (state !== 'unknown') {
+    return { entry, state, paired: false };
+  }
+  const paired: LivePaired | null = await liveMaterializePaired(entry.path);
+  if (!paired) {
+    return { entry, state, paired: false };
+  }
+  return {
+    entry: {
+      ...entry,
+      path: paired.path,
+      size: paired.size > 0 ? paired.size : entry.size,
+    },
+    state: 'live',
+    paired: true,
+  };
 }
 
 /**

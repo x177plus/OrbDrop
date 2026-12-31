@@ -619,6 +619,35 @@ export async function liveProbe(paths: string[]): Promise<LiveProbe[]> {
   }
 }
 
+/** `live_materialize_paired` 的结果：已合成并落盘的标准单文件实况暂存副本。 */
+export interface LivePaired {
+  path: string;
+  size: number;
+}
+
+/**
+ * vivo 双文件实况（JPG + 同目录同 stem `.mp4`，尾部 livephoto ID 配对）→ 合成标准单文件
+ * JPEG+MP4 暂存副本。只有后端确认配对且校验通过才返回 `{ path, size }`；普通图片、单文件
+ * 实况、缺兄弟 MP4、ID 不一致、损坏、命令 reject 或任何异常一律 `null`（不抛错，不打断插入）。
+ */
+export async function liveMaterializePaired(path: string): Promise<LivePaired | null> {
+  try {
+    const raw = await invoke<unknown>('live_materialize_paired', { path });
+    if (raw && typeof raw === 'object') {
+      const obj = raw as { path?: unknown; size?: unknown };
+      if (typeof obj.path === 'string' && obj.path && obj.path !== path) {
+        return {
+          path: obj.path,
+          size: typeof obj.size === 'number' && obj.size > 0 ? obj.size : 0,
+        };
+      }
+    }
+  } catch {
+    /* 配对失败按原有路径/探测结果处理 */
+  }
+  return null;
+}
+
 /**
  * 关闭「发送实况照片」时原子准备将发送的静态文件：后端一次读取并锁定字节，返回**独立暂存文件**
  * 的路径、字节数与源是否 Live。`unknown` / `not_image` / 读不到 / 写盘失败 / 扩展 XMP 等

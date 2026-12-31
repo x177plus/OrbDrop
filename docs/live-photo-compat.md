@@ -856,3 +856,82 @@ Google 目标（Google / Pixel / 明确 AOSP 或 Android 构建）写入：
     （本 crate 仍保持 `debug = 1`），避免未优化 IDCT 拖慢 dev 首次出图。
 - 实测真机 6.64 MB 样张（debug，`opt-level` 依赖优化后）：缩略图首次 175ms（原 3.6s，二次命中
   缓存 <1ms）；大图预览首次 260ms（二次 <1ms）。
+
+## 17. 2026-12-31 vivo 双文件实况（JPG + 同目录同 stem MP4）适配
+
+- 根因：vivo V2323A（S18，Funtouch 16 / Android 16，≤ X200 系列）的实况照片是两条独立 MediaStore
+  记录：`DCIM/Camera/IMG_xxx.jpg` 与同 stem 的 `IMG_xxx.mp4`。JPG 在 EOI 后有约 435 字节私有尾
+  （JSON `com.android.camera.moduleid=live_photo` / `com.android.camera.livephoto=<id>` +
+  `cameralbum!` 配对块），没有 XMP/MPF/追加 MP4；MP4 为标准 `ftyp mp42 + moov + mdat`，尾部同样
+  带 `cameralbum!` 与相同 livephoto ID。原 JPG 的 `live_probe` 语义不变（仍为
+  `unknown("unconfirmed_trailer")`）。
+- 后端 `live.rs::materialize_vivo_pair` + 命令 `live_materialize_paired(path) -> { path, size } | null`：
+  - 识别：JPEG 完整解析到 EOI 且 EOI 后 ≤16 KiB 私有尾含 `cameralbum!` + `live_photo` + JSON ID；
+    同目录同 stem、扩展名大小写不敏感的普通 `.mp4`（跳过符号链接/目录；JPEG ≤64 MiB、MP4 ≤64 MiB）；
+    MP4 顶层盒子按白名单走完到第一个非 MP4 盒（vivo 尾）为止，`[..MP4 真实结束]` 通过
+    `mp4_len(Strict)`，尾部 `cameralbum!` 的 livephoto ID（JSON 字段或原始 ID 字节）与 JPG 一致；
+    不一致/缺失/损坏/普通 JPEG 尾垃圾/单文件实况一律 `null`，不抛错、不产出文件。
+  - 合成：`JPEG[..=EOI] + MP4[..真实结束]`（剥掉两边 vivo 尾，不写 XMP）→ 暂存到
+    `paste::paste_dir()`，文件名 `<原 stem>-live-<稳定哈希>.jpg`（源路径 + 两文件大小/mtime；
+    重复选择同一张复用同一份，原子写入），随既有 7 天龄限清理与离线队列/聊天记录引用保护回收。
+  - 合成后**整份文件总大小必须 ≤64 MiB**（与下游 `live_prepare_static` / 缩略图预览源读取 /
+    相册转换上限一致）；JPEG 与 MP4 各自未超限但相加超过 64 MiB 时返回 `null`（保持原 `unknown`）。
+  - 合成文件 `live_probe = live/appendedMp4`，`extract_static_bytes`/`prepare_static_path`/
+    `extract_video_bytes` 复用现有单文件 Live 管线；协议不变。
+- 前端：`api.ts::liveMaterializePaired(path)`（reject/非法返回 `null`）；`liveSend.ts::resolvePairedLiveEntry`
+  是桌面/移动/输入区/文件选择/系统分享/重发/重试共用的无 DOM helper：只有探测为 `unknown` 才尝试
+  配对合成，命中后替换路径、更新总大小并置 `live` 状态（保留原显示名），非 `unknown`/未配对保持
+  原样。接入点：`composer.ts::insertImagePicks` 与 `stageSrc` 的 `content://` 暂存路径（含
+  `adoptDomImages`）、`fileSend.ts`（选文件/拖入/重发）、`batchRetry.ts`（重试）、
+  `mobile/store.svelte.ts`（`sendFilesToConvo` / `sendSharedToDevice`）；LocalSend 目标不探测、
+  仍收原路径。**剪贴板/拖入的字节路径（`stageBlob`、`data:`）经 `save_pasted_image` 落盘为随机新名，
+  同目录没有同 stem MP4，不参与配对**（探测 `unknown` 就保持 `unknown`，不声称支持配对）。
+- 安卓原生（`UriStaging.copyPairedVivoVideo`，`PickFilePlugin` 选图 / `ShareTargetPlugin` 系统分享
+  经 `copyToCache`、`PasteImagePlugin` 粘贴路径均调用）：拷完 JPG 且尾部确为 vivo 配对标记时，先看
+  权限前提——已授予「所有文件访问」（共享项功能按需申请的那套，`SharedStorage.granted`）或已授予
+  当前系统版本对应媒体读权限（API 33+ 同时具备 `READ_MEDIA_IMAGES` 与 `READ_MEDIA_VIDEO`，≤32 为
+  `READ_EXTERNAL_STORAGE`）。照片选择器 URI 的 `DISPLAY_NAME` 会把文件名脱敏成 `<id>.jpg` 且不给
+  `RELATIVE_PATH`，因此先按 URI 末尾 id 查 `MediaStore.Images` 的真实 `DISPLAY_NAME/RELATIVE_PATH`
+  并用 `SIZE` 与暂存 JPG 核对（需要 `READ_MEDIA_IMAGES`），查不到再回退源 URI 查询；随后按
+  `RELATIVE_PATH` + `DISPLAY_NAME`（拿不到相对路径时只按 `DISPLAY_NAME`）查 `MediaStore.Video` 同
+  stem `.mp4`（需要 `READ_MEDIA_VIDEO`；保留 `SIZE <= 64 MiB` 过滤、最多 8 个候选、超过 64 MiB
+  立即中止并删除临时文件的有界拷贝），拷到 JPG 同目录同 stem（`<jpg stem>.mp4`）并用 livephoto ID
+  复核命中才接受；找不到/任何异常静默跳过，普通选图/分享/粘贴行为不变。
+  `PasteImagePlugin.resolveImage` 的拷贝工作放后台线程，完成后回主线程 `resolve/reject`。
+- 安卓权限申请（手机端首次选 vivo 实况 JPG 就会按需申请）：清单声明 `READ_MEDIA_IMAGES`、
+  `READ_MEDIA_VIDEO` 与 `READ_EXTERNAL_STORAGE`（`maxSdkVersion="32"`）；三个入口插件
+  （`PickFilePlugin` 选图 / `PasteImagePlugin` 输入法粘贴 / `ShareTargetPlugin` 系统分享）通过
+  `@TauriPlugin(permissions = [Permission(alias = ...)])` + `requestPermissionForAlias` 在拷完
+  JPG 后发现带 vivo 配对尾且 `canQueryPairedVideos` 为 false 时申请一次（API 33+ 同时请求
+  `READ_MEDIA_IMAGES` + `READ_MEDIA_VIDEO`，≤32 请求 `READ_EXTERNAL_STORAGE`），**无论允许还是拒绝
+  都继续 resolve 原结果**：允许则对这批 JPG 重试 `copyPairedVivoVideo`（芯片出现 LIVE 开关），拒绝
+  则跳过配对、JPG 保持 `unknown`/无 LIVE、普通图片照常发送，不崩不卡。已授予「所有文件访问」或媒体
+  权限时不弹任何框；不申请 `MANAGE_EXTERNAL_STORAGE`（仍归共享项按需引导，可作为替代授权）。
+  **桌面端不受此限**：JPG 与同目录同名 `.mp4` 直接由 `live_materialize_paired` 配对合成。
+- 限制（Probe vs Strict）：`materialize_vivo_pair_to` 对合成结果只做 Probe 级 `inspect` 校验，不验证
+  严格转换前置条件；若源 JPG 带未确认 MPF / GainMap / 扩展 XMP / 未知动态段，仍可合成并用于原文件
+  live 发送/播放/常态静态提取，但后续相册保存转换（Strict）或扩展 XMP 静态提取会按各自规则失败/
+  回退。不因此拒绝正常 vivo 照片；已用未确认 MPF 用例固定「probe live 可，`inspect_strict`/相册转换
+  不可」的当前行为。
+- 输入区发送：OrbDrop 会话里以 Live 发送配对合成产物时 `push_paths` 传 `[seg.name]` 覆盖名（与
+  气泡显示名一致，对端落盘不再用带 `-live-<hash>` 的暂存 basename）。LocalSend 会话的输入框
+  （桌面/移动的选图与 DOM 认领路径）传 `allowPairedLive: false` 完全不调用配对合成，保持原 JPG
+  路径与 `unknown`（避免 >8 MiB 合成容器发 LocalSend 图片消息失败/≤8 MiB 发了对端不支持的 Live）；
+  文件选择/拖入/分享/重发等发送时入口的配对行为不变。
+- 安卓原生健壮性：照片选择器脱敏名在有 `READ_MEDIA_IMAGES` 时回填 MediaStore 真实名作为暂存名
+  与返回名（暂存字节 SIZE 与记录不一致时退回脱敏名）；配对入口按 JPEG 魔数 `FF D8` 判定（不依赖
+  扩展名，粘贴 MIME 缺失落成 `.png` 也能识别）；`candidateVideoUris` 带 `RELATIVE_PATH` 查询 0 行
+  时回退只按 `DISPLAY_NAME` 再查；暂存 mp4 用 `uniqueName` 落点不覆盖已有同名文件；三个入口插件
+  的权限 pending 结果带对应 `invoke`，直接 resolve 路径清 pending、重入时先了结旧 pending、
+  回调缺失时 `reject` 可读错误「选择结果已失效，请重试」，不留永不 resolve 的 invoke；vivo 原始
+  ID 匹配（无 JSON 时）与 Rust 一致要求 ID ≥16 且前后不是 `[A-Za-z0-9_-]`。
+- 输入区删芯片：块级容器（DIV/P/LI 等）边界不可跨越（光标在 `(div, 0)` 不删前面芯片）；非折叠
+  选区删除后锚点脱离输入区时 `setCaretEnd` 兜底；新增向前删除（`deleteContentForward` / Delete）
+  删除光标后的芯片。
+- 验证：`cargo test --offline --lib live -- --test-threads=1`（含新增 vivo 配对/拒绝/总大小边界/未确认
+  MPF/原始 ID 边界用例）、`node scripts/test-live-send.mjs`、`npm run check`、
+  `gradlew.bat :app:compileUniversalDebugKotlin --offline`。
+- 真机验证：vivo 手机端首次选 vivo 双文件实况 JPG 的完整链路（权限申请 → picker id 反查真实名 →
+  拷贝配对 MP4 → Rust 合成 → 输入框芯片出现 LIVE 开关）已验证成功。
+- 已知限制：vivo X300+ 单文件 VCamera/C2PA 形态未验证（不在本适配范围）；配对 MP4 上限 64 MiB
+  （超过无法应用内播放）；不处理顶层盒 `size=0` 的 MP4 尾。

@@ -9,7 +9,7 @@
 
 import { pathPicks, pushPaths } from './api';
 import type { LiveProbeState } from './api';
-import { allowStaticOnlyBatch, planSendFile, probePaths } from './liveSend';
+import { allowStaticOnlyBatch, planSendFile, probePaths, resolvePairedLiveEntry } from './liveSend';
 import type { LocalPick, PushBatch, PushTarget } from './types';
 
 export interface FailedBatchRetryHost {
@@ -180,22 +180,37 @@ export function createFailedBatchRetrier(host: FailedBatchRetryHost): FailedBatc
           size: meta?.size ?? 0,
         };
       });
+      const sourcePaths = picks.map((p) => p.path);
       const states: LiveProbeState[] = picks.map(() => 'still');
       const probeIdx = picks.map((p, i) => (!p.isDir ? i : -1)).filter((i) => i >= 0);
       if (probeIdx.length > 0) {
         const probes = await probePaths(probeIdx.map((i) => picks[i].path));
-        probeIdx.forEach((idx, j) => {
-          states[idx] = probes[j] ?? 'unknown';
-        });
+        for (let j = 0; j < probeIdx.length; j += 1) {
+          const idx = probeIdx[j];
+          const resolved = await resolvePairedLiveEntry(
+            { path: picks[idx].path, name: picks[idx].displayName, size: picks[idx].size },
+            probes[j] ?? 'unknown',
+          );
+          if (resolved.paired) {
+            picks[idx] = {
+              ...picks[idx],
+              path: resolved.entry.path,
+              size: resolved.entry.size,
+              overrideName: true,
+            };
+          }
+          states[idx] = resolved.state;
+        }
       }
       const liveJobs: OrbJob[] = [];
       const normalEntries: OrbEntry[] = [];
       const staticOnlyEntries: (OrbEntry & { staticOnly: boolean })[] = [];
       for (let i = 0; i < picks.length; i += 1) {
         const pick = picks[i];
+        const sourcePath = sourcePaths[i];
         if (pick.isDir) {
           normalEntries.push({
-            sourcePath: pick.path,
+            sourcePath,
             path: pick.path,
             name: pick.displayName,
             overrideName: pick.overrideName,
@@ -210,7 +225,7 @@ export function createFailedBatchRetrier(host: FailedBatchRetryHost): FailedBatc
         if (plan.kind === 'prepared') {
           if (states[i] === 'live' || plan.sourceLive) {
             liveJobs.push({
-              sourcePath: pick.path,
+              sourcePath,
               path: plan.path,
               name: pick.displayName,
               overrideName: true,
@@ -218,7 +233,7 @@ export function createFailedBatchRetrier(host: FailedBatchRetryHost): FailedBatc
             });
           } else {
             normalEntries.push({
-              sourcePath: pick.path,
+              sourcePath,
               path: plan.path,
               name: pick.displayName,
               overrideName: true,
@@ -228,7 +243,7 @@ export function createFailedBatchRetrier(host: FailedBatchRetryHost): FailedBatc
         }
         if (plan.live) {
           liveJobs.push({
-            sourcePath: pick.path,
+            sourcePath,
             path: pick.path,
             name: pick.displayName,
             overrideName: pick.overrideName,
@@ -236,7 +251,7 @@ export function createFailedBatchRetrier(host: FailedBatchRetryHost): FailedBatc
           });
         } else if (plan.staticOnly) {
           staticOnlyEntries.push({
-            sourcePath: pick.path,
+            sourcePath,
             path: pick.path,
             name: pick.displayName,
             overrideName: pick.overrideName,
@@ -244,7 +259,7 @@ export function createFailedBatchRetrier(host: FailedBatchRetryHost): FailedBatc
           });
         } else {
           normalEntries.push({
-            sourcePath: pick.path,
+            sourcePath,
             path: pick.path,
             name: pick.displayName,
             overrideName: pick.overrideName,

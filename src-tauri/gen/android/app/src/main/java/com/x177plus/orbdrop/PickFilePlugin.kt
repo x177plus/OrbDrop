@@ -1,5 +1,6 @@
 package com.x177plus.orbdrop
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -10,6 +11,8 @@ import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
@@ -46,8 +49,38 @@ class PickArgs {
   var kind: String? = null
 }
 
-@TauriPlugin
+@TauriPlugin(
+  permissions = [
+    Permission(
+      strings = [
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VIDEO,
+      ],
+      alias = PAIRED_VIDEO_PERMISSION_ALIAS,
+    ),
+    Permission(
+      strings = [Manifest.permission.READ_EXTERNAL_STORAGE],
+      alias = PAIRED_VIDEO_PERMISSION_ALIAS_LEGACY,
+    ),
+  ]
+)
 class PickFilePlugin(private val activity: Activity) : Plugin(activity) {
+
+  /** 权限申请期间挂起的选图结果：允许后对同一批 vivo JPG 重试拷贝配对 MP4。 */
+  private class PendingPairedPick(val invoke: Invoke, val result: JSObject, val pairs: List<Pair<Uri, File>>)
+
+  private var pendingPairedPick: PendingPairedPick? = null
+
+  /** 已由插件自己了结的 invoke id：迟到/重复的权限回调按它跳过，避免重复回包。 */
+  private var settledPickInvokeId: Long = -1L
+
+  /** 以「先来后到」resolve 旧的挂起结果（若存在），保证旧 invoke 不会被遗弃。 */
+  private fun settlePendingPairedPick() {
+    val old = pendingPairedPick ?: return
+    pendingPairedPick = null
+    settledPickInvokeId = old.invoke.id
+    old.invoke.resolve(old.result)
+  }
 
   @Command
   fun pick(invoke: Invoke) {
@@ -72,6 +105,7 @@ class PickFilePlugin(private val activity: Activity) : Plugin(activity) {
   fun picked(invoke: Invoke, result: ActivityResult) {
     if (result.resultCode != Activity.RESULT_OK) {
       // 取消：回一份空表。界面据此直接返回，不提示、不报错。
+      settlePendingPairedPick()
       val empty = JSObject()
       empty.put("files", JSArray())
       invoke.resolve(empty)
@@ -86,19 +120,86 @@ class PickFilePlugin(private val activity: Activity) : Plugin(activity) {
     Thread {
       try {
         val files = JSArray()
+        val pairedJpgs = ArrayList<Pair<Uri, File>>()
         if (tree != null) {
           files.put(copyTreeToCache(tree))
         } else {
           for (uri in urisOf(data)) {
-            files.put(UriStaging.copyToCache(activity, uri))
+            val obj = UriStaging.copyToCache(activity, uri)
+            files.put(obj)
+            val staged = File(obj.getString("path"))
+            if (UriStaging.isVivoPairedJpg(staged)) pairedJpgs.add(uri to staged)
           }
         }
         val out = JSObject()
         out.put("files", files)
-        activity.runOnUiThread { invoke.resolve(out) }
+        // vivo 双文件实况：选中 JPG 带配对尾但尚无媒体读权限时，按需申请一次权限
+        // （拒绝也照常 resolve 原结果；允许后重拷配对 MP4 的拷贝再 resolve）。
+        val needsPermission =
+          pairedJpgs.isNotEmpty() &&
+            pairedJpgs.any { UriStaging.needsPairedVideoPermission(activity, it.second) }
+        activity.runOnUiThread {
+          if (needsPermission) {
+            val alias = pairedVideoPermissionAlias()
+            val old = pendingPairedPick
+            pendingPairedPick = PendingPairedPick(invoke, out, pairedJpgs)
+            // 同一插件重入：先了结旧的挂起结果（Tauri 的权限回调槽位只保留最后一次请求，
+            // 旧 invoke 不在这里 resolve 就永远收不到回调）。
+            if (old != null) {
+              settledPickInvokeId = old.invoke.id
+              old.invoke.resolve(old.result)
+            }
+            try {
+              requestPermissionForAlias(alias, invoke, "pairedVideoPermission")
+            } catch (_: Exception) {
+              if (pendingPairedPick?.invoke?.id == invoke.id) {
+                pendingPairedPick = null
+                invoke.resolve(out)
+              }
+            }
+          } else {
+            settlePendingPairedPick()
+            invoke.resolve(out)
+          }
+        }
       } catch (e: Exception) {
-        activity.runOnUiThread { invoke.reject(e.message ?: e.toString()) }
+        activity.runOnUiThread {
+          settlePendingPairedPick()
+          invoke.reject(e.message ?: e.toString())
+        }
       }
+    }.start()
+  }
+
+  /**
+   * 媒体读权限申请回调：无论允许还是拒绝都继续 resolve 原选图结果。
+   * 允许时在后台线程对这批 vivo JPG 重试 `copyPairedVivoVideo`（查询/拷贝可能较大），完成后回主线程。
+   */
+  @PermissionCallback
+  fun pairedVideoPermission(invoke: Invoke) {
+    if (invoke.id == settledPickInvokeId) return
+    val pending = pendingPairedPick
+    if (pending == null || pending.invoke.id != invoke.id) {
+      settledPickInvokeId = invoke.id
+      invoke.reject(STALE_PENDING_MESSAGE)
+      return
+    }
+    pendingPairedPick = null
+    settledPickInvokeId = invoke.id
+    val canQuery = UriStaging.canQueryPairedVideos(activity)
+    if (!canQuery) {
+      invoke.resolve(pending.result)
+      return
+    }
+    Thread {
+      try {
+        for ((uri, jpg) in pending.pairs) {
+          UriStaging.copyPairedVivoVideo(activity, uri, jpg)
+        }
+      } catch (_: Exception) {
+        // 配对是尽力而为：不因失败挡住选图结果
+      }
+      activity.runOnUiThread { invoke.resolve(pending.result) }
     }.start()
   }
 

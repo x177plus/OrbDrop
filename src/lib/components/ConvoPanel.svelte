@@ -15,6 +15,8 @@
     composerIsComposing,
     composerTargetAlive,
     createAdoptionGate,
+    deleteComposerChipBackward,
+    deleteComposerChipForward,
     type ComposerTarget,
     type CompositionInputLike,
     IMAGE_EXTENSIONS,
@@ -848,7 +850,10 @@
         el,
         onToast,
         () => composerTargetAlive(target, threadKey, inputEl, composerEpoch),
-        { takePendingInput: () => adoptGate.takePendingInput(target) },
+        {
+          takePendingInput: () => adoptGate.takePendingInput(target),
+          allowPairedLive: !localSendThread,
+        },
       );
     } finally {
       adoptGate.end(target);
@@ -869,6 +874,53 @@
     e.stopPropagation();
     if (toggleLiveSendChip(btn) === null) return;
     if (key) draftCtl.syncDraft({ key, el, epoch: composerEpoch });
+  }
+
+  /**
+   * `beforeinput`：退格紧邻的图片芯片时自己删（Android WebView 不删
+   * `contenteditable="false"` 的原子节点；桌面共用同一套，光标前是文字时不拦截）。
+   */
+  function onBeforeInput(e: InputEvent) {
+    const el = inputEl;
+    const key = threadKey;
+    if (!el || !key) return;
+    const backward = e.inputType === 'deleteContentBackward';
+    const forward = e.inputType === 'deleteContentForward';
+    if (!backward && !forward) return;
+    if (composing || e.isComposing || composerIsComposing(el)) return;
+    if (!(forward ? deleteComposerChipForward(el) : deleteComposerChipBackward(el))) return;
+    e.preventDefault();
+    draftCtl.syncDraft({ key, el, epoch: composerEpoch });
+    scheduleStickerSuggest();
+  }
+
+  /**
+   * 退格/向前删除图片芯片（键盘兜底；软键盘那条走 `onBeforeInput`）。
+   * 返回 true 表示已自行删除，调用方应 preventDefault。
+   */
+  function deleteChipOnKey(e: KeyboardEvent): boolean {
+    const el = inputEl;
+    const key = threadKey;
+    const backward = e.key === 'Backspace';
+    const forward = e.key === 'Delete';
+    if (
+      (!backward && !forward) ||
+      e.isComposing ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey ||
+      e.keyCode === 229 ||
+      !el ||
+      !key ||
+      composing
+    ) {
+      return false;
+    }
+    if (!(forward ? deleteComposerChipForward(el) : deleteComposerChipBackward(el))) return false;
+    e.preventDefault();
+    draftCtl.syncDraft({ key, el, epoch: composerEpoch });
+    scheduleStickerSuggest();
+    return true;
   }
 
   function onPaste(e: ClipboardEvent) {
@@ -1088,6 +1140,7 @@
         await insertImagePicks(el, picks, onToast, {
           alive,
           beforeInsert: () => restoreCaret(el, range),
+          allowPairedLive: !localSendThread,
         });
       } catch (e) {
         if (alive()) onToast(String(e));
@@ -2001,6 +2054,7 @@
           title={thread.mode === 'group'
             ? t('群里说的话，名册上的成员都会看到；图片也可以直接粘进来')
             : t('图片可以直接粘进来（{shortcut}），前后还能继续写文字', { shortcut: pasteShortcut() })}
+          onbeforeinput={(e) => onBeforeInput(e)}
           oninput={(e) => void onInput(e)}
           onclick={onComposerClick}
           onmousedown={(e) => {
@@ -2014,6 +2068,8 @@
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
               e.preventDefault();
               void send();
+            } else {
+              deleteChipOnKey(e);
             }
           }}
         ></div>

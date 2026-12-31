@@ -2362,7 +2362,9 @@ async function sendComposerInner(
         // 发送实况：原始 JPEG+MP4 原样走文件传输引擎（push_paths live=true），
         // 不受 8MB 内联图片上限限制；双端文件消息气泡带 LIVE 标记。
         ensurePushTargets();
-        const batch = await api.pushPaths([seg.path], peers, at, undefined, true, groupId || undefined, quote);
+        // 覆盖名与气泡显示名一致（vivo 配对合成后的暂存路径带 `-live-<hash>`，不能拿
+        // basename 当对端落盘名）。
+        const batch = await api.pushPaths([seg.path], peers, at, [seg.name], true, groupId || undefined, quote);
         noteOutgoingFiles(
           peers,
           [{ path: seg.path, name: seg.name, isDir: false, size: seg.size, live: true }],

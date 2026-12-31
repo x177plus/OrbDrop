@@ -16,7 +16,7 @@
 
 import { imageThumbDataUrl, savePastedImage, resolveImageUri, liveProbe, type LiveProbeState } from './api';
 import { iconSvg } from './icons';
-import { probeStateOf } from './liveSend';
+import { probeStateOf, resolvePairedLiveEntry } from './liveSend';
 import { getLocale, t } from '$lib/i18n.svelte';
 
 /** 输入区里的一段。`image` 的 `url` 只是框里的预览（blob: 或 data:），发出去用的是 `path`。 */
@@ -222,6 +222,359 @@ function chipEl(seg: ComposerSeg & { kind: 'image' }): HTMLElement {
   wrap.appendChild(img);
   wrap.appendChild(btn);
   return wrap;
+}
+
+// ── 退格删除图片芯片 ──────────────────────────────────────────────────────
+
+function hasClass(e: Element, name: string): boolean {
+  const cls = (e as HTMLElement).className;
+  const text = typeof cls === 'string' ? cls : String(e.getAttribute?.('class') ?? '');
+  return text.split(/\s+/).includes(name);
+}
+
+/** 芯片根节点：非实况 `<img class="cx-img">`，或实况 `<span class="cx-chip" data-cx-chip="1">`（不把其内部 img 当独立芯片）。 */
+function isChipRoot(e: HTMLElement): boolean {
+  if (e.dataset?.cxChip === '1' || hasClass(e, 'cx-chip')) return true;
+  return e.tagName === 'IMG' && hasClass(e, 'cx-img');
+}
+
+function chipRootOf(node: Node | null, el: HTMLElement): HTMLElement | null {
+  let cur: Node | null = node;
+  let img: HTMLElement | null = null;
+  while (cur && cur !== el) {
+    if (cur.nodeType === 1) {
+      const e = cur as HTMLElement;
+      if (e.dataset?.cxChip === '1' || hasClass(e, 'cx-chip')) return e;
+      if (!img && e.tagName === 'IMG' && hasClass(e, 'cx-img')) img = e;
+    }
+    cur = cur.parentNode;
+  }
+  return img;
+}
+
+function childIndex(parent: Node, child: Node): number {
+  const kids = parent.childNodes;
+  if (!kids) return -1;
+  for (let i = 0; i < kids.length; i++) if (kids[i] === child) return i;
+  return -1;
+}
+
+function prevSiblingOf(node: Node): Node | null {
+  const p = node.parentNode;
+  if (!p) return null;
+  const i = childIndex(p, node);
+  return i > 0 ? (p.childNodes[i - 1] ?? null) : null;
+}
+
+function nextSiblingOf(node: Node): Node | null {
+  const p = node.parentNode;
+  if (!p) return null;
+  const i = childIndex(p, node);
+  return i >= 0 ? (p.childNodes[i + 1] ?? null) : null;
+}
+
+/** 块级容器（DIV/P/LI 等）：光标跨越它的边界时交给浏览器默认处理，不越过边界删芯片。 */
+const BLOCK_TAGS: Record<string, true> = {
+  DIV: true,
+  P: true,
+  LI: true,
+  UL: true,
+  OL: true,
+  BLOCKQUOTE: true,
+  PRE: true,
+  SECTION: true,
+  ARTICLE: true,
+  HEADER: true,
+  FOOTER: true,
+  H1: true,
+  H2: true,
+  H3: true,
+  H4: true,
+  H5: true,
+  H6: true,
+  TABLE: true,
+  TR: true,
+  TD: true,
+  TH: true,
+};
+
+function isBlockNode(node: Node | null): boolean {
+  return node?.nodeType === 1 && BLOCK_TAGS[(node as HTMLElement).tagName] === true;
+}
+
+function detachNode(node: Node): void {
+  const removable = node as ChildNode; // DOM 节点（Element/Text）都实现了 ChildNode.remove
+  if (typeof removable.remove === 'function') {
+    removable.remove();
+    return;
+  }
+  node.parentNode?.removeChild(node);
+}
+
+/** 节点内最深处的"有意义"节点（跳过空文本节点；芯片整体按一个节点算；块级容器边界不可跨越）。 */
+function lastMeaningfulInside(node: Node): Node | null {
+  if (node.nodeType === 3) return (node.textContent ?? '').length > 0 ? node : null;
+  if (node.nodeType !== 1) return null;
+  const e = node as HTMLElement;
+  if (isChipRoot(e)) return e;
+  if (e.tagName === 'BR') return e;
+  if (isBlockNode(e)) return null;
+  const kids = e.childNodes;
+  if (!kids) return null;
+  for (let i = kids.length - 1; i >= 0; i--) {
+    const found = lastMeaningfulInside(kids[i]!);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** 节点内最前面的"有意义"节点（跳过空文本节点；块级容器边界不可跨越）。 */
+function firstMeaningfulInside(node: Node): Node | null {
+  if (node.nodeType === 3) return (node.textContent ?? '').length > 0 ? node : null;
+  if (node.nodeType !== 1) return null;
+  const e = node as HTMLElement;
+  if (isChipRoot(e)) return e;
+  if (e.tagName === 'BR') return e;
+  if (isBlockNode(e)) return null;
+  const kids = e.childNodes;
+  if (!kids) return null;
+  for (let i = 0; i < kids.length; i++) {
+    const found = firstMeaningfulInside(kids[i]!);
+    if (found) return found;
+  }
+  return null;
+}
+
+function previousMeaningful(node: Node, el: HTMLElement): Node | null {
+  let cur: Node | null = node;
+  while (cur && cur !== el) {
+    // 遇到块级容器边界（从块内部/起始处往外走）：不可跨越，交给浏览器默认。
+    if (isBlockNode(cur)) return null;
+    let prev = prevSiblingOf(cur);
+    while (prev) {
+      if (isBlockNode(prev)) return null;
+      const found = lastMeaningfulInside(prev);
+      if (found) return found;
+      prev = prevSiblingOf(prev);
+    }
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+function nextMeaningful(node: Node, el: HTMLElement): Node | null {
+  let cur: Node | null = node;
+  while (cur && cur !== el) {
+    if (isBlockNode(cur)) return null;
+    let next = nextSiblingOf(cur);
+    while (next) {
+      if (isBlockNode(next)) return null;
+      const found = firstMeaningfulInside(next);
+      if (found) return found;
+      next = nextSiblingOf(next);
+    }
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+/** 光标前一个有意义节点（跳过空文本节点）；文本节点里光标前还有字时返回该文本节点本身。 */
+function nodeBeforeCaret(el: HTMLElement, container: Node, offset: number): Node | null {
+  if (container.nodeType === 3) {
+    if (offset > 0) return container;
+    return previousMeaningful(container, el);
+  }
+  if (container.nodeType === 1) {
+    for (let i = offset - 1; i >= 0; i--) {
+      const child = container.childNodes?.[i];
+      if (!child) continue;
+      if (isBlockNode(child)) return null;
+      const found = lastMeaningfulInside(child);
+      if (found) return found;
+    }
+    return previousMeaningful(container, el);
+  }
+  return null;
+}
+
+/** 光标后一个有意义节点（跳过空文本节点）；文本节点里光标后还有字时返回该文本节点本身。 */
+function nodeAfterCaret(el: HTMLElement, container: Node, offset: number): Node | null {
+  if (container.nodeType === 3) {
+    if (offset < (container.textContent ?? '').length) return container;
+    return nextMeaningful(container, el);
+  }
+  if (container.nodeType === 1) {
+    const kids = container.childNodes;
+    for (let i = offset; kids && i < kids.length; i++) {
+      const child = kids[i];
+      if (!child) continue;
+      if (isBlockNode(child)) return null;
+      const found = firstMeaningfulInside(child);
+      if (found) return found;
+    }
+    return nextMeaningful(container, el);
+  }
+  return null;
+}
+
+function collectChipRoots(el: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const walk = (node: Node) => {
+    const kids = node.childNodes;
+    if (!kids) return;
+    for (let i = 0; i < kids.length; i++) {
+      const child = kids[i]!;
+      if (child.nodeType !== 1) continue;
+      const e = child as HTMLElement;
+      if (isChipRoot(e)) {
+        out.push(e);
+        continue;
+      }
+      walk(e);
+    }
+  };
+  walk(el);
+  return out;
+}
+
+function rangeIntersectsChip(range: Range, chip: HTMLElement): boolean {
+  if (typeof range.intersectsNode === 'function') return range.intersectsNode(chip);
+  return chip.contains(range.startContainer) || chip.contains(range.endContainer);
+}
+
+function removeChipAndRestoreCaret(el: HTMLElement, chip: HTMLElement, sel: Selection): void {
+  const parent = chip.parentNode;
+  if (!parent || !el.contains(chip)) return;
+  const prev = prevSiblingOf(chip);
+  detachNode(chip);
+  let range: Range | null = null;
+  try {
+    range = document.createRange();
+    if (prev && prev.nodeType === 3) {
+      range.setStart(prev, (prev.textContent ?? '').length);
+      range.collapse(true);
+    } else if (prev && typeof range.setStartAfter === 'function') {
+      range.setStartAfter(prev);
+      range.collapse(true);
+    } else {
+      range.setStart(parent, prev ? childIndex(parent, prev) + 1 : 0);
+      range.collapse(true);
+    }
+  } catch {
+    range = null;
+    try {
+      range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+    } catch {
+      range = null;
+    }
+  }
+  if (range) {
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+}
+
+/** 非折叠选区含芯片：删掉选区内容与芯片，并把光标落在有效位置（锚点已脱离则回框末兜底）。 */
+function deleteSelectedChips(
+  el: HTMLElement,
+  range: Range,
+  sel: Selection,
+  chips: HTMLElement[],
+): boolean {
+  try {
+    range.deleteContents();
+  } catch {
+    // 极简 Range 桩/环境不支持：仍逐个移除芯片，文字部分交给下面的 collapse 位置
+  }
+  for (const chip of chips) {
+    if (el.contains(chip)) detachNode(chip);
+  }
+  try {
+    if (el.contains(range.startContainer)) {
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } else {
+      // deleteContents 之后原锚点已脱离输入区：不把无效锚点 addRange 回去，直接落到框末。
+      setCaretEnd(el);
+    }
+  } catch {
+    setCaretEnd(el);
+  }
+  return true;
+}
+
+/**
+ * 软键盘/IME 的退格删掉输入区里紧邻光标的图片芯片。
+ *
+ * Android WebView 的 `deleteContentBackward` 不会删除 `contenteditable="false"` 的原子节点
+ * （桌面 Chromium 的 Backspace 可以），所以由 `beforeinput` / `keydown` 拦下来手动删：
+ * - 光标折叠且紧邻的前一个有意义节点是芯片（跳过空文本节点）：移除该芯片并把光标放回原位；
+ * - 选区非折叠且包含芯片：删除整个选区（文字 + 芯片），光标落到选区起点；
+ * - 块级容器边界不可跨越（光标在 `(div, 0)` 或块首时返回 `false` 交给浏览器默认）；
+ * - 其余情况返回 `false`，完全交给浏览器默认行为（普通文字照常按字删）。
+ *
+ * 返回 `true` 表示已自行处理：调用方应 `preventDefault()` 并同步草稿（`draftCtl.syncDraft` 等）。
+ */
+export function deleteComposerChipBackward(el: HTMLElement): boolean {
+  const sel = window.getSelection?.();
+  if (!sel || sel.rangeCount === 0) return false;
+  const range = sel.getRangeAt(0);
+  if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return false;
+
+  if (!range.collapsed) {
+    const chips = collectChipRoots(el).filter((chip) => rangeIntersectsChip(range, chip));
+    if (chips.length === 0) return false;
+    return deleteSelectedChips(el, range, sel, chips);
+  }
+
+  const container = range.startContainer;
+  const offset = range.startOffset;
+  // 光标落在芯片内部（原子节点理论上不可进入，兼容程序性选区）
+  const inside = chipRootOf(container, el);
+  if (inside) {
+    removeChipAndRestoreCaret(el, inside, sel);
+    return true;
+  }
+  const prev = nodeBeforeCaret(el, container, offset);
+  const chip = prev ? chipRootOf(prev, el) : null;
+  if (!chip) return false;
+  removeChipAndRestoreCaret(el, chip, sel);
+  return true;
+}
+
+/**
+ * 向前删除（`deleteContentForward` / Delete 键）删掉光标后紧邻的图片芯片。
+ *
+ * 与退格对称：Android WebView 同样删不掉原子节点；块级容器边界不可跨越，其余情况返回
+ * `false` 交给浏览器默认（普通文字照常按字向前删）。
+ */
+export function deleteComposerChipForward(el: HTMLElement): boolean {
+  const sel = window.getSelection?.();
+  if (!sel || sel.rangeCount === 0) return false;
+  const range = sel.getRangeAt(0);
+  if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return false;
+
+  if (!range.collapsed) {
+    const chips = collectChipRoots(el).filter((chip) => rangeIntersectsChip(range, chip));
+    if (chips.length === 0) return false;
+    return deleteSelectedChips(el, range, sel, chips);
+  }
+
+  const container = range.startContainer;
+  const offset = range.startOffset;
+  const inside = chipRootOf(container, el);
+  if (inside) {
+    removeChipAndRestoreCaret(el, inside, sel);
+    return true;
+  }
+  const next = nodeAfterCaret(el, container, offset);
+  const chip = next ? chipRootOf(next, el) : null;
+  if (!chip) return false;
+  removeChipAndRestoreCaret(el, chip, sel);
+  return true;
 }
 
 /** 输入区的 DOM → 分段表（每次 `input` 之后叫一次）。 */
@@ -698,6 +1051,8 @@ async function stageBlob(blob: Blob): Promise<ComposerSeg & { kind: 'image' }> {
   const got = await bytesOfBlob(blob);
   if (!got) throw new Error(t('这个图片格式读不出来'));
   const base64 = bytesToBase64(got.bytes);
+  // 粘贴/拖入的图片字节经 `save_pasted_image` 落盘时是随机新名，同目录不会有同 stem MP4：
+  // 这条分支（以及 `data:` 分支）没有兄弟文件可配对，探测为 unknown 就保持 unknown。
   const path = await savePastedImage(base64, got.ext);
   const liveState = await detectLiveState(path);
   const live = liveState === 'live';
@@ -753,6 +1108,11 @@ export interface ComposerInsertOptions {
   alive?: () => boolean;
   /** 校验通过、真正写入 DOM 之前调用（恢复光标等）；与写入之间不得有 await。 */
   beforeInsert?: () => void;
+  /**
+   * 是否允许 vivo 双文件实况配对合成（默认 true；只有显式 false 跳过）。
+   * LocalSend 会话输入框传 false：对端不支持 Live，保持原 JPG 路径与 unknown 语义。
+   */
+  allowPairedLive?: boolean;
 }
 
 function revokeSegmentUrl(seg: ComposerSeg & { kind: 'image' }): void {
@@ -850,18 +1210,32 @@ export async function insertImagePicks(
       return false;
     }
     const p = picks[i];
-    const state = probeStateOf(probeStates[i]);
+    const probeState = probeStateOf(probeStates[i]);
+    // vivo 双文件实况：原 JPG 探测为 unknown("unconfirmed_trailer")，配对成功后改用合成的
+    // 标准单文件容器路径并视为 live；未命中保持原路径与 unknown 语义。
+    // LocalSend 会话（allowPairedLive: false）完全跳过配对，保持原路径与 unknown。
+    const resolved =
+      opts?.allowPairedLive === false
+        ? { entry: p, state: probeState, paired: false }
+        : await resolvePairedLiveEntry(p, probeState);
+    if (!alive()) {
+      discard();
+      return false;
+    }
+    const state = resolved.state;
+    const effectivePath = resolved.entry.path;
+    const size = resolved.entry.size;
     const isLive = state === 'live';
     try {
       // 统一取小尺寸缩略图：Live 只取静态主图的小图（不读整份 >12MB 的 Live 容器），
       // 普通图也缩小，输入框芯片不再解码大图。
-      const url = (await imageThumbDataUrl(p.path)).url;
+      const url = (await imageThumbDataUrl(effectivePath)).url;
       const seg: ComposerSeg & { kind: 'image' } = {
         kind: 'image',
-        path: p.path,
+        path: effectivePath,
         url,
         name: p.name,
-        size: p.size,
+        size,
         live: isLive || undefined,
         liveState: state,
         sendLive: isLive ? true : undefined,
@@ -907,6 +1281,8 @@ export interface AdoptDomImagesOptions {
   takePendingInput?: () => boolean;
   /** 最多认领轮数（默认 `MAX_ADOPTION_PASSES`），防 DOM 持续新增导致失控。 */
   maxPasses?: number;
+  /** 是否允许 vivo 双文件实况配对（默认 true；LocalSend 会话传 false 跳过）。 */
+  allowPairedLive?: boolean;
 }
 
 /** 一次认领最多连续处理多少轮（连续插入多张 DOM 图片时循环重扫，直到无待认领节点）。 */
@@ -932,6 +1308,7 @@ export async function adoptDomImages(
   opts?: AdoptDomImagesOptions,
 ): Promise<boolean> {
   const maxPasses = Math.max(1, opts?.maxPasses ?? MAX_ADOPTION_PASSES);
+  const allowPairedLive = opts?.allowPairedLive !== false;
   const revokedSources = new Set<string>();
   let ok = false;
   for (let pass = 0; pass < maxPasses; pass += 1) {
@@ -958,7 +1335,7 @@ export async function adoptDomImages(
       }
       const src = img.getAttribute('src') ?? '';
       try {
-        const seg = await stageSrc(src);
+        const seg = await stageSrc(src, allowPairedLive);
         if (!alive()) {
           revokeSegmentUrl(seg);
           abortRemaining(i + 1);
@@ -990,10 +1367,11 @@ export async function adoptDomImages(
   return ok;
 }
 
-/** 一个 `<img src>` → 已在框里、已落盘的图片段。 */
-async function stageSrc(src: string): Promise<ComposerSeg & { kind: 'image' }> {
+/** 一个 `<img src>` → 已在框里、已落盘的图片段。`allowPairedLive=false` 时跳过 vivo 配对。 */
+async function stageSrc(src: string, allowPairedLive = true): Promise<ComposerSeg & { kind: 'image' }> {
   const data = bytesOfDataUrl(src);
   if (data) {
+    // 剪贴板/拖入的 `data:` 图片同样经随机新名落盘，没有同 stem MP4 可配对；保持原始语义。
     const path = await savePastedImage(bytesToBase64(data.bytes), data.ext);
     const liveState = await detectLiveState(path);
     const live = liveState === 'live';
@@ -1013,16 +1391,23 @@ async function stageSrc(src: string): Promise<ComposerSeg & { kind: 'image' }> {
   if (src.startsWith('http:') || src.startsWith('https:')) return stageBlob(await (await fetch(src)).blob());
   // 剩下的交给原生那一跳（安卓的 `content://` 就在这里）：它把那份 URI 拷成暂存文件，
   // 连字节数一起给回来 —— 路径已经在手上，预览的 URL 再向它要一次（Live 走静态主图通道）。
+  // 原生拷贝 JPG 时已尽力把同目录同 stem 配对 MP4 拷到同一 stem（见 `UriStaging.copyPairedVivoVideo`）。
   const picked = await resolveImageUri(src);
-  const liveState = await detectLiveState(picked.path);
+  const name = fileNameOf(picked.path);
+  const probeState = await detectLiveState(picked.path);
+  const entry = { path: picked.path, name, size: picked.size };
+  const resolved = allowPairedLive
+    ? await resolvePairedLiveEntry(entry, probeState)
+    : { entry, state: probeState, paired: false };
+  const liveState = resolved.state;
   const live = liveState === 'live';
-  const url = (await imageThumbDataUrl(picked.path)).url;
+  const url = (await imageThumbDataUrl(resolved.entry.path)).url;
   return {
     kind: 'image',
-    path: picked.path,
+    path: resolved.entry.path,
     url,
-    name: fileNameOf(picked.path),
-    size: picked.size,
+    name: resolved.entry.name,
+    size: resolved.entry.size,
     live: live || undefined,
     liveState,
     sendLive: live ? true : undefined,

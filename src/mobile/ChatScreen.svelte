@@ -15,6 +15,8 @@
     composerIsComposing,
     composerTargetAlive,
     createAdoptionGate,
+    deleteComposerChipBackward,
+    deleteComposerChipForward,
     type ComposerTarget,
     type CompositionInputLike,
     imageFiles,
@@ -428,9 +430,50 @@
   function onKey(e: KeyboardEvent): void {
     // 中文/日文输入法里那下回车是"上屏"，不是"发送"（原型同款判断）。
     // Shift+回车留给换行（这一版输入区支持多行）。
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void send();
+      return;
+    }
+    // 退格/向前删图片芯片：软键盘走 onBeforeInput，硬件键/直接给 Backspace/Delete 的输入法走这里兜底。
+    if (
+      (e.key === "Backspace" || e.key === "Delete") &&
+      !e.isComposing &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      e.keyCode !== 229
+    ) {
+      const el = inputEl;
+      const forward = e.key === "Delete";
+      if (
+        el &&
+        !composing &&
+        (forward ? deleteComposerChipForward(el) : deleteComposerChipBackward(el))
+      ) {
+        e.preventDefault();
+        draftCtl.syncDraft({ key: convoKey, el, epoch: composerEpoch });
+        scheduleStickerSuggest();
+      }
+    }
+  }
+
+  /**
+   * `beforeinput`：Android WebView 的软键盘退格/向前删除（`deleteContentBackward` /
+   * `deleteContentForward`）不会删除 `contenteditable="false"` 的图片芯片。紧邻光标的是
+   * 芯片时自己删掉并同步草稿；相邻是普通文字时返回 false，交给浏览器默认按字删除。
+   */
+  function onBeforeInput(e: InputEvent): void {
+    const el = inputEl;
+    if (!el) return;
+    const backward = e.inputType === "deleteContentBackward";
+    const forward = e.inputType === "deleteContentForward";
+    if (!backward && !forward) return;
+    if (composing || e.isComposing || composerIsComposing(el)) return;
+    if (!(forward ? deleteComposerChipForward(el) : deleteComposerChipBackward(el))) return;
     e.preventDefault();
-    void send();
+    draftCtl.syncDraft({ key: convoKey, el, epoch: composerEpoch });
+    scheduleStickerSuggest();
   }
 
   /** 输入区那句占位文案的判据（`:empty` 认不出"只剩一个空文本节点"的框，见 `mobile.css`）。 */
@@ -470,7 +513,10 @@
         el,
         (msg) => store.toast(msg, "x"),
         () => composerTargetAlive(target, convoKey, inputEl, composerEpoch),
-        { takePendingInput: () => adoptGate.takePendingInput(target) },
+        {
+          takePendingInput: () => adoptGate.takePendingInput(target),
+          allowPairedLive: !localSendThread,
+        },
       );
     } finally {
       adoptGate.end(target);
@@ -1416,6 +1462,7 @@
         await insertImagePicks(el, picks, (msg) => store.toast(msg, "x"), {
           alive,
           beforeInsert: () => restoreCaret(el, range),
+          allowPairedLive: !localSendThread,
         });
       } catch (e) {
         if (alive()) store.toast(String(e), "x");
@@ -1959,6 +2006,7 @@
         ? t("输入群消息")
         : t("发送消息")}
     bind:this={inputEl}
+    onbeforeinput={onBeforeInput}
     oninput={(e) => void onInput(e)}
     onclick={onComposerClick}
     onmousedown={(e) => {

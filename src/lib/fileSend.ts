@@ -11,7 +11,7 @@
 
 import { pushPaths } from './api';
 import type { LiveProbeState } from './api';
-import { allowStaticOnlyBatch, planSendFile, probePaths } from './liveSend';
+import { allowStaticOnlyBatch, planSendFile, probePaths, resolvePairedLiveEntry } from './liveSend';
 import type { ChatQuote, LocalPick, PushBatch } from './types';
 
 export interface TransportTarget {
@@ -74,20 +74,26 @@ export async function sendItemsByProtocol(
   if (items.length === 0) return;
 
   if (orbIds.length > 0) {
+    const orbItems = [...items];
     const states: LiveProbeState[] = items.map(() => 'still');
+    const paired: boolean[] = items.map(() => false);
     const probeIdx = items.map((it, i) => (!it.isDir ? i : -1)).filter((i) => i >= 0);
     if (probeIdx.length > 0) {
-      const probes = await probePaths(probeIdx.map((i) => items[i].path));
-      probeIdx.forEach((idx, j) => {
-        states[idx] = probes[j] ?? 'unknown';
-      });
+      const probes = await probePaths(probeIdx.map((i) => orbItems[i].path));
+      for (let j = 0; j < probeIdx.length; j += 1) {
+        const idx = probeIdx[j];
+        const resolved = await resolvePairedLiveEntry(orbItems[idx], probes[j] ?? 'unknown');
+        orbItems[idx] = resolved.entry;
+        states[idx] = resolved.state;
+        paired[idx] = resolved.paired;
+      }
     }
     const orb = [...orbIds];
     const normalBatch: LocalPick[] = [];
     const staticOnlyBatch: (LocalPick & { staticOnly: boolean })[] = [];
     const preparedBatch: { path: string; name: string; item: LocalPick }[] = [];
-    for (let i = 0; i < items.length; i += 1) {
-      const it = items[i];
+    for (let i = 0; i < orbItems.length; i += 1) {
+      const it = orbItems[i];
       if (it.isDir) {
         normalBatch.push(it);
         continue;
@@ -113,7 +119,14 @@ export async function sendItemsByProtocol(
       }
       if (plan.live) {
         try {
-          const batch = await pushPaths([it.path], orb, undefined, undefined, true, groupId || undefined);
+          const batch = await pushPaths(
+            [it.path],
+            orb,
+            undefined,
+            paired[i] ? [it.name] : undefined,
+            true,
+            groupId || undefined,
+          );
           note(orb, [it], batch, chatBatchId, groupId, 0, true);
         } catch (e) {
           errors.push(errorMessage(e));
@@ -224,8 +237,18 @@ export async function resendFileByProtocol(
       let needsName = rename;
       if (!pick.isDir) {
         // 重发不沿用旧记录的 live 标记或扩展名猜测：重新按内容探测并走当前开关策略。
-        const state = (await probePaths([item.path]))[0] ?? 'unknown';
-        const plan = await planSendFile(item.path, item.name, state, sendLive);
+        const probeState = (await probePaths([item.path]))[0] ?? 'unknown';
+        const resolvedEntry = await resolvePairedLiveEntry(
+          { path: item.path, name: item.name, size: pick.size },
+          probeState,
+        );
+        const state = resolvedEntry.state;
+        if (resolvedEntry.paired) {
+          sendPath = resolvedEntry.entry.path;
+          sendSize = resolvedEntry.entry.size;
+          needsName = true;
+        }
+        const plan = await planSendFile(resolvedEntry.entry.path, item.name, state, sendLive);
         if (plan.kind === 'blocked') throw new Error(plan.error);
         if (plan.kind === 'prepared') {
           sendPath = plan.path;

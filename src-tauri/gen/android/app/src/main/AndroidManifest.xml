@@ -2,6 +2,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 实况照片配对（vivo 双文件：JPG + 同目录同 stem MP4）：系统照片选择器只把选中 JPG 的
+         URI 授权给我们，且其 DISPLAY_NAME 是脱敏后的 <pickerId>.jpg（不是真实文件名），
+         配对 MP4 需要先按 pickerId 查 MediaStore.Images 拿回真实 DISPLAY_NAME/RELATIVE_PATH
+         （需要 READ_MEDIA_IMAGES），再按名查 MediaStore.Video（需要 READ_MEDIA_VIDEO）。
+         只在选中文件确认带 vivo 配对尾且尚无权限时按需申请（API 33+ READ_MEDIA_IMAGES +
+         READ_MEDIA_VIDEO / 更老 READ_EXTERNAL_STORAGE），拒绝即跳过配对、普通图片照常发送；
+         不申请 MANAGE_EXTERNAL_STORAGE（那条仍走共享项引导）。 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
 
     <!-- 安卓端作为**共享方**（把手机上的文件/目录登记成共享项）时，需要读用户选中的
          真实路径。分区存储下普通权限只能读媒体，非媒体文件（zip/pdf/apk…）必须走

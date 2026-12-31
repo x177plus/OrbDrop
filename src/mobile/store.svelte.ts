@@ -13,7 +13,7 @@ import type { AndroidShareState, ChatFileMsg, ChatQuote, InboxEntry, InstalledAp
 import * as chat from "$lib/stores/chat.svelte";
 import * as devices from "$lib/stores/devices.svelte";
  import { canSendAsImageMessage } from "$lib/composer";
- import { allowStaticOnlyBatch, planSendFile, probePaths } from "$lib/liveSend";
+ import { allowStaticOnlyBatch, planSendFile, probePaths, resolvePairedLiveEntry } from "$lib/liveSend";
  import { invalidatePeerTree } from "$lib/treeCache";
  import { t } from "$lib/i18n.svelte";
 import type { IconName } from "$lib/icons";
@@ -569,13 +569,24 @@ export async function sendFilesToConvo(
   if (orbIds.length > 0) {
     // 只有 OrbDrop 目标才探测：每个非目录文件都交给 live_probe（不看扩展名、
     // 不沿用旧 live 标记）；LocalSend 目标走下面的独立原路径批，不探测/不静态化。
+    const orbPaths = files.map((f) => f.path);
+    const orbSizes = files.map((f) => f.size);
     const states: LiveProbeState[] = files.map(() => "still");
+    const paired: boolean[] = files.map(() => false);
     const probeIdx = files.map((f, i) => (!f.isDir ? i : -1)).filter((i) => i >= 0);
     if (probeIdx.length > 0) {
       const probes = await probePaths(probeIdx.map((i) => files[i].path));
-      probeIdx.forEach((idx, j) => {
-        states[idx] = probes[j] ?? "unknown";
-      });
+      for (let j = 0; j < probeIdx.length; j += 1) {
+        const idx = probeIdx[j];
+        const resolved = await resolvePairedLiveEntry(
+          { path: files[idx].path, name: files[idx].name, size: files[idx].size },
+          probes[j] ?? "unknown",
+        );
+        orbPaths[idx] = resolved.entry.path;
+        orbSizes[idx] = resolved.entry.size;
+        states[idx] = resolved.state;
+        paired[idx] = resolved.paired;
+      }
     }
     const liveIdx: number[] = [];
     const preparedSingles: { idx: number; path: string; size: number }[] = [];
@@ -585,12 +596,14 @@ export async function sendFilesToConvo(
     const staticOnlySend: { idx: number; path: string; size: number; overrideName: boolean; staticOnly: boolean }[] = [];
     for (let i = 0; i < files.length; i += 1) {
       const f = files[i];
+      const path = orbPaths[i];
+      const size = orbSizes[i];
       if (f.isDir) {
-        normalSend.push({ idx: i, path: f.path, size: f.size, overrideName: f.rename === true });
+        normalSend.push({ idx: i, path, size, overrideName: f.rename === true });
         continue;
       }
       const state = states[i];
-      const plan = await planSendFile(f.path, f.name, state, sendLive);
+      const plan = await planSendFile(path, f.name, state, sendLive);
       if (plan.kind === "blocked") {
         firstError ??= new Error(plan.error);
         continue;
@@ -605,9 +618,9 @@ export async function sendFilesToConvo(
       }
       if (plan.live) liveIdx.push(i);
       else if (plan.staticOnly) {
-        staticOnlySend.push({ idx: i, path: f.path, size: f.size, overrideName: f.rename === true, staticOnly: true });
+        staticOnlySend.push({ idx: i, path, size, overrideName: f.rename === true || paired[i], staticOnly: true });
       } else {
-        normalSend.push({ idx: i, path: f.path, size: f.size, overrideName: f.rename === true });
+        normalSend.push({ idx: i, path, size, overrideName: f.rename === true || paired[i] });
       }
     }
     const sendSingle = async (idx: number, path: string, size: number, overrideName: boolean, liveFlag: boolean) => {
@@ -636,7 +649,7 @@ export async function sendFilesToConvo(
     };
     for (const idx of liveIdx) {
       try {
-        await sendSingle(idx, files[idx].path, files[idx].size, files[idx].rename === true, true);
+        await sendSingle(idx, orbPaths[idx], orbSizes[idx], files[idx].rename === true || paired[idx], true);
       } catch (e) {
         firstError ??= e;
       }
@@ -810,7 +823,7 @@ export async function sendSharedToDevice(peerId: string, files: PickedFile[]): P
   type ImgSend = { path: string; name: string; size: number };
   type FileSend = { path: string; name: string; size: number; isDir: boolean; overrideName: boolean };
   const images: ImgSend[] = [];
-  const liveFiles: PickedFile[] = [];
+  const liveFiles: { f: PickedFile; overrideName: boolean }[] = [];
   const singleFiles: { f: PickedFile; path: string; size: number }[] = [];
   const otherFiles: FileSend[] = [];
   const staticOnlyFiles: (FileSend & { staticOnly: boolean })[] = [];
@@ -831,16 +844,18 @@ export async function sendSharedToDevice(peerId: string, files: PickedFile[]): P
   let failedCount = 0;
   let error: string | null = null;
   for (let i = 0; i < files.length; i += 1) {
-    const f = files[i];
-    if (f.isDir || localSendTarget) {
-      if (!f.isDir && canSendAsImageMessage(f.name, f.size)) {
-        images.push({ path: f.path, name: f.name, size: f.size });
+    const raw = files[i];
+    if (raw.isDir || localSendTarget) {
+      if (!raw.isDir && canSendAsImageMessage(raw.name, raw.size)) {
+        images.push({ path: raw.path, name: raw.name, size: raw.size });
       } else {
-        otherFiles.push({ path: f.path, name: f.name, size: f.size, isDir: f.isDir, overrideName: false });
+        otherFiles.push({ path: raw.path, name: raw.name, size: raw.size, isDir: raw.isDir, overrideName: false });
       }
       continue;
     }
-    const state = states[i];
+    const resolved = await resolvePairedLiveEntry(raw, states[i]);
+    const f = resolved.entry;
+    const state = resolved.state;
     const plan = await planSendFile(f.path, f.name, state, sendLive);
     if (plan.kind === "blocked") {
       failedCount += 1;
@@ -859,7 +874,7 @@ export async function sendSharedToDevice(peerId: string, files: PickedFile[]): P
     }
     // 原路径发送：ON live 走 push(live=true)；not_image 强制按普通文件；其余按 8MB 图片/文件分流。
     if (plan.live) {
-      liveFiles.push(f);
+      liveFiles.push({ f, overrideName: resolved.paired });
     } else if (state !== "not_image" && canSendAsImageMessage(f.name, f.size)) {
       images.push({ path: f.path, name: f.name, size: f.size });
     } else if (plan.staticOnly && !localSendTarget) {
@@ -883,10 +898,16 @@ export async function sendSharedToDevice(peerId: string, files: PickedFile[]): P
     stamp = res.nextAt;
   }
   // 每张 Live 图各自一条单文件批次：接收端才能逐张进入缩略图/大图/视频播放。
-  for (const f of liveFiles) {
+  for (const { f, overrideName } of liveFiles) {
     const at = stamp++;
     try {
-      const batch = await api.pushPaths([f.path], [peerId], at, undefined, true);
+      const batch = await api.pushPaths(
+        [f.path],
+        [peerId],
+        at,
+        overrideName ? [f.name] : undefined,
+        true,
+      );
       chat.noteOutgoingFiles(
         [peerId],
         [{ path: f.path, name: f.name, isDir: false, size: f.size, live: true }],

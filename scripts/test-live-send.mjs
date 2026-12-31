@@ -39,6 +39,7 @@ const defaultProbe = (paths) =>
     return { state: 'still' };
   });
 let liveProbeImpl = async (paths) => defaultProbe(paths);
+let materializeImpl = async () => null;
 let pickFilesImpl = async () => [];
 let rejectPushImpl = null;
 const calls = [];
@@ -148,6 +149,8 @@ globalThis.__TAURI_INTERNALS__ = {
         return { url: 'data:image/jpeg;base64,THUMB', live: false };
       case 'live_probe':
         return liveProbeImpl(args.paths ?? []);
+      case 'live_materialize_paired':
+        return materializeImpl(args.path);
       case 'live_extract_static':
         throw 'live_extract_static 不应再被调用';
       case 'live_prepare_static':
@@ -378,9 +381,48 @@ function installFakeDom() {
     },
     createRange() {
       return {
-        selectNodeContents() {},
-        collapse() {},
-        setStartAfter() {},
+        startContainer: null,
+        startOffset: 0,
+        endContainer: null,
+        endOffset: 0,
+        collapsed: true,
+        selectNodeContents(node) {
+          this.startContainer = node;
+          this.startOffset = 0;
+          this.endContainer = node;
+          this.endOffset = (node.childNodes ?? []).length;
+          this.collapsed = this.endOffset === 0;
+        },
+        setStart(node, offset) {
+          this.startContainer = node;
+          this.startOffset = offset;
+          if (!this.endContainer) {
+            this.endContainer = node;
+            this.endOffset = offset;
+          }
+          this.collapsed =
+            this.startContainer === this.endContainer && this.startOffset === this.endOffset;
+        },
+        setStartAfter(node) {
+          const p = node.parentNode;
+          if (!p) return;
+          const idx = p.childNodes.indexOf(node);
+          this.startContainer = p;
+          this.startOffset = idx + 1;
+          this.endContainer = p;
+          this.endOffset = this.startOffset;
+          this.collapsed = true;
+        },
+        collapse(toStart) {
+          if (toStart) {
+            this.endContainer = this.startContainer;
+            this.endOffset = this.startOffset;
+          } else {
+            this.startContainer = this.endContainer;
+            this.startOffset = this.endOffset;
+          }
+          this.collapsed = true;
+        },
         deleteContents() {},
         insertNode() {},
         cloneRange() {
@@ -529,6 +571,22 @@ try {
       livePushes.every((c) => c.args.paths.length === 1 && c.args.live === true) &&
       res?.files === 2,
     JSON.stringify(livePushes),
+  );
+
+  // ── P1-1：vivo 配对合成路径带 `-live-<hash>`，输入框以 Live 发送时对端落盘名用气泡显示名 ──
+  chat.setDraftSegs(KEY, [
+    seg('C:/tmp/paste/IMG_20261231_145412-live-abc123.jpg', 'IMG_20261231_145412.jpg', 2048),
+  ]);
+  clearCalls();
+  res = await chat.sendComposer(KEY);
+  const pairedSendPush = calls.find((c) => c.cmd === 'push_paths');
+  check(
+    'P1-1 vivo 配对 Live 发送：push_paths 覆盖名与气泡显示名一致（不带合成哈希）',
+    pairedSendPush?.args.paths?.[0] === 'C:/tmp/paste/IMG_20261231_145412-live-abc123.jpg' &&
+      pairedSendPush?.args.live === true &&
+      pairedSendPush?.args.names?.[0] === 'IMG_20261231_145412.jpg' &&
+      res?.files === 1,
+    JSON.stringify({ pairedSendPush, res }),
   );
 
   // ── P2-07：纯 Live 回复保留引用（推送带 quote + 文件气泡带 quote + 引用草稿清掉） ──
@@ -2947,6 +3005,289 @@ try {
       );
     }
 
+    // 退格删除图片芯片（Android WebView 的 deleteContentBackward 不删 contenteditable=false 原子节点）。
+    {
+      const caretRange = (container, offset) => ({
+        startContainer: container,
+        startOffset: offset,
+        endContainer: container,
+        endOffset: offset,
+        collapsed: true,
+        deleteContents() {},
+        collapse() {},
+        intersectsNode() {
+          return false;
+        },
+      });
+      const installSelection = (range) => {
+        const prev = globalThis.getSelection;
+        let added = null;
+        const sel = {
+          rangeCount: 1,
+          getRangeAt: () => range,
+          removeAllRanges() {},
+          addRange(r) {
+            added = r;
+          },
+        };
+        globalThis.getSelection = () => sel;
+        return {
+          lastRange: () => added,
+          restore: () => {
+            globalThis.getSelection = prev;
+          },
+        };
+      };
+
+      // 光标紧跟非实况 <img class="cx-img">：删除并返回已处理。
+      {
+        const el = fakeDom.contentEl();
+        composerMod.applyComposer(el, [
+          { kind: 'image', path: 'C:/tmp/del-still.jpg', url: 'blob:del-still', name: 'del-still.jpg', size: 10, liveState: 'still' },
+        ]);
+        const chip = el.childNodes[0];
+        const sel = installSelection(caretRange(el, el.childNodes.length));
+        const handled = composerMod.deleteComposerChipBackward(el);
+        const added = sel.lastRange();
+        sel.restore();
+        check(
+          '退格删除：光标前是非实况 <img class="cx-img"> → 删除芯片并返回已处理',
+          handled === true &&
+            chip?.tagName === 'IMG' &&
+            String(chip?.className).includes('cx-img') &&
+            el.childNodes.length === 0 &&
+            added?.startContainer === el &&
+            added?.startOffset === 0,
+          JSON.stringify({ handled, nodes: el.childNodes.length, tag: chip?.tagName, caret: added && { offset: added.startOffset } }),
+        );
+      }
+
+      // 光标前是实况 span.cx-chip：整个芯片（含内部 img/按钮）删除。
+      {
+        const el = fakeDom.contentEl();
+        composerMod.applyComposer(el, [
+          { kind: 'image', path: 'C:/tmp/del-live.jpg', url: 'blob:del-live', name: 'del-live.jpg', size: 10, live: true, liveState: 'live', sendLive: true },
+        ]);
+        const chip = el.childNodes[0];
+        const sel = installSelection(caretRange(el, el.childNodes.length));
+        const handled = composerMod.deleteComposerChipBackward(el);
+        const added = sel.lastRange();
+        sel.restore();
+        check(
+          '退格删除：光标前是实况 span.cx-chip → 删除整个芯片',
+          handled === true &&
+            chip?.tagName === 'SPAN' &&
+            chip?.dataset?.cxChip === '1' &&
+            el.childNodes.length === 0 &&
+            added?.startContainer === el &&
+            added?.startOffset === 0,
+          JSON.stringify({ handled, nodes: el.childNodes.length, tag: chip?.tagName, caret: added && { offset: added.startOffset } }),
+        );
+      }
+
+      // 芯片前后有文字：只删芯片，前后文字保留，光标回到前一段文字末尾。
+      {
+        const el = fakeDom.contentEl();
+        composerMod.applyComposer(el, [
+          { kind: 'text', text: '前' },
+          { kind: 'image', path: 'C:/tmp/del-mid.jpg', url: 'blob:del-mid', name: 'del-mid.jpg', size: 10, liveState: 'still' },
+          { kind: 'text', text: '后' },
+        ]);
+        const before = el.childNodes[0];
+        const chip = el.childNodes[1];
+        const after = el.childNodes[2];
+        const sel = installSelection(caretRange(after, 0));
+        const handled = composerMod.deleteComposerChipBackward(el);
+        const added = sel.lastRange();
+        sel.restore();
+        const segs = composerMod.serializeComposer(el);
+        check(
+          '退格删除：芯片前后有文字时只删芯片，文字保留且光标回到前一段文字末尾',
+          handled === true &&
+            el.childNodes.length === 2 &&
+            el.childNodes[0] === before &&
+            el.childNodes[1] === after &&
+            !el.childNodes.includes(chip) &&
+            segs.length === 1 &&
+            segs[0].kind === 'text' &&
+            segs[0].text === '前后' &&
+            added?.startContainer === before &&
+            added?.startOffset === 1,
+          JSON.stringify({ handled, nodes: el.childNodes.length, segs, caret: added && { offset: added.startOffset } }),
+        );
+      }
+
+      // 光标前是普通文字：不拦截（返回 false、芯片保留、不改选区）。
+      {
+        const el = fakeDom.contentEl();
+        composerMod.applyComposer(el, [
+          { kind: 'text', text: '你好' },
+          { kind: 'image', path: 'C:/tmp/del-keep.jpg', url: 'blob:del-keep', name: 'del-keep.jpg', size: 10, liveState: 'still' },
+        ]);
+        const textNode = el.childNodes[0];
+        const chip = el.childNodes[1];
+        const sel = installSelection(caretRange(textNode, 1));
+        const handled = composerMod.deleteComposerChipBackward(el);
+        const added = sel.lastRange();
+        sel.restore();
+        check(
+          '退格删除：光标前是普通文字时不拦截（返回 false、芯片保留、不改光标）',
+          handled === false && el.childNodes.length === 2 && el.childNodes[1] === chip && added === null,
+          JSON.stringify({ handled, nodes: el.childNodes.length, added }),
+        );
+      }
+
+      // 空文本节点夹在光标与芯片之间：跳过空文本节点仍删芯片。
+      {
+        const el = fakeDom.contentEl();
+        composerMod.applyComposer(el, [
+          { kind: 'image', path: 'C:/tmp/del-empty.jpg', url: 'blob:del-empty', name: 'del-empty.jpg', size: 10, liveState: 'still' },
+        ]);
+        const chip = el.childNodes[0];
+        el.appendChild(fakeDom.text(''));
+        const sel = installSelection(caretRange(el, el.childNodes.length));
+        const handled = composerMod.deleteComposerChipBackward(el);
+        const added = sel.lastRange();
+        sel.restore();
+        check(
+          '退格删除：光标前夹着空文本节点时跳过它仍删芯片',
+          handled === true && !el.childNodes.includes(chip) && added?.startContainer === el && added?.startOffset === 0,
+          JSON.stringify({ handled, nodes: el.childNodes.length }),
+        );
+      }
+
+      // 非折叠选区包含芯片：调用 deleteContents 并移除芯片、把选区收回到起点。
+      {
+        const el = fakeDom.contentEl();
+        composerMod.applyComposer(el, [
+          { kind: 'text', text: 'ab' },
+          { kind: 'image', path: 'C:/tmp/del-sel.jpg', url: 'blob:del-sel', name: 'del-sel.jpg', size: 10, liveState: 'still' },
+          { kind: 'text', text: 'cd' },
+        ]);
+        const chip = el.childNodes[1];
+        let deleted = false;
+        const range = {
+          startContainer: el,
+          startOffset: 0,
+          endContainer: el,
+          endOffset: 3,
+          collapsed: false,
+          intersectsNode(node) {
+            return node === chip;
+          },
+          deleteContents() {
+            deleted = true;
+          },
+          collapse() {},
+        };
+        const sel = installSelection(range);
+        const handled = composerMod.deleteComposerChipBackward(el);
+        const added = sel.lastRange();
+        sel.restore();
+        check(
+          '退格删除：非折叠选区包含芯片 → deleteContents 后移除芯片并收起选区',
+          handled === true && deleted && !el.childNodes.includes(chip) && added === range,
+          JSON.stringify({ handled, deleted, nodes: el.childNodes.length }),
+        );
+      }
+
+      // 块级子元素起始处 (div, 0)：不可越过块边界去删前面的芯片，交给浏览器默认。
+      {
+        const el = fakeDom.contentEl();
+        composerMod.applyComposer(el, [
+          { kind: 'image', path: 'C:/tmp/del-block-prev.jpg', url: 'blob:del-block-prev', name: 'del-block-prev.jpg', size: 10, liveState: 'still' },
+        ]);
+        const prevChip = el.childNodes[0];
+        const block = globalThis.document.createElement('div');
+        composerMod.applyComposer(block, [{ kind: 'text', text: 'x' }]);
+        el.appendChild(block);
+        const sel = installSelection(caretRange(block, 0));
+        const handled = composerMod.deleteComposerChipBackward(el);
+        const added = sel.lastRange();
+        sel.restore();
+        check(
+          '退格删除：光标在块级子元素 (div, 0) → 不越过块边界删前面芯片（返回 false）',
+          handled === false &&
+            el.childNodes.includes(prevChip) &&
+            el.childNodes.includes(block) &&
+            added === null,
+          JSON.stringify({ handled, nodes: el.childNodes.length, added }),
+        );
+      }
+
+      // 非折叠选区删除后锚点脱离输入区：setCaretEnd 兜底，不 addRange 无效锚点。
+      {
+        const el = fakeDom.contentEl();
+        composerMod.applyComposer(el, [
+          { kind: 'text', text: 'ab' },
+          { kind: 'image', path: 'C:/tmp/del-detach.jpg', url: 'blob:del-detach', name: 'del-detach.jpg', size: 10, liveState: 'still' },
+          { kind: 'text', text: 'cd' },
+        ]);
+        const chip = el.childNodes[1];
+        const detached = fakeDom.text('gone');
+        const range = {
+          startContainer: el,
+          startOffset: 0,
+          endContainer: el,
+          endOffset: 3,
+          collapsed: false,
+          intersectsNode(node) {
+            return node === chip;
+          },
+          deleteContents() {
+            this.startContainer = detached;
+            this.startOffset = 0;
+          },
+          collapse() {
+            this.collapseCalled = true;
+          },
+        };
+        const sel = installSelection(range);
+        const handled = composerMod.deleteComposerChipBackward(el);
+        const added = sel.lastRange();
+        sel.restore();
+        check(
+          '退格删除：非折叠选区删除后锚点脱离输入区 → setCaretEnd 兜底且不 addRange 无效锚点',
+          handled === true &&
+            !el.childNodes.includes(chip) &&
+            range.collapseCalled !== true &&
+            added !== null &&
+            added !== range &&
+            added.startContainer === el &&
+            added.collapsed === true,
+          JSON.stringify({
+            handled,
+            collapseCalled: range.collapseCalled,
+            added: added && { start: added.startContainer === el ? 'el' : 'other', offset: added.startOffset, collapsed: added.collapsed },
+          }),
+        );
+      }
+
+      // 向前删除：光标后紧邻芯片 → 删除芯片并返回已处理，光标落回原处。
+      {
+        const el = fakeDom.contentEl();
+        composerMod.applyComposer(el, [
+          { kind: 'text', text: 'ab' },
+          { kind: 'image', path: 'C:/tmp/del-fwd.jpg', url: 'blob:del-fwd', name: 'del-fwd.jpg', size: 10, liveState: 'still' },
+        ]);
+        const textNode = el.childNodes[0];
+        const chip = el.childNodes[1];
+        const sel = installSelection(caretRange(textNode, 2));
+        const handled = composerMod.deleteComposerChipForward(el);
+        const added = sel.lastRange();
+        sel.restore();
+        check(
+          '向前删除：光标后是芯片 → 删除芯片并返回已处理，光标落回前文末尾',
+          handled === true &&
+            !el.childNodes.includes(chip) &&
+            el.childNodes.length === 1 &&
+            added?.startContainer === textNode &&
+            added?.startOffset === 2,
+          JSON.stringify({ handled, nodes: el.childNodes.length, caret: added && { offset: added.startOffset } }),
+        );
+      }
+    }
+
     // 发送链路按每张图片的 sendLive 分流：关闭的走静态准备，开启的原文件 live=true；
     // 显式 sendLive: true 也优先于全局关闭策略。
     chat.setLiveSendEnabled(true);
@@ -2983,6 +3324,352 @@ try {
     chat.setLiveSendEnabled(true);
     prepareImpl = async (path) => defaultPrepare(path);
     chat.setDraftSegs(KEY, []);
+    clearCalls();
+
+    // ── vivo 双文件实况：JPG 探测 unknown("unconfirmed_trailer") → 配对合成命中后走现有单文件 Live 管线 ──
+    liveProbeImpl = async (paths) =>
+      paths.map((p) => (p.includes('vivo-pair') ? { state: 'unknown', reason: 'unconfirmed_trailer' } : defaultProbe([p])[0]));
+    materializeImpl = async (path) =>
+      path.includes('vivo-pair') ? { path: 'C:/tmp/paste/IMG_vivo-pair-live-abc.jpg', size: 2048 } : null;
+    {
+      const el = fakeDom.contentEl();
+      clearCalls();
+      let errors = 0;
+      const ok = await composerMod.insertImagePicks(
+        el,
+        [{ path: 'C:/tmp/vivo-pair.jpg', name: 'IMG_20261231_145412.jpg', size: 1024 }],
+        () => { errors += 1; },
+      );
+      const chip = el.childNodes[0];
+      check(
+        'vivo 双文件实况：insertImagePicks 命中配对 → 合成路径 + liveState=live + 保留原名与 LIVE 开关',
+        ok &&
+          errors === 0 &&
+          chip?.dataset?.path === 'C:/tmp/paste/IMG_vivo-pair-live-abc.jpg' &&
+          chip?.dataset?.name === 'IMG_20261231_145412.jpg' &&
+          chip?.dataset?.liveState === 'live' &&
+          chip?.dataset?.sendLive === '1' &&
+          chip?.dataset?.size === '2048' &&
+          chip?.childNodes?.some((c) => c.tagName === 'BUTTON' && String(c.className).includes('cx-live')) === true &&
+          calls.some((c) => c.cmd === 'live_probe' && c.args.paths?.[0] === 'C:/tmp/vivo-pair.jpg') &&
+          calls.some((c) => c.cmd === 'live_materialize_paired' && c.args.path === 'C:/tmp/vivo-pair.jpg') &&
+          calls.some((c) => c.cmd === 'image_thumb_data_url' && c.args.path === 'C:/tmp/paste/IMG_vivo-pair-live-abc.jpg') &&
+          !calls.some((c) => c.cmd === 'image_thumb_data_url' && c.args.path === 'C:/tmp/vivo-pair.jpg'),
+        JSON.stringify({ ok, errors, dataset: chip?.dataset, calls }),
+      );
+    }
+
+    // LocalSend 会话输入框：allowPairedLive:false 时完全跳过配对（不发合成路径/容器），
+    // 保持原路径与 unknown。
+    materializeImpl = async (path) =>
+      path.includes('vivo-pair') ? { path: 'C:/tmp/paste/IMG_vivo-pair-live-abc.jpg', size: 2048 } : null;
+    liveProbeImpl = async (paths) =>
+      paths.map((p) => (p.includes('vivo-pair') ? { state: 'unknown', reason: 'unconfirmed_trailer' } : defaultProbe([p])[0]));
+    {
+      const el = fakeDom.contentEl();
+      clearCalls();
+      let errors = 0;
+      const ok = await composerMod.insertImagePicks(
+        el,
+        [{ path: 'C:/tmp/vivo-pair.jpg', name: 'IMG_20261231_145412.jpg', size: 1024 }],
+        () => { errors += 1; },
+        { allowPairedLive: false },
+      );
+      const img = el.childNodes[0];
+      check(
+        'vivo 双文件实况：insertImagePicks allowPairedLive:false 跳过配对，保持原路径/unknown',
+        ok &&
+          errors === 0 &&
+          img?.dataset?.path === 'C:/tmp/vivo-pair.jpg' &&
+          img?.dataset?.liveState === 'unknown' &&
+          !calls.some((c) => c.cmd === 'live_materialize_paired') &&
+          calls.some((c) => c.cmd === 'image_thumb_data_url' && c.args.path === 'C:/tmp/vivo-pair.jpg'),
+        JSON.stringify({ ok, errors, dataset: img?.dataset, calls }),
+      );
+    }
+
+    // 未配对 unknown：保持原路径与 unknown（不误判 live）。
+    materializeImpl = async () => null;
+    liveProbeImpl = async (paths) => paths.map(() => ({ state: 'unknown', reason: 'unconfirmed_trailer' }));
+    {
+      const el = fakeDom.contentEl();
+      clearCalls();
+      const ok = await composerMod.insertImagePicks(
+        el,
+        [{ path: 'C:/tmp/other-unknown.jpg', name: 'other.jpg', size: 1000 }],
+        () => {},
+      );
+      const img = el.childNodes[0];
+      check(
+        'vivo 双文件实况：未配对 unknown 保持原路径/unknown',
+        ok &&
+          img?.dataset?.path === 'C:/tmp/other-unknown.jpg' &&
+          img?.dataset?.liveState === 'unknown' &&
+          calls.some((c) => c.cmd === 'live_materialize_paired' && c.args.path === 'C:/tmp/other-unknown.jpg'),
+        JSON.stringify({ ok, dataset: img?.dataset, calls }),
+      );
+    }
+
+    // DOM 认领路径（安卓 content:// → resolve_image_uri 暂存）同样调用配对合成。
+    materializeImpl = async (path) =>
+      String(path).includes('resolved-') ? { path: 'C:/tmp/paste/resolved-live.jpg', size: 3000 } : null;
+    liveProbeImpl = async (paths) => paths.map(() => ({ state: 'unknown', reason: 'unconfirmed_trailer' }));
+    {
+      const el = fakeDom.contentEl();
+      const replaced = [];
+      let first = true;
+      const img = {
+        getAttribute(name) {
+          return name === 'src' ? 'content://media/external/images/media/42' : null;
+        },
+        replaceWith(node) {
+          replaced.push(node);
+        },
+        remove() {},
+      };
+      el.querySelectorAll = () => {
+        if (!first) return [];
+        first = false;
+        return [img];
+      };
+      clearCalls();
+      const ok = await composerMod.adoptDomImages(el, () => {}, () => true);
+      const chip = replaced[0];
+      check(
+        'vivo 双文件实况：DOM 认领（content:// 暂存路径）命中配对 → live 合成路径',
+        ok &&
+          replaced.length === 1 &&
+          chip?.dataset?.path === 'C:/tmp/paste/resolved-live.jpg' &&
+          chip?.dataset?.liveState === 'live' &&
+          calls.some(
+            (c) =>
+              c.cmd === 'live_materialize_paired' && String(c.args.path).includes('resolved-'),
+          ),
+        JSON.stringify({ ok, dataset: chip?.dataset, calls }),
+      );
+    }
+
+    // DOM 认领路径在 LocalSend 会话（allowPairedLive:false）同样跳过配对。
+    {
+      const el = fakeDom.contentEl();
+      const replaced = [];
+      let first = true;
+      const img = {
+        getAttribute(name) {
+          return name === 'src' ? 'content://media/external/images/media/42' : null;
+        },
+        replaceWith(node) {
+          replaced.push(node);
+        },
+        remove() {},
+      };
+      el.querySelectorAll = () => {
+        if (!first) return [];
+        first = false;
+        return [img];
+      };
+      clearCalls();
+      const ok = await composerMod.adoptDomImages(el, () => {}, () => true, { allowPairedLive: false });
+      const chip = replaced[0];
+      check(
+        'vivo 双文件实况：adoptDomImages allowPairedLive:false 跳过配对，保持暂存原路径/unknown',
+        ok &&
+          replaced.length === 1 &&
+          String(chip?.dataset?.path ?? '').startsWith('C:/tmp/resolved-') &&
+          chip?.dataset?.liveState === 'unknown' &&
+          !calls.some((c) => c.cmd === 'live_materialize_paired'),
+        JSON.stringify({ ok, dataset: chip?.dataset, calls }),
+      );
+    }
+
+    // 系统分享入口：探测 unknown → 配对合成命中 → 按合成路径 live=true 发送，保留原显示名。
+    materializeImpl = async (path) =>
+      String(path).includes('vivo-share-pair')
+        ? { path: 'C:/tmp/paste/IMG_vivo-share-pair-live-1.jpg', size: 4096 }
+        : null;
+    liveProbeImpl = async (paths) =>
+      paths.map((p) =>
+        p.includes('vivo-share-pair') ? { state: 'unknown', reason: 'unconfirmed_trailer' } : defaultProbe([p])[0],
+      );
+    chat.setLiveSendEnabled(true);
+    clearCalls();
+    {
+      const sharedRes = await mobile.sendSharedToDevice('peer-a', [
+        {
+          path: 'C:/tmp/vivo-share-pair.jpg',
+          name: 'IMG_20261231_145412.jpg',
+          size: 1024,
+          mime: 'image/jpeg',
+          isDir: false,
+          skipped: 0,
+        },
+      ]);
+      const push = calls.find((c) => c.cmd === 'push_paths');
+      const item = chat
+        .itemsOf(chat.deviceKey('peer-a'))
+        .find((i) => i.kind === 'file' && i.path === 'C:/tmp/paste/IMG_vivo-share-pair-live-1.jpg');
+      check(
+        'vivo 双文件实况：系统分享入口未知图命中配对 → 合成路径 live=true 且保留原名',
+        sharedRes.files === 1 &&
+          sharedRes.failed === 0 &&
+          calls.some((c) => c.cmd === 'live_probe' && c.args.paths?.[0] === 'C:/tmp/vivo-share-pair.jpg') &&
+          calls.some((c) => c.cmd === 'live_materialize_paired' && c.args.path === 'C:/tmp/vivo-share-pair.jpg') &&
+          push?.args.paths?.[0] === 'C:/tmp/paste/IMG_vivo-share-pair-live-1.jpg' &&
+          push?.args.live === true &&
+          push?.args.names?.[0] === 'IMG_20261231_145412.jpg' &&
+          item?.name === 'IMG_20261231_145412.jpg' &&
+          item?.live === true,
+        JSON.stringify({ sharedRes, push, item, calls }),
+      );
+    }
+
+    // 文件发送入口（桌面选文件/拖入共用 sendItemsByProtocol）：OrbDrop 命中合成，LocalSend 仍收原路径。
+    materializeImpl = async (path) =>
+      String(path).includes('vivo-file-pair')
+        ? { path: 'C:/tmp/paste/IMG_vivo-file-pair-live-2.jpg', size: 8192 }
+        : null;
+    liveProbeImpl = async (paths) =>
+      paths.map((p) =>
+        p.includes('vivo-file-pair') ? { state: 'unknown', reason: 'unconfirmed_trailer' } : defaultProbe([p])[0],
+      );
+    {
+      const errors = [];
+      const noted = [];
+      clearCalls();
+      await fileSendMod.sendItemsByProtocol(
+        [{ path: 'C:/tmp/vivo-file-pair.jpg', name: 'IMG_file.jpg', isDir: false, size: 1024 }],
+        {
+          orbIds: ['peer-a'],
+          lsIds: [LS_PEER],
+          chatBatchId: '',
+          groupId: '',
+          sendLive: true,
+          errors,
+          note: (...args) => noted.push(args),
+        },
+      );
+      const pushes = calls.filter((c) => c.cmd === 'push_paths');
+      const orbPush = pushes.find((c) => c.args.peerIds?.includes('peer-a'));
+      const lsPush = pushes.find((c) => c.args.peerIds?.includes(LS_PEER));
+      const notedItem = noted[0]?.[1]?.[0];
+      check(
+        'vivo 双文件实况：文件发送入口命中配对 → OrbDrop 合成路径 live=true，LocalSend 原路径不变',
+        errors.length === 0 &&
+          calls.some((c) => c.cmd === 'live_materialize_paired' && c.args.path === 'C:/tmp/vivo-file-pair.jpg') &&
+          orbPush?.args.paths?.[0] === 'C:/tmp/paste/IMG_vivo-file-pair-live-2.jpg' &&
+          orbPush?.args.live === true &&
+          orbPush?.args.names?.[0] === 'IMG_file.jpg' &&
+          notedItem?.path === 'C:/tmp/paste/IMG_vivo-file-pair-live-2.jpg' &&
+          notedItem?.name === 'IMG_file.jpg' &&
+          notedItem?.size === 8192 &&
+          lsPush?.args.paths?.[0] === 'C:/tmp/vivo-file-pair.jpg' &&
+          lsPush?.args.live === false &&
+          lsPush?.args.staticOnly === false,
+        JSON.stringify({ errors, pushes, noted }),
+      );
+    }
+
+    // 移动文件选择入口 sendFilesToConvo：命中配对后合成路径、live=true、保留原名。
+    clearCalls();
+    {
+      const thread = {
+        id: 'bc-vivo-pair',
+        key: 'bc:bc-vivo-pair',
+        mode: 'broadcast',
+        name: '',
+        participants: ['peer-a'],
+        createdBy: 'self',
+        at: 1,
+        unread: 0,
+      };
+      await mobile.sendFilesToConvo(
+        thread,
+        [{ path: 'C:/tmp/vivo-file-pair.jpg', name: 'IMG_file.jpg', size: 1024, isDir: false, rename: false, quote: null }],
+        true,
+      );
+      const push = calls.find((c) => c.cmd === 'push_paths');
+      check(
+        'vivo 双文件实况：sendFilesToConvo 命中配对 → 合成路径 live=true 且保留原名',
+        push?.args.paths?.[0] === 'C:/tmp/paste/IMG_vivo-file-pair-live-2.jpg' &&
+          push?.args.live === true &&
+          push?.args.names?.[0] === 'IMG_file.jpg' &&
+          calls.some((c) => c.cmd === 'live_materialize_paired' && c.args.path === 'C:/tmp/vivo-file-pair.jpg'),
+        JSON.stringify({ push, calls }),
+      );
+    }
+
+    // 未配对：文件发送入口保持原路径与 unknown 语义（开启实况普通文件发送，命中失败不改变行为）。
+    materializeImpl = async () => null;
+    liveProbeImpl = async (paths) => paths.map(() => ({ state: 'unknown', reason: 'unconfirmed_trailer' }));
+    {
+      const errors = [];
+      clearCalls();
+      await fileSendMod.sendItemsByProtocol(
+        [{ path: 'C:/tmp/vivo-nopair.jpg', name: 'vivo-nopair.jpg', isDir: false, size: 1024 }],
+        {
+          orbIds: ['peer-a'],
+          lsIds: [],
+          chatBatchId: '',
+          groupId: '',
+          sendLive: true,
+          errors,
+          note: () => {},
+        },
+      );
+      const push = calls.find((c) => c.cmd === 'push_paths');
+      check(
+        'vivo 双文件实况：未配对 unknown 保持原路径发送（live=false，不合成）',
+        errors.length === 0 &&
+          calls.some((c) => c.cmd === 'live_materialize_paired' && c.args.path === 'C:/tmp/vivo-nopair.jpg') &&
+          push?.args.paths?.[0] === 'C:/tmp/vivo-nopair.jpg' &&
+          push?.args.live === false &&
+          push?.args.staticOnly === false,
+        JSON.stringify({ errors, push, calls }),
+      );
+    }
+
+    // 粘贴字节路径 stageBlob：`save_pasted_image` 落盘用随机新名，没有兄弟 MP4 可配对；
+    // 即使探测 unknown 也保持 unknown，不调用 live_materialize_paired、不误判为 live。
+    materializeImpl = async (path) =>
+      String(path).startsWith('C:/tmp/pasted-') ? { path: 'C:/tmp/paste/pasted-live.jpg', size: 1500 } : null;
+    liveProbeImpl = async (paths) => paths.map(() => ({ state: 'unknown', reason: 'unconfirmed_trailer' }));
+    {
+      const el = fakeDom.contentEl();
+      clearCalls();
+      const blob = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
+      const ok = await composerMod.insertImages(el, [blob], () => {});
+      const chip = el.childNodes[0];
+      check(
+        'vivo 双文件实况：粘贴字节（stageBlob）无兄弟 MP4 保持 unknown，不调用配对合成',
+        ok &&
+          String(chip?.dataset?.path ?? '').startsWith('C:/tmp/pasted-') &&
+          chip?.dataset?.path !== 'C:/tmp/paste/pasted-live.jpg' &&
+          chip?.dataset?.liveState === 'unknown' &&
+          !calls.some((c) => c.cmd === 'live_materialize_paired'),
+        JSON.stringify({ ok, dataset: chip?.dataset, calls }),
+      );
+    }
+
+    // data: 图片分支同样经随机新名落盘、无兄弟 MP4 → 保持 unknown，不调用配对合成。
+    {
+      const el = fakeDom.contentEl();
+      const img = fakeDom.img('data:image/png;base64,AA==');
+      el.appendChild(img);
+      clearCalls();
+      const ok = await composerMod.adoptDomImages(el, () => {}, () => true);
+      const chip = el.childNodes[0];
+      check(
+        'vivo 双文件实况：data: 图片无兄弟 MP4 保持 unknown，不调用配对合成',
+        ok &&
+          String(chip?.dataset?.path ?? '').startsWith('C:/tmp/pasted-') &&
+          chip?.dataset?.path !== 'C:/tmp/paste/pasted-live.jpg' &&
+          chip?.dataset?.liveState === 'unknown' &&
+          !calls.some((c) => c.cmd === 'live_materialize_paired'),
+        JSON.stringify({ ok, dataset: chip?.dataset, calls }),
+      );
+    }
+    materializeImpl = async () => null;
+    liveProbeImpl = async (paths) => defaultProbe(paths);
     clearCalls();
     chat.backToList();
   } finally {

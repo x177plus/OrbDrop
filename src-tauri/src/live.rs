@@ -1795,6 +1795,427 @@ pub fn extract_video_bytes(bytes: &[u8]) -> Option<&[u8]> {
     bytes.get(info.video_offset..end)
 }
 
+// ── vivo 双文件实况（JPG + 同目录同 stem MP4 + 私有尾 livephoto ID 配对）──────────────
+
+/// vivo 私有配对尾（JPEG EOI 之后 / MP4 真实结束之后的 `cameralbum!` 块 + JSON livephoto ID）
+/// 的扫描上限：实测约 435 字节，16 KiB 留足固件差异空间，同时不扫描超大未知尾部。
+const MAX_VIVO_TRAILER_BYTES: usize = 16 * 1024;
+/// 配对 JPEG 的大小上限（与 `live_prepare_static` 的源上限一致）。
+const MAX_VIVO_JPEG_BYTES: u64 = MAX_PREPARE_STATIC_BYTES;
+/// 配对 MP4 的大小上限：应用内播放追加视频段的上限（`MAX_VIDEO_BYTES`），超过也无法播放。
+const MAX_VIVO_MP4_BYTES: u64 = MAX_VIDEO_BYTES;
+/// 合成后整份文件的总大小上限：JPEG 与 MP4 各自 ≤64 MiB 时相加可能超限，而下游静态发送
+/// (`MAX_PREPARE_STATIC_BYTES`)、缩略图/预览源读取 (`MAX_THUMB_SOURCE_BYTES`) 与相册转换
+/// (`live_convert::MAX_CONVERT_BYTES`) 的上限都是 64 MiB；超限不合成，保持原 `unknown`。
+const MAX_VIVO_COMBINED_BYTES: u64 = MAX_PREPARE_STATIC_BYTES;
+const _: () = assert!(MAX_VIVO_COMBINED_BYTES <= MAX_THUMB_SOURCE_BYTES);
+const _: () = assert!(MAX_VIVO_COMBINED_BYTES <= crate::live_convert::MAX_CONVERT_BYTES as u64);
+
+/// `live_materialize_paired` 的结果：已合成并落盘的标准单文件实况（JPEG + MP4）暂存路径与大小。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LivePaired {
+    pub path: String,
+    pub size: u64,
+}
+
+/// 从 vivo 私有尾里取 JSON 字段 `"com.android.camera.livephoto":"<id>"` 的 ID。
+fn parse_vivo_livephoto_id(tail: &[u8]) -> Option<String> {
+    const KEY: &[u8] = b"\"com.android.camera.livephoto\"";
+    let at = find_ci(tail, KEY)?;
+    let skip_ws = |mut p: usize| -> usize {
+        while p < tail.len() && tail[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        p
+    };
+    let mut i = skip_ws(at.checked_add(KEY.len())?);
+    if tail.get(i) != Some(&b':') {
+        return None;
+    }
+    i = skip_ws(i + 1);
+    if tail.get(i) != Some(&b'"') {
+        return None;
+    }
+    let start = i + 1;
+    let mut end = start;
+    while end < tail.len() && tail[end] != b'"' {
+        let b = tail[end];
+        if !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return None;
+        }
+        end += 1;
+    }
+    if end >= tail.len() || end == start || end - start > 128 {
+        return None;
+    }
+    std::str::from_utf8(&tail[start..end]).ok().map(str::to_string)
+}
+
+fn vivo_tail_is_bounded(tail: &[u8]) -> bool {
+    !tail.is_empty() && tail.len() <= MAX_VIVO_TRAILER_BYTES
+}
+
+/// vivo 配对 JPEG 的尾：`cameralbum!` 配对块 + `live_photo` 声明 + JSON livephoto ID。
+fn vivo_jpeg_tail_id(tail: &[u8]) -> Option<String> {
+    if !vivo_tail_is_bounded(tail) || find_ci(tail, b"cameralbum!").is_none() {
+        return None;
+    }
+    if find_ci(tail, b"live_photo").is_none() {
+        return None;
+    }
+    parse_vivo_livephoto_id(tail)
+}
+
+/// vivo 原始 ID 字节匹配（无 JSON 时）：要求 ID 足够长（≥16；实测 28 字符）且出现位置前后
+/// 不是 `[A-Za-z0-9_-]`，避免短 ID / 更长 ID 子串误配。Kotlin 侧 `UriStaging.vivoRawIdMatches`
+/// 使用同一规则。
+fn vivo_raw_id_matches(tail: &[u8], id: &str) -> bool {
+    if id.len() < 16 {
+        return false;
+    }
+    let is_token = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let needle = id.as_bytes();
+    let mut from = 0usize;
+    while from + needle.len() <= tail.len() {
+        let Some(pos) = find_ci(&tail[from..], needle) else {
+            return false;
+        };
+        let start = from + pos;
+        let before_ok = start == 0 || !is_token(tail[start - 1]);
+        let after = start + needle.len();
+        let after_ok = after == tail.len() || !is_token(tail[after]);
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
+/// vivo 配对 MP4 的尾：必须带 `cameralbum!`；有 JSON ID 时要求相等，只有原始 ID 字节时按
+/// 精确 token 边界校验（见 `vivo_raw_id_matches`）。
+fn vivo_mp4_tail_matches(tail: &[u8], id: &str) -> bool {
+    if !vivo_tail_is_bounded(tail) || find_ci(tail, b"cameralbum!").is_none() {
+        return false;
+    }
+    match parse_vivo_livephoto_id(tail) {
+        Some(other) => other == id,
+        None => vivo_raw_id_matches(tail, id),
+    }
+}
+
+/// vivo 双文件 JPEG：完整解析到 EOI，EOI 后只有 vivo 私有配对尾 → 返回 `(EOI 结束偏移, ID)`。
+/// 普通 JPEG（无尾）、EOI 后追加 MP4（单文件实况）、其他厂商尾/垃圾尾一律 `None`。
+fn vivo_jpeg_parts(bytes: &[u8]) -> Option<(usize, String)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let meta = parse_jpeg(bytes)?;
+    if meta.end >= bytes.len() {
+        return None;
+    }
+    let id = vivo_jpeg_tail_id(&bytes[meta.end..])?;
+    Some((meta.end, id))
+}
+
+/// vivo 双文件 MP4：顺序走完顶层 MP4 盒子，后续字节必须是带同款 ID 的 vivo 私有尾；
+/// `[..end]` 必须通过严格 MP4 校验（`ftyp` + 视频轨 `moov` + 非空 `mdat`，无未知尾/无 `size=0`）。
+fn vivo_mp4_parts(bytes: &[u8], expected_id: &str) -> Option<usize> {
+    let mut pos = 0usize;
+    while pos + 8 <= bytes.len() {
+        let size32 = u32::from_be_bytes([
+            bytes[pos],
+            bytes[pos + 1],
+            bytes[pos + 2],
+            bytes[pos + 3],
+        ]);
+        let typ = &bytes[pos + 4..pos + 8];
+        if !known_mp4_box(typ) {
+            break;
+        }
+        let (header, size) = if size32 == 1 {
+            if pos + 16 > bytes.len() {
+                return None;
+            }
+            let s = u64::from_be_bytes([
+                bytes[pos + 8],
+                bytes[pos + 9],
+                bytes[pos + 10],
+                bytes[pos + 11],
+                bytes[pos + 12],
+                bytes[pos + 13],
+                bytes[pos + 14],
+                bytes[pos + 15],
+            ]);
+            (16usize, s)
+        } else if size32 == 0 {
+            // size=0 的盒子边界到文件末尾，无法与私有尾区分；严格校验也拒绝。
+            return None;
+        } else {
+            (8usize, size32 as u64)
+        };
+        if size < header as u64 {
+            return None;
+        }
+        let size_usize = usize::try_from(size).ok()?;
+        let end = pos.checked_add(size_usize)?;
+        if end > bytes.len() {
+            return None;
+        }
+        // 部分固件（如 vivo S18）把 `cameralbum!` 配对尾整个包进一个延伸到文件末尾的顶层
+        // `uuid` 盒里（size + "uuid" + 16B usertype `vivoMediaExtInfo` + payload），它不是
+        // MP4 本体而是带盒头的私有尾：只有「恰好到 EOF 且 tail-match」才剥掉，中间盒子不动。
+        if end == bytes.len() && vivo_mp4_tail_matches(&bytes[pos..], expected_id) {
+            break;
+        }
+        pos = end;
+    }
+    if pos == 0 || pos >= bytes.len() {
+        return None;
+    }
+    if !vivo_mp4_tail_matches(&bytes[pos..], expected_id) {
+        return None;
+    }
+    if mp4_len(&bytes[..pos], Mp4Mode::Strict) != Some(pos) {
+        return None;
+    }
+    Some(pos)
+}
+
+/// 只读普通文件（拒绝符号链接/目录/空文件/超限）；一次打开句柄取元数据与内容。
+fn read_bounded_regular(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let lmeta = std::fs::symlink_metadata(path).ok()?;
+    if !lmeta.file_type().is_file() || lmeta.len() == 0 || lmeta.len() > max {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > max {
+        return None;
+    }
+    let mut out = Vec::with_capacity(usize::try_from(meta.len()).ok()?);
+    file.take(max.saturating_add(1))
+        .read_to_end(&mut out)
+        .ok()?;
+    if out.is_empty() || out.len() as u64 > max {
+        return None;
+    }
+    Some(out)
+}
+
+/// 同目录、同 stem、扩展名 `.mp4`（大小写不敏感）的普通文件（跳过目录/符号链接）。
+fn vivo_sibling_video(jpg_path: &Path) -> Option<PathBuf> {
+    let stem = jpg_path.file_stem()?;
+    let parent = jpg_path.parent()?;
+    let mut ci_match: Option<PathBuf> = None;
+    for entry in std::fs::read_dir(parent).ok()?.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(ext) = path.extension() else {
+            continue;
+        };
+        if !ext.eq_ignore_ascii_case("mp4") {
+            continue;
+        }
+        let Some(estem) = path.file_stem() else {
+            continue;
+        };
+        if estem == stem {
+            return Some(path);
+        }
+        if ci_match.is_none() && estem.eq_ignore_ascii_case(stem) {
+            ci_match = Some(path);
+        }
+    }
+    ci_match
+}
+
+fn fnv1a64(parts: &[&[u8]]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for part in parts {
+        for &b in *part {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// 合成文件名的原图 stem 部分：只留 ASCII 安全字符（防路径穿越），限长 48；空则用 `live`。
+fn vivo_cache_stem(jpg_path: &Path) -> String {
+    let raw = jpg_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let safe: String = raw
+        .chars()
+        .take(48)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe = safe.trim_matches(|c: char| c == '.' || c == '_' || c == '-');
+    if safe.is_empty() {
+        "live".to_string()
+    } else {
+        safe.to_string()
+    }
+}
+
+fn mtime_nanos(meta: &std::fs::Metadata) -> u128 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+/// 配对合成本体（可指定输出目录，测试用）：`JPEG[..=EOI] + MP4[..真实结束]`，剥掉两边 vivo
+/// 私有尾，写进暂存目录（按源路径 + 大小/mtime 稳定命名，重复选择复用同一份）。
+fn materialize_vivo_pair_to(jpg_path: &Path, out_dir: &Path) -> Option<LivePaired> {
+    let jpg_lmeta = match std::fs::symlink_metadata(jpg_path) {
+        Ok(meta) => meta,
+        Err(_) => return None,
+    };
+    if !jpg_lmeta.file_type().is_file() || jpg_lmeta.len() == 0 || jpg_lmeta.len() > MAX_VIVO_JPEG_BYTES
+    {
+        return None;
+    }
+    // 兄弟 MP4 的存在与大小预检提前到整读之前：两边各自接近 64 MiB 时不要同时读进内存。
+    // 私有尾各 ≤16 KiB，粗估时留出余量；精确上限在剥掉两边尾之后校验。
+    let mp4_path = vivo_sibling_video(jpg_path)?;
+    let mp4_meta = match std::fs::symlink_metadata(&mp4_path) {
+        Ok(meta)
+            if meta.file_type().is_file()
+                && meta.len() > 0
+                && meta.len() <= MAX_VIVO_MP4_BYTES =>
+        {
+            meta
+        }
+        _ => return None,
+    };
+    let raw_cap = MAX_VIVO_COMBINED_BYTES.saturating_add(2 * MAX_VIVO_TRAILER_BYTES as u64);
+    if jpg_lmeta.len().saturating_add(mp4_meta.len()) > raw_cap {
+        return None;
+    }
+    let jpg = read_bounded_regular(jpg_path, MAX_VIVO_JPEG_BYTES)?;
+    // 现有单文件实况（Motion Photo / MPF / 追加 MP4 / 华为三星尾）走原管线，不在这里处理。
+    if inspect(&jpg).is_some() {
+        return None;
+    }
+    let (jpg_end, id) = vivo_jpeg_parts(&jpg)?;
+    if u64::try_from(jpg_end)
+        .ok()?
+        .saturating_add(mp4_meta.len())
+        > MAX_VIVO_COMBINED_BYTES.saturating_add(MAX_VIVO_TRAILER_BYTES as u64)
+    {
+        return None;
+    }
+    let mp4 = read_bounded_regular(&mp4_path, MAX_VIVO_MP4_BYTES)?;
+    let mp4_end = vivo_mp4_parts(&mp4, &id)?;
+    let total_len = u64::try_from(jpg_end)
+        .ok()
+        .and_then(|j| u64::try_from(mp4_end).ok().and_then(|m| j.checked_add(m)))?;
+    if total_len > MAX_VIVO_COMBINED_BYTES {
+        return None;
+    }
+    let capacity = usize::try_from(total_len).ok()?;
+    let mut combined = Vec::with_capacity(capacity);
+    combined.extend_from_slice(&jpg[..jpg_end]);
+    combined.extend_from_slice(&mp4[..mp4_end]);
+    let info = inspect(&combined)?;
+    if info.static_len != jpg_end || info.video_offset != jpg_end || info.video_len != mp4_end {
+        return None;
+    }
+
+    let path_bytes = jpg_path.to_string_lossy();
+    let jpg_len_s = jpg.len().to_string();
+    let mp4_len_s = mp4.len().to_string();
+    let jpg_mtime_s = mtime_nanos(&jpg_lmeta).to_string();
+    let mp4_mtime_s = mtime_nanos(&mp4_meta).to_string();
+    let hash = fnv1a64(&[
+        path_bytes.as_bytes(),
+        jpg_len_s.as_bytes(),
+        mp4_len_s.as_bytes(),
+        jpg_mtime_s.as_bytes(),
+        mp4_mtime_s.as_bytes(),
+    ]);
+    let name = format!("{}-live-{hash:016x}.jpg", vivo_cache_stem(jpg_path));
+    let target = out_dir.join(name);
+    let total = combined.len() as u64;
+    let mut existed_wrong_size = false;
+    if let Ok(meta) = std::fs::metadata(&target) {
+        if meta.is_file() && meta.len() == total {
+            return Some(LivePaired {
+                path: target.to_string_lossy().into_owned(),
+                size: total,
+            });
+        }
+        existed_wrong_size = true;
+    }
+    if std::fs::create_dir_all(out_dir).is_err() {
+        return None;
+    }
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_name = match target.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => return None,
+    };
+    let tmp = out_dir.join(format!(
+        ".{tmp_name}-{}-{seq}.tmp",
+        std::process::id(),
+    ));
+    if std::fs::write(&tmp, &combined).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    let mut renamed = std::fs::rename(&tmp, &target).is_ok();
+    if !renamed {
+        // Windows 上 rename 不覆盖已存在文件；目标存在但大小不符（旧半成品）时替换掉。
+        if existed_wrong_size && std::fs::remove_file(&target).is_ok() {
+            renamed = std::fs::rename(&tmp, &target).is_ok();
+        }
+    }
+    if !renamed {
+        let _ = std::fs::remove_file(&tmp);
+        // 并发写入：目标已由另一调用写完整（同源同内容）即视为复用。
+        match std::fs::metadata(&target) {
+            Ok(meta) if meta.is_file() && meta.len() == total => {}
+            Ok(_) | Err(_) => return None,
+        }
+    }
+    Some(LivePaired {
+        path: target.to_string_lossy().into_owned(),
+        size: total,
+    })
+}
+
+/// vivo 双文件实况（JPG + 同目录同 stem `.mp4`）→ 合成标准单文件 JPEG+MP4 暂存副本。
+///
+/// 只有 JPG 的 EOI 后带 vivo 私有配对尾（`cameralbum!` + `live_photo` JSON ID）、同目录存在
+/// 同 stem `.mp4`、MP4 通过严格校验且尾部 `cameralbum!`/livephoto ID 与 JPG 一致时才成功；
+/// 其余（普通图片/单文件实况/缺 mp4/ID 不一致/损坏/合成后总大小超过 64 MiB/符号链接/
+/// 写盘失败）一律 `None`。
+/// 合成文件剥掉两边的 vivo 私有尾（`JPEG[..=EOI] + MP4[..真实结束]`），落在
+/// `paste::paste_dir()` 暂存目录，文件名按源路径 + 大小/mtime 稳定哈希（重复选择复用同一份），
+/// 随既有 7 天龄限清理与离线队列/聊天记录引用保护回收。
+pub fn materialize_vivo_pair(jpg_path: &Path) -> Option<LivePaired> {
+    materialize_vivo_pair_to(jpg_path, &crate::paste::paste_dir())
+}
+
 /// 按替换表重写 `bytes[..end]`：删掉若干段、或把某段换成新字节，得到 SOI..EOI 的 JPEG。
 fn rewrite_jpeg(
     bytes: &[u8],
@@ -5361,5 +5782,412 @@ mod tests {
 
         // 第二次命中内存缓存，结果一致。
         assert_eq!(preview_data_url(&live_path).unwrap(), live_url);
+    }
+
+    /// vivo 双文件实况私有尾：JSON livephoto ID + `cameralbum!` 配对块（实测约 435 字节）。
+    fn vivo_trailer(id: &str) -> Vec<u8> {
+        let json = format!(
+            "{{\"com.android.camera.moduleid\":\"live_photo\",\"com.android.camera.livephoto\":\"{id}\",\"other\":1}}"
+        );
+        let mut out = json.into_bytes();
+        out.extend_from_slice(b"\x00\x00\x01qcameralbum!");
+        out.extend_from_slice(id.as_bytes());
+        out
+    }
+
+    /// 真机（vivo S18）形状的配对尾：整个 `cameralbum!` 尾包在顶层 `uuid` 盒里
+    /// （size + "uuid" + 16B usertype `vivoMediaExtInfo` + payload），盒子延伸到文件末尾。
+    fn vivo_uuid_tail(id: &str) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"vivoMediaExtInfo");
+        payload.extend_from_slice(b"vivo");
+        payload.extend_from_slice(&vivo_trailer(id));
+        let mut out = Vec::new();
+        out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        out.extend_from_slice(b"uuid");
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    /// 真机形状的 MP4 主体：ftyp(mp42) + moov + free + 64 位 largesize 的 mdat。
+    fn vivo_real_mp4_body() -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&16u32.to_be_bytes());
+        body.extend_from_slice(b"ftyp");
+        body.extend_from_slice(b"mp42");
+        body.extend_from_slice(&0u32.to_be_bytes());
+        body.extend_from_slice(&valid_moov());
+        body.extend_from_slice(&boxed(b"free", &[0u8; 9]));
+        let payload = [0x33u8; 64];
+        body.extend_from_slice(&1u32.to_be_bytes());
+        body.extend_from_slice(b"mdat");
+        body.extend_from_slice(&((16 + payload.len()) as u64).to_be_bytes());
+        body.extend_from_slice(&payload);
+        body
+    }
+
+    fn vivo_pair_fixture(id: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        let (jpeg, static_img) = jpeg_parts(EXIF, None);
+        let video = mp4(64);
+        let mut jpg_file = jpeg.clone();
+        jpg_file.extend_from_slice(&vivo_trailer(id));
+        let mut mp4_file = video.clone();
+        mp4_file.extend_from_slice(&vivo_trailer(id));
+        (jpg_file, mp4_file, static_img, video)
+    }
+
+    #[test]
+    fn vivo_paired_files_materialize_into_single_live_container() {
+        let dir = crate::test_support::TestDir::new("live_vivo_pair");
+        let out_dir = dir.join("out");
+        let (jpg_file, mp4_file, static_img, video) = vivo_pair_fixture("1798700052472f6f86b300000000");
+
+        // 原 JPG 的探测语义不变：EOI 后是非 MP4 私有尾 → unknown("unconfirmed_trailer")。
+        let original_probe = probe_bytes(&jpg_file);
+        assert_eq!(original_probe.state, LiveProbeState::Unknown);
+        assert_eq!(original_probe.reason, Some("unconfirmed_trailer"));
+
+        let jpg_path = dir.join("IMG_20261231_145412.jpg");
+        let mp4_path = dir.join("IMG_20261231_145412.mp4");
+        std::fs::write(&jpg_path, &jpg_file).unwrap();
+        std::fs::write(&mp4_path, &mp4_file).unwrap();
+
+        let paired = materialize_vivo_pair_to(&jpg_path, &out_dir)
+            .expect("vivo 配对双文件应合成标准单文件实况");
+        assert!(paired.path.contains("IMG_20261231_145412-live-"));
+        assert_eq!(paired.size, (static_img.len() + video.len()) as u64);
+        let combined = std::fs::read(&paired.path).unwrap();
+        let mut expected = static_img.clone();
+        expected.extend_from_slice(&video);
+        assert_eq!(combined, expected, "合成文件应为 JPEG[..=EOI] + 真实 MP4，不含 vivo 私有尾");
+
+        // 合成文件可走现有单文件 Live 管线：探测 live/appendedMp4、严格校验、静态主图、视频段。
+        let probe = probe_bytes(&combined);
+        assert_eq!(probe.state, LiveProbeState::Live);
+        assert_eq!(probe.kind, Some("appendedMp4"));
+        let info = inspect_strict(&combined).expect("合成文件应通过严格校验（剥掉 cameralbum 尾）");
+        assert_eq!(info.static_len, static_img.len());
+        assert_eq!(info.video_offset, static_img.len());
+        assert_eq!(info.video_len, video.len());
+        assert_eq!(extract_static_bytes(&combined).unwrap(), static_img);
+        assert_eq!(extract_video_bytes(&combined), Some(video.as_slice()));
+        let prepared = prepare_static_path(Path::new(&paired.path)).expect("应能生成静态主图");
+        assert!(prepared.source_live);
+        assert_eq!(prepared.bytes, static_img);
+
+        // 重复选择同一张：稳定复用同一路径，不堆积文件。
+        let again = materialize_vivo_pair_to(&jpg_path, &out_dir).expect("重复调用应复用");
+        assert_eq!(again.path, paired.path);
+        let files: Vec<_> = std::fs::read_dir(&out_dir).unwrap().flatten().collect();
+        assert_eq!(files.len(), 1, "同一源重复合成不应产生多份文件");
+    }
+
+    #[test]
+    fn vivo_pair_materializes_uuid_wrapped_trailer() {
+        // 真机（vivo S18）形状：MP4 顶层最后一个盒子是 `uuid`（`vivoMediaExtInfo` usertype），
+        // 里面包着 `cameralbum!` 配对尾并一直延伸到文件末尾；该盒子属于私有尾，必须剥掉。
+        let dir = crate::test_support::TestDir::new("live_vivo_uuid");
+        let out_dir = dir.join("out");
+        let id = "1798700052472f6f86b300000000";
+        let (jpeg, static_img) = jpeg_parts(EXIF, None);
+        let body = vivo_real_mp4_body();
+        let mut jpg_file = jpeg;
+        jpg_file.extend_from_slice(&vivo_trailer(id));
+        let mut mp4_file = body.clone();
+        mp4_file.extend_from_slice(&vivo_uuid_tail(id));
+
+        let jpg_path = dir.join("IMG_20261231_145412.jpg");
+        let mp4_path = dir.join("IMG_20261231_145412.mp4");
+        std::fs::write(&jpg_path, &jpg_file).unwrap();
+        std::fs::write(&mp4_path, &mp4_file).unwrap();
+
+        let paired = materialize_vivo_pair_to(&jpg_path, &out_dir)
+            .expect("uuid 盒包裹的 vivo 私有尾也应配对成功");
+        assert_eq!(paired.size, (static_img.len() + body.len()) as u64);
+        let combined = std::fs::read(&paired.path).unwrap();
+        let mut expected = static_img.clone();
+        expected.extend_from_slice(&body);
+        assert_eq!(combined, expected, "合成文件应剥掉 uuid 尾盒与 JPG 私有尾");
+        assert!(
+            combined.windows(b"cameralbum!".len()).all(|w| w != b"cameralbum!"),
+            "vivo 私有配对尾不得留在合成文件里"
+        );
+
+        let probe = probe_bytes(&combined);
+        assert_eq!(probe.state, LiveProbeState::Live);
+        assert_eq!(probe.kind, Some("appendedMp4"));
+        let info = inspect_strict(&combined).expect("合成文件应通过严格校验");
+        assert_eq!(info.static_len, static_img.len());
+        assert_eq!(info.video_offset, static_img.len());
+        assert_eq!(info.video_len, body.len());
+        assert_eq!(extract_static_bytes(&combined).unwrap(), static_img);
+        assert_eq!(extract_video_bytes(&combined), Some(body.as_slice()));
+        let prepared = prepare_static_path(Path::new(&paired.path)).expect("应能生成静态主图");
+        assert!(prepared.source_live);
+        assert_eq!(prepared.bytes, static_img);
+    }
+
+    #[test]
+    fn vivo_uuid_box_is_only_stripped_at_eof_with_matching_id() {
+        let dir = crate::test_support::TestDir::new("live_vivo_uuid_edge");
+        let id = "1798700052472f6f86b300000000";
+        let (jpeg, static_img) = jpeg_parts(EXIF, None);
+        let body = vivo_real_mp4_body();
+        let mut jpg_file = jpeg.clone();
+        jpg_file.extend_from_slice(&vivo_trailer(id));
+        let jpg_path = dir.join("edge.jpg");
+        std::fs::write(&jpg_path, &jpg_file).unwrap();
+
+        // 1) 中间（非 EOF）的 uuid 盒即使内容像 vivo 尾也不能被剥：后面还有 mdat 与裸尾，
+        //    合成结果必须保留这段 uuid 盒，真实视频段延伸到最后一个 mdat 结束。
+        let mid_uuid = vivo_uuid_tail(id);
+        let tail_mdat = boxed(b"mdat", &[0x44; 32]);
+        let mut mp4_mid = body.clone();
+        mp4_mid.extend_from_slice(&mid_uuid);
+        mp4_mid.extend_from_slice(&tail_mdat);
+        mp4_mid.extend_from_slice(&vivo_trailer(id));
+        std::fs::write(dir.join("edge.mp4"), &mp4_mid).unwrap();
+        let paired = materialize_vivo_pair_to(&jpg_path, &dir.join("out_mid"))
+            .expect("中间 uuid 盒不应影响配对");
+        let combined = std::fs::read(&paired.path).unwrap();
+        let mut expected = static_img.clone();
+        expected.extend_from_slice(&body);
+        expected.extend_from_slice(&mid_uuid);
+        expected.extend_from_slice(&tail_mdat);
+        assert_eq!(combined, expected, "中间的 uuid 盒属于 MP4 本体，不得剥离");
+        let info = inspect_strict(&combined).expect("保留中间 uuid 盒仍应通过严格校验");
+        assert_eq!(info.video_len, body.len() + mid_uuid.len() + tail_mdat.len());
+
+        // 2) EOF 的 uuid 尾里 livephoto ID 与 JPG 不一致：拒绝配对。
+        let mut mp4_wrong = body.clone();
+        mp4_wrong.extend_from_slice(&vivo_uuid_tail("9999000052472f6f86b300000000"));
+        let wrong_out = dir.join("out_wrong");
+        std::fs::write(dir.join("edge.mp4"), &mp4_wrong).unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_path, &wrong_out).is_none());
+        assert!(
+            !wrong_out.exists() || std::fs::read_dir(&wrong_out).unwrap().next().is_none(),
+            "ID 不一致时不得产出合成文件"
+        );
+
+        // 3) EOF 的普通 uuid 盒（不含 cameralbum! 配对尾）：不是 vivo 尾，拒绝配对。
+        let mut plain_uuid = body.clone();
+        let payload = b"XMP-metadata-not-a-vivo-trailer";
+        plain_uuid.extend_from_slice(&((8 + 16 + payload.len()) as u32).to_be_bytes());
+        plain_uuid.extend_from_slice(b"uuid");
+        plain_uuid.extend_from_slice(&[0xAB; 16]);
+        plain_uuid.extend_from_slice(payload);
+        std::fs::write(dir.join("edge.mp4"), &plain_uuid).unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_path, &dir.join("out_plain")).is_none());
+    }
+
+    #[test]
+    fn vivo_pair_rejects_mismatch_missing_corrupt_and_non_vivo_inputs() {
+        let dir = crate::test_support::TestDir::new("live_vivo_reject");
+        let out_dir = dir.join("out");
+        let (jpg_file, mp4_file, _, _) = vivo_pair_fixture("1798700052472f6f86b300000000");
+
+        let assert_no_output = |tag: &str| {
+            assert!(
+                !out_dir.exists() || std::fs::read_dir(&out_dir).unwrap().next().is_none(),
+                "{tag}：失败时不得产出合成文件"
+            );
+        };
+
+        // 1) livephoto ID 不一致。
+        let jpg_a = dir.join("pair_a.jpg");
+        std::fs::write(&jpg_a, &jpg_file).unwrap();
+        std::fs::write(
+            dir.join("pair_a.mp4"),
+            vivo_pair_fixture("9999000052472f6f86b300000000").1,
+        )
+        .unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_a, &out_dir).is_none());
+        assert_no_output("ID 不一致");
+
+        // 2) 缺兄弟 mp4。
+        let jpg_missing = dir.join("missing.jpg");
+        std::fs::write(&jpg_missing, &jpg_file).unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_missing, &out_dir).is_none());
+        assert_no_output("缺 mp4");
+
+        // 3) mp4 损坏：截断（盒子越界）与结构非法（moov 不完整）都不配对。
+        let jpg_corrupt = dir.join("corrupt.jpg");
+        std::fs::write(&jpg_corrupt, &jpg_file).unwrap();
+        let good_mp4_tail = {
+            let mut v = mp4(64);
+            v.extend_from_slice(&vivo_trailer("1798700052472f6f86b300000000"));
+            v
+        };
+        std::fs::write(dir.join("corrupt.mp4"), &good_mp4_tail[..good_mp4_tail.len() / 2]).unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_corrupt, &out_dir).is_none());
+        let mut bad_mp4 = Vec::new();
+        bad_mp4.extend_from_slice(&16u32.to_be_bytes());
+        bad_mp4.extend_from_slice(b"ftyp");
+        bad_mp4.extend_from_slice(b"isom");
+        bad_mp4.extend_from_slice(&0u32.to_be_bytes());
+        bad_mp4.extend_from_slice(&boxed(b"moov", &[0u8; 8]));
+        bad_mp4.extend_from_slice(&45u32.to_be_bytes());
+        bad_mp4.extend_from_slice(b"mdat");
+        bad_mp4.extend_from_slice(&[0x33; 37]);
+        bad_mp4.extend_from_slice(&vivo_trailer("1798700052472f6f86b300000000"));
+        std::fs::write(dir.join("corrupt.mp4"), &bad_mp4).unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_corrupt, &out_dir).is_none());
+        assert_no_output("mp4 损坏");
+
+        // 4) 普通 JPEG + 尾部垃圾（无 vivo 标记）：不配对。
+        let (plain_jpeg, _) = jpeg_parts(EXIF, None);
+        let jpg_garbage = dir.join("garbage.jpg");
+        let mut garbage = plain_jpeg.clone();
+        garbage.extend_from_slice(b"not a vivo trailer at all");
+        std::fs::write(&jpg_garbage, &garbage).unwrap();
+        std::fs::write(dir.join("garbage.mp4"), &mp4_file).unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_garbage, &out_dir).is_none());
+        assert_no_output("普通 JPEG 尾垃圾");
+
+        // 5) vivo 尾 JPG + 不带 vivo 尾的普通 MP4、以及单文件实况（追加 MP4 无 XMP）都不配对。
+        let jpg_no_mp4_tail = dir.join("plainmp4.jpg");
+        std::fs::write(&jpg_no_mp4_tail, &jpg_file).unwrap();
+        std::fs::write(dir.join("plainmp4.mp4"), mp4(64)).unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_no_mp4_tail, &out_dir).is_none());
+        let jpg_single = dir.join("single.jpg");
+        let mut single = plain_jpeg.clone();
+        single.extend_from_slice(&mp4(64));
+        std::fs::write(&jpg_single, &single).unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_single, &out_dir).is_none());
+        assert_no_output("非配对输入");
+
+        // 6) vivo 尾 JPG + 普通纯 JPEG（无尾）：不是配对。
+        let jpg_plain = dir.join("plain.jpg");
+        std::fs::write(&jpg_plain, &plain_jpeg).unwrap();
+        std::fs::write(dir.join("plain.mp4"), &mp4_file).unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_plain, &out_dir).is_none());
+        assert_no_output("普通 JPEG");
+
+        // 7) 扩展名大小写不敏感：`PAIR_UPPER.JPG` + `PAIR_UPPER.MP4` 也能配对。
+        let jpg_upper = dir.join("PAIR_UPPER.JPG");
+        std::fs::write(&jpg_upper, &jpg_file).unwrap();
+        std::fs::write(dir.join("PAIR_UPPER.MP4"), &mp4_file).unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_upper, &out_dir).is_some());
+    }
+
+    #[test]
+    fn vivo_raw_id_requires_token_boundary_and_min_length() {
+        let tail = |body: &[u8]| -> Vec<u8> {
+            let mut t = b"\x00\x00\x01qcameralbum!".to_vec();
+            t.extend_from_slice(body);
+            t
+        };
+        let id = "1798700052472f6f86b300000000";
+        // 短 ID（<16）即使完整出现也拒绝。
+        assert!(!vivo_mp4_tail_matches(&tail(b"abc123"), "abc123"));
+        // 更长 ID 的子串（前后都是 token 字符）拒绝。
+        let longer = format!("AA{id}BB");
+        assert!(!vivo_mp4_tail_matches(&tail(longer.as_bytes()), id));
+        // 前置下划线/连字符同样视为 token 延续，拒绝。
+        let prefixed = format!("_{id}");
+        assert!(!vivo_mp4_tail_matches(&tail(prefixed.as_bytes()), id));
+        // 精确 token 边界接受。
+        assert!(vivo_mp4_tail_matches(&tail(id.as_bytes()), id));
+    }
+
+    #[test]
+    fn vivo_tail_accepts_mp4_raw_id_without_json() {
+        let id = "1798700052472f6f86b300000000";
+        let (jpeg, _) = jpeg_parts(EXIF, None);
+        let mut jpg_file = jpeg;
+        jpg_file.extend_from_slice(&vivo_trailer(id));
+        let mut mp4_file = mp4(32);
+        // 有些固件在 MP4 尾只写 cameralbum! 配对块 + 原始 ID 字节，不重复 JSON。
+        mp4_file.extend_from_slice(b"\x00\x00\x01qcameralbum!");
+        mp4_file.extend_from_slice(id.as_bytes());
+        let dir = crate::test_support::TestDir::new("live_vivo_rawid");
+        let jpg_path = dir.join("raw.jpg");
+        std::fs::write(&jpg_path, &jpg_file).unwrap();
+        std::fs::write(dir.join("raw.mp4"), &mp4_file).unwrap();
+        let paired = materialize_vivo_pair_to(&jpg_path, &dir.join("out")).expect("原始 ID 尾也应配对");
+        let combined = std::fs::read(&paired.path).unwrap();
+        assert_eq!(probe_bytes(&combined).state, LiveProbeState::Live);
+    }
+
+    #[test]
+    fn vivo_pair_respects_combined_size_cap() {
+        let id = "1798700052472f6f86b300000000";
+        let (base_jpeg, _) = jpeg_parts(EXIF, None);
+        let base_mp4 = mp4(64);
+        let jpg_end = base_jpeg.len();
+        let mp4_end = base_mp4.len();
+        let cap = MAX_VIVO_COMBINED_BYTES as usize;
+        assert!(jpg_end + mp4_end < cap);
+
+        // 在 EOI 前插入熵数据（0x42 不含 0xFF，不触发 marker 扫描），把 JPG 撑到指定大小。
+        let make_jpg = |pad: usize| -> Vec<u8> {
+            let mut jpeg = Vec::with_capacity(jpg_end + pad + 256);
+            jpeg.extend_from_slice(&base_jpeg[..jpg_end - 2]);
+            jpeg.extend(std::iter::repeat(0x42).take(pad));
+            jpeg.extend_from_slice(&base_jpeg[jpg_end - 2..]);
+            jpeg.extend_from_slice(&vivo_trailer(id));
+            jpeg
+        };
+        let make_mp4 = || -> Vec<u8> {
+            let mut mp4_file = base_mp4.clone();
+            mp4_file.extend_from_slice(&vivo_trailer(id));
+            mp4_file
+        };
+
+        let dir = crate::test_support::TestDir::new("live_vivo_cap");
+        // 总大小恰好 64 MiB：允许合成，且合成结果就是 cap 字节。
+        let exact_pad = cap - jpg_end - mp4_end;
+        let jpg_exact = dir.join("exact.jpg");
+        std::fs::write(&jpg_exact, make_jpg(exact_pad)).unwrap();
+        std::fs::write(dir.join("exact.mp4"), make_mp4()).unwrap();
+        let paired = materialize_vivo_pair_to(&jpg_exact, &dir.join("out"))
+            .expect("总大小恰好等于上限应允许合成");
+        assert_eq!(paired.size, MAX_VIVO_COMBINED_BYTES);
+
+        // 超过上限 1 字节：拒绝合成且不产出文件（保持原 unknown 行为）。
+        let over_dir = dir.join("over");
+        let jpg_over = dir.join("over.jpg");
+        std::fs::write(&jpg_over, make_jpg(exact_pad + 1)).unwrap();
+        std::fs::write(dir.join("over.mp4"), make_mp4()).unwrap();
+        assert!(materialize_vivo_pair_to(&jpg_over, &over_dir).is_none());
+        assert!(
+            !over_dir.exists() || std::fs::read_dir(&over_dir).unwrap().next().is_none(),
+            "超过总大小上限时不得产出合成文件"
+        );
+    }
+
+    #[test]
+    fn vivo_pair_probe_live_but_strict_conversion_rejects_unconfirmed_mpf() {
+        // 主图带无法确认的 MPF（不是双项 JPEG+MP4 实况索引）：合成只做 Probe 级校验，
+        // 所以仍能配对并通过 live 探测/播放；但相册保存转换的严格前置条件会拒绝。
+        let id = "1798700052472f6f86b300000000";
+        let (plain, _) = jpeg_parts(EXIF, None);
+        let sos = plain
+            .windows(2)
+            .position(|w| w == [0xFF, 0xDA])
+            .expect("测试 JPEG 应含 SOS");
+        let mut jpeg = plain[..sos].to_vec();
+        jpeg.extend_from_slice(&segment(0xE2, b"MPF\0not-a-valid-mpf"));
+        jpeg.extend_from_slice(&plain[sos..]);
+        let mut jpg_file = jpeg;
+        jpg_file.extend_from_slice(&vivo_trailer(id));
+        let mut mp4_file = mp4(64);
+        mp4_file.extend_from_slice(&vivo_trailer(id));
+
+        let dir = crate::test_support::TestDir::new("live_vivo_mpf");
+        let jpg_path = dir.join("mpf.jpg");
+        std::fs::write(&jpg_path, &jpg_file).unwrap();
+        std::fs::write(dir.join("mpf.mp4"), &mp4_file).unwrap();
+        let paired = materialize_vivo_pair_to(&jpg_path, &dir.join("out"))
+            .expect("合成只做 Probe 级校验：未确认 MPF 不阻止配对");
+        let combined = std::fs::read(&paired.path).unwrap();
+        assert_eq!(probe_bytes(&combined).state, LiveProbeState::Live);
+        assert!(
+            inspect_strict(&combined).is_none(),
+            "未确认 MPF 应被严格校验拒绝"
+        );
+        let err = crate::live_convert::convert_bytes(&combined, crate::live_convert::Target::Google)
+            .expect_err("未确认 MPF 的源不应通过相册转换");
+        assert!(err.contains("MPF"), "错误应说明 MPF 原因：{err}");
     }
 }

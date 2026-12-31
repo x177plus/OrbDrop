@@ -1,9 +1,12 @@
 package com.x177plus.orbdrop
 
+import android.Manifest
 import android.app.Activity
 import android.net.Uri
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
@@ -32,24 +35,122 @@ class ResolveImageArgs {
   lateinit var uri: String
 }
 
-@TauriPlugin
+@TauriPlugin(
+  permissions = [
+    Permission(
+      strings = [
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VIDEO,
+      ],
+      alias = PAIRED_VIDEO_PERMISSION_ALIAS,
+    ),
+    Permission(
+      strings = [Manifest.permission.READ_EXTERNAL_STORAGE],
+      alias = PAIRED_VIDEO_PERMISSION_ALIAS_LEGACY,
+    ),
+  ]
+)
 class PasteImagePlugin(private val activity: Activity) : Plugin(activity) {
+
+  /** 权限申请期间挂起的粘贴结果：允许后对这张 vivo JPG 重试拷贝配对 MP4。 */
+  private class PendingPairedPaste(val invoke: Invoke, val result: JSObject, val srcUri: Uri, val jpg: File)
+
+  private var pendingPairedPaste: PendingPairedPaste? = null
+
+  /** 已由插件自己了结的 invoke id：迟到/重复的权限回调按它跳过，避免重复回包。 */
+  private var settledPasteInvokeId: Long = -1L
+
+  /** 以「先来后到」resolve 旧的挂起结果（若存在），保证旧 invoke 不会被遗弃。 */
+  private fun settlePendingPairedPaste() {
+    val old = pendingPairedPaste ?: return
+    pendingPairedPaste = null
+    settledPasteInvokeId = old.invoke.id
+    old.invoke.resolve(old.result)
+  }
 
   @Command
   fun resolveImage(invoke: Invoke) {
-    val args = invoke.parseArgs(ResolveImageArgs::class.java)
-    try {
-      // 回的是一个对象（`{path, size}`）而不是裸字符串：`Plugin.resolve` 收的就是 `JSObject?`，
-      // 塞一个 String 进去 Kotlin 直接编译不过（这一条是 android 构建当场抓出来的）。
-      // `size` 一并带回去：界面那条文件气泡要显示"多大"，而这一层是唯一知道的地方。
-      val file = copyToCache(args.uri.trim())
-      val out = JSObject()
-      out.put("path", file.absolutePath)
-      out.put("size", file.length())
-      invoke.resolve(out)
+    val args = try {
+      invoke.parseArgs(ResolveImageArgs::class.java)
     } catch (e: Exception) {
       invoke.reject(e.message ?: e.toString())
+      return
     }
+    val uri = args.uri.trim()
+    // `@Command` 在主线程执行；拷贝图片与配对的 vivo MP4 可能较大，放后台线程避免卡 UI
+    // （同 `PickFilePlugin.picked` 的取舍），完成后回主线程 resolve/reject。
+    Thread {
+      try {
+        // 回的是一个对象（`{path, size}`）而不是裸字符串：`Plugin.resolve` 收的就是 `JSObject?`，
+        // 塞一个 String 进去 Kotlin 直接编译不过（这一条是 android 构建当场抓出来的）。
+        // `size` 一并带回去：界面那条文件气泡要显示"多大"，而这一层是唯一知道的地方。
+        val file = copyToCache(uri)
+        val out = JSObject()
+        out.put("path", file.absolutePath)
+        out.put("size", file.length())
+        val needsPermission = UriStaging.needsPairedVideoPermission(activity, file)
+        if (needsPermission) {
+          // vivo 双文件实况：剪贴板给的是 vivo JPG 且尚无媒体读权限 → 主线程按需申请，
+          // 拒绝也照常 resolve 原结果；允许后在后台重拷配对 MP4 再 resolve。
+          val parsed = Uri.parse(uri)
+          activity.runOnUiThread {
+            val alias = pairedVideoPermissionAlias()
+            val old = pendingPairedPaste
+            pendingPairedPaste = PendingPairedPaste(invoke, out, parsed, file)
+            // 同一插件重入：先了结旧的挂起结果，不覆盖字段丢引用。
+            if (old != null) {
+              settledPasteInvokeId = old.invoke.id
+              old.invoke.resolve(old.result)
+            }
+            try {
+              requestPermissionForAlias(alias, invoke, "pairedVideoPermission")
+            } catch (_: Exception) {
+              if (pendingPairedPaste?.invoke?.id == invoke.id) {
+                pendingPairedPaste = null
+                invoke.resolve(out)
+              }
+            }
+          }
+        } else {
+          activity.runOnUiThread {
+            settlePendingPairedPaste()
+            invoke.resolve(out)
+          }
+        }
+      } catch (e: Exception) {
+        activity.runOnUiThread {
+          settlePendingPairedPaste()
+          invoke.reject(e.message ?: e.toString())
+        }
+      }
+    }.start()
+  }
+
+  /** 媒体读权限申请回调：允许则重试配对拷贝，拒绝/失败都继续 resolve 原粘贴结果。 */
+  @PermissionCallback
+  fun pairedVideoPermission(invoke: Invoke) {
+    if (invoke.id == settledPasteInvokeId) return
+    val pending = pendingPairedPaste
+    if (pending == null || pending.invoke.id != invoke.id) {
+      settledPasteInvokeId = invoke.id
+      invoke.reject(STALE_PENDING_MESSAGE)
+      return
+    }
+    pendingPairedPaste = null
+    settledPasteInvokeId = invoke.id
+    val canQuery = UriStaging.canQueryPairedVideos(activity)
+    if (!canQuery) {
+      invoke.resolve(pending.result)
+      return
+    }
+    Thread {
+      try {
+        UriStaging.copyPairedVivoVideo(activity, pending.srcUri, pending.jpg)
+      } catch (_: Exception) {
+        // 配对是尽力而为：不因失败挡住粘贴结果
+      }
+      activity.runOnUiThread { invoke.resolve(pending.result) }
+    }.start()
   }
 
   /** 把那串 URI 指的内容拷成 `cacheDir/paste/` 下的一份文件。 */
@@ -74,6 +175,9 @@ class PasteImagePlugin(private val activity: Activity) : Plugin(activity) {
       out.delete()
       throw IllegalArgumentException(activity.getString(R.string.paste_empty))
     }
+    // vivo 双文件实况：剪贴板/输入法给的是 JPG 的 content:// URI，尽力把同 stem 配对 MP4 也拷到
+    // 同目录（`<随机 stem>.mp4`），供 Rust 侧 `live_materialize_paired` 配对合成；失败静默跳过。
+    UriStaging.copyPairedVivoVideo(activity, parsed, out)
     return out
   }
 
