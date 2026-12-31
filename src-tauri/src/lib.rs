@@ -1824,6 +1824,17 @@ async fn start_http_server(state: State<'_, Arc<AppState>>) -> Result<u16, Strin
     server::ensure_server(arc_state).await
 }
 
+/// 界面回到前台时通知后端（移动端 `visibilitychange` / Android `MainActivity.onResume`）。
+///
+/// 与移动端窗口事件（`WindowEvent::Resumed` / `Focused(true)`）汇到同一个幂等入口：
+/// 立刻探活并唤醒记着长连接设备的拨号循环（见 `ws::resume_on_foreground`）。
+/// 重复触发由那里的防抖窗口合并，所以多条触发路径并存是安全的。
+#[cfg(mobile)]
+#[tauri::command]
+fn app_foreground(state: State<'_, Arc<AppState>>) {
+    ws::resume_on_foreground(state.inner());
+}
+
 // ---------------------------------------------------------------------------
 // 本机「在线 / 离线」（面板右上角状态框）
 // ---------------------------------------------------------------------------
@@ -6414,7 +6425,7 @@ pub fn run() {
     // （wry 的 `dispatch`）会 panic，而 release 档 `panic = "abort"` 是整个进程倒地 ——
     // 见 `notify::set_ui_alive`。这里只记账，判断在发通知那一步。
     #[cfg(mobile)]
-    let builder = builder.on_window_event(|_window, event| match event {
+    let builder = builder.on_window_event(|window, event| match event {
         tauri::WindowEvent::Destroyed => {
             notify::set_ui_alive(false);
             crate::clipboard_sync::set_mobile_foreground(false);
@@ -6427,6 +6438,11 @@ pub fn run() {
         tauri::WindowEvent::Resumed => {
             notify::set_ui_alive(true);
             crate::clipboard_sync::set_mobile_foreground(true);
+            // 回到前台：立刻探活并唤醒记着长连接设备的拨号循环（不等 5s 定时探活 /
+            // 15s 待命轮询）；`Resumed` 与 `Focused(true)` 可能前后脚到达，由内部防抖合并。
+            if let Some(state) = window.app_handle().try_state::<Arc<AppState>>() {
+                ws::resume_on_foreground(state.inner());
+            }
             // 回到前台：更新调度器按"距上次成功 ≥1 小时"决定要不要复查。
             if !config::measure_mode() {
                 update::wake();
@@ -6436,6 +6452,10 @@ pub fn run() {
             // 窗口拿到焦点说明界面确实在：补一次存活标记，防止 Activity 重建路径漏掉 Resumed。
             notify::set_ui_alive(true);
             crate::clipboard_sync::set_mobile_foreground(true);
+            // 与 Resumed / 前端可见性通知前后脚到达的情况由 `resume_on_foreground` 防抖去重。
+            if let Some(state) = window.app_handle().try_state::<Arc<AppState>>() {
+                ws::resume_on_foreground(state.inner());
+            }
         }
         _ => {}
     });
@@ -6465,6 +6485,8 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             add_share,
+            #[cfg(mobile)]
+            app_foreground,
             inbox::delete_inbox_entry,
             list_shares,
             remove_share,

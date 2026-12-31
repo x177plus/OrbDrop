@@ -92,6 +92,16 @@ export function getSettings(): Promise<AppSettings> {
   return invoke('get_settings');
 }
 
+/**
+ * 移动端界面回到前台时通知后端：立刻探活并唤醒记着长连接设备的拨号循环。
+ *
+ * 与原生窗口事件（`WindowEvent::Resumed` / `Focused(true)`）及 Android `MainActivity.onResume`
+ * 走同一个后端幂等入口（`ws::resume_on_foreground` 内部防抖），重复调用无副作用。
+ */
+export async function appForeground(): Promise<void> {
+  await invoke('app_foreground');
+}
+
 export function updateSettings(s: Partial<AppSettings> & { port: number; downloadDir: string; deviceSubdir: boolean; autoAcceptPaired: boolean; downloadMode: string; deviceName: string; language: string; autoStart: boolean; bcExePath: string; autoBroadcastNew: boolean; stickerSuggestEnabled?: boolean; groupRelay: boolean; allowRelay: boolean; relayMemory: boolean; transferWorkers: number; transferBlockMb: number; showOrb?: boolean }): Promise<AppSettings> {
   return invoke('update_settings', { req: s });
 }

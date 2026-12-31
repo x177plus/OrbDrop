@@ -2,16 +2,16 @@ pub mod events;
 pub mod session;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use parking_lot::Mutex;
 use rand::Rng;
 use serde::Serialize;
 use tauri::Emitter;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio::time::interval;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
@@ -106,12 +106,95 @@ pub enum StopReason {
     PeerRejected,
 }
 
+/// 一条出站拨号循环的任务句柄 + 它的唤醒信号。
+struct DialTask {
+    handle: tokio::task::JoinHandle<()>,
+    wake: Arc<DialWake>,
+}
+
+/// 单个对端的拨号唤醒信号：回前台 / 发消息要求"别等退避或待命睡眠，立刻重新评估"。
+///
+/// 等待侧先 `enable()` 订阅再检查 `requested`（见 [`wait_or_wake`]），所以既不会丢请求，
+/// 也不会用 `notify_one` 的许可留下"下一次睡眠空转"的假唤醒。
+struct DialWake {
+    requested: AtomicBool,
+    notify: Notify,
+}
+
+impl DialWake {
+    fn new() -> Self {
+        Self {
+            requested: AtomicBool::new(false),
+            notify: Notify::new(),
+        }
+    }
+
+    /// 记下"立刻重新评估"并叫醒正在等待的拨号循环（幂等：重复触发只算一次）。
+    fn request(&self) {
+        self.requested.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    /// 取走并清掉唤醒请求。
+    fn take(&self) -> bool {
+        self.requested.swap(false, Ordering::SeqCst)
+    }
+}
+
+/// 睡 `dur`，或者被 [`DialWake`] 提前叫醒。`true` = 被唤醒（调用方重置退避后立刻重新评估）。
+async fn wait_or_wake(wake: &DialWake, dur: Duration) -> bool {
+    let notified = wake.notify.notified();
+    tokio::pin!(notified);
+    // 先订阅再检查标志：请求若发生在 `enable` 之前，下面的 `take` 会看到；发生在之后，
+    // `notify_waiters` 会叫醒这个已注册的 future。
+    notified.as_mut().enable();
+    if wake.take() {
+        return true;
+    }
+    tokio::select! {
+        _ = tokio::time::sleep(dur) => false,
+        _ = &mut notified => true,
+    }
+}
+
+/// 拨号循环的退避与失败预算：抽出来是为了单测能直接钉住「唤醒后复位 / 离线进待命」。
+struct DialRetry {
+    /// 下一次失败后要睡的标称秒数（实际 sleep 会加 ±20% 抖动）。
+    backoff: u64,
+    /// 连续失败次数（连上即清零）：自动拨号据此从"退避重试"转入"待命"。
+    fails: u32,
+    /// 「转入待命」那句 info 只记一次，直到条件变化。
+    idle_logged: bool,
+}
+
+impl DialRetry {
+    fn new() -> Self {
+        Self {
+            backoff: 5,
+            fails: 0,
+            idle_logged: false,
+        }
+    }
+
+    /// 清零退避与连续失败（连上 / 被唤醒重新评估）：回到刚启动时的"立刻试一轮"。
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    /// 下一次退避的睡眠时长；用完把标称值翻倍（封顶 60s）。
+    fn next_backoff(&mut self) -> Duration {
+        let delay = jittered(self.backoff);
+        self.backoff = (self.backoff * 2).min(60);
+        delay
+    }
+}
+
 pub struct WsManager {
     /// Peer connections: peer_id → live sessions (usually one; two when both
     /// sides dial at the same instant — they must coexist, not fight).
     senders: Mutex<HashMap<String, Vec<Session>>>,
-    /// Task handles (for abort on unpair).
-    tasks: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
+    /// Task handles（for abort on unpair）+ 每个拨号循环的唤醒信号（回前台 / 发消息时用）。
+    tasks: Mutex<HashMap<String, DialTask>>,
     /// Peers the user disconnected by hand（「断开」）: their dial-loop reconnects
     /// are turned away (403) until the user hits 「连接」 here or the peer asks to
     /// connect with its own 「连接」. Without this the peer's retry a second later
@@ -124,6 +207,8 @@ pub struct WsManager {
     /// Why a peer currently has no link（[`LinkState`]）. Absent = 没有拨号意图
     /// （比如只有长连接记忆但对端从没连过、或被解除配对清过）——界面什么都不用说。
     links: Mutex<HashMap<String, LinkState>>,
+    /// 上一次「回到前台」真正执行恢复的时刻（[`FOREGROUND_RESUME_DEBOUNCE`] 防抖窗口）。
+    foreground_resume_at: Mutex<Option<Instant>>,
     next_gen: AtomicU64,
 }
 
@@ -134,6 +219,7 @@ impl WsManager {
             tasks: Mutex::new(HashMap::new()),
             paused: Mutex::new(HashSet::new()),
             links: Mutex::new(HashMap::new()),
+            foreground_resume_at: Mutex::new(None),
             next_gen: AtomicU64::new(1),
         }
     }
@@ -175,7 +261,76 @@ impl WsManager {
         self.tasks
             .lock()
             .get(peer_id)
-            .is_some_and(|h| !h.is_finished())
+            .is_some_and(|t| !t.handle.is_finished())
+    }
+
+    /// 叫醒这台设备正在退避 / 待命的拨号循环（只置唤醒信号，不打断正在进行的连接尝试）。
+    ///
+    /// 返回 false = 没有存活的拨号循环（调用方自行决定是否按 auto 语义重拨）。
+    fn wake_dial(&self, peer_id: &str) -> bool {
+        let wake = {
+            let mut tasks = self.tasks.lock();
+            match tasks.get(peer_id) {
+                Some(t) if !t.handle.is_finished() => Some(Arc::clone(&t.wake)),
+                Some(_) => {
+                    tasks.remove(peer_id);
+                    None
+                }
+                None => None,
+            }
+        };
+        if let Some(wake) = wake {
+            wake.request();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 唤醒决策用的链路快照：`(当前链路状态, 是否有存活拨号循环)`。
+    ///
+    /// 两把锁按 `tasks → links` 的顺序一次取齐（与 `drop_all` 一致）：拨号循环总是
+    /// 先写 `links` 再返回，任务结束在这之后，所以看到「任务已结束」时这里一定读得到
+    /// 它最后写下的状态（尤其是 `Stopped`）。分开读会得到「没停手 + 没循环」的假快照，
+    /// 进而按 `Restart` 覆盖掉刚写下的停手理由。
+    fn wake_snapshot(&self, peer_id: &str) -> (Option<LinkState>, bool) {
+        let tasks = self.tasks.lock();
+        let links = self.links.lock();
+        let has_dial_task = tasks
+            .get(peer_id)
+            .is_some_and(|t| !t.handle.is_finished());
+        (links.get(peer_id).copied(), has_dial_task)
+    }
+
+    /// 自动拨号（`manual=false`）落地时的原子闸门：同一把 `links` 锁内确认这台设备
+    /// **不是** `Stopped`，是则写入 `Retrying` 并返回 `true`；已是 `Stopped` 则原样
+    /// 保留停手理由并返回 `false`。
+    ///
+    /// 不能交给调用方"先读后写"：`wake_policy` 判定（未停手）与 `dial_now` 落地之间，
+    /// 拨号循环可能刚收到 401/403 写下 `Stopped`（`TokenRejected` / `IdentityChanged` /
+    /// `PeerDisconnected` / `PeerRejected` 都不会设 `paused`），先读后写会把它覆盖成
+    /// `Retrying` 再拨一轮。
+    pub fn claim_auto_dial(&self, peer_id: &str) -> bool {
+        let mut links = self.links.lock();
+        if matches!(links.get(peer_id), Some(LinkState::Stopped { .. })) {
+            return false;
+        }
+        links.insert(peer_id.to_string(), LinkState::Retrying);
+        true
+    }
+
+    /// 「回到前台」恢复动作的防抖闸门（幂等）：窗口内的重复触发返回 false。
+    ///
+    /// `Resumed` 与 `Focused(true)` 在 Activity 回前台时几乎同时到达；前端的
+    /// `visibilitychange` 与 `MainActivity.onResume` 也可能各补一枪。只认真实时间
+    /// （`Instant`），窗口取 [`FOREGROUND_RESUME_DEBOUNCE`]。
+    pub fn claim_foreground_resume(&self, now: Instant) -> bool {
+        let mut last = self.foreground_resume_at.lock();
+        if !foreground_resume_due(*last, now) {
+            return false;
+        }
+        *last = Some(now);
+        true
     }
 
     /// Send an event to a connected peer; returns false if not connected.
@@ -279,23 +434,30 @@ impl WsManager {
         }
     }
 
-    pub fn register_task(&self, peer_id: &str, handle: tokio::task::JoinHandle<()>) {
-        self.tasks.lock().insert(peer_id.to_string(), handle);
+    fn register_task(
+        &self,
+        peer_id: &str,
+        handle: tokio::task::JoinHandle<()>,
+        wake: Arc<DialWake>,
+    ) {
+        self.tasks
+            .lock()
+            .insert(peer_id.to_string(), DialTask { handle, wake });
     }
 
     /// Kill the live session and the dial loop for a peer, keeping the pause flag.
     fn teardown(&self, peer_id: &str) {
         self.senders.lock().remove(peer_id);
-        if let Some(h) = self.tasks.lock().remove(peer_id) {
-            h.abort();
+        if let Some(t) = self.tasks.lock().remove(peer_id) {
+            t.handle.abort();
         }
     }
 
     /// 掐掉正在跑的拨号循环（保留暂停标记）。手动「连接」要立刻发起一次新拨号，
     /// 不能干等一个还在指数退避里打转（或正被对端拒绝）的旧循环。
     pub fn abort_dial(&self, peer_id: &str) {
-        if let Some(h) = self.tasks.lock().remove(peer_id) {
-            h.abort();
+        if let Some(t) = self.tasks.lock().remove(peer_id) {
+            t.handle.abort();
         }
     }
 
@@ -456,36 +618,199 @@ pub fn restore_link(state: &Arc<AppState>, peer_id: &str) {
 /// 「对端重新出现在网上」这个**证据**触发一次接回（探活离线→在线、mDNS 重新发现）。
 ///
 /// 待命状态（`LinkState::Waiting`）最短也要等一次 `IDLE_POLL` 才醒；由这个事实直接
-/// 触发，接回是秒级的。只对"记着这次长连接"的设备动手，也不会打扰已经在跑的循环。
+/// 触发，接回是秒级的。只对"记着这次长连接"的设备动手；已经在跑的循环（退避 / 待命）
+/// 由 [`wake_remembered_peer`] 直接唤醒并清零退避，不再被 `has_dial_task` 挡在门外干等。
 pub fn redial_if_remembered(state: &Arc<AppState>, peer_id: &str) {
-    if state.is_blocked(peer_id) {
-        return;
+    wake_remembered_peer(state, peer_id, "peer back online");
+}
+
+/// 「回到前台」恢复动作的防抖窗口：回前台时 `Resumed` / `Focused(true)` / 前端可见性 /
+/// 原生 `onResume` 几条路可能连着来，窗口内只执行一次。
+const FOREGROUND_RESUME_DEBOUNCE: Duration = Duration::from_millis(800);
+
+/// [`WsManager::claim_foreground_resume`] 的纯判据：距上次执行不足防抖窗口就不执行。
+fn foreground_resume_due(last: Option<Instant>, now: Instant) -> bool {
+    match last {
+        Some(t) => now.saturating_duration_since(t) >= FOREGROUND_RESUME_DEBOUNCE,
+        None => true,
     }
-    if state.ws.is_paused(peer_id)
-        || state.ws.has_connection(peer_id)
-        || state.ws.has_dial_task(peer_id)
+}
+
+/// 回前台 / 发消息这类外部信号对一台设备的处置（纯策略，边界见单测）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WakeAction {
+    /// 不打扰：已连接 / 被拉黑 / 未配对 / 未记着长连接 / 已暂停 / 明确停手。
+    Skip,
+    /// 已有拨号循环（退避或待命）：唤醒它并清零退避/失败计数，立刻重新评估。
+    WakeLoop,
+    /// 记着长连接但此刻没有存活的拨号循环（冷启动 / 循环已退出）：按 auto 语义重拨。
+    Restart,
+}
+
+/// [`wake_policy`] 的输入快照（都是调用当下的事实，不做隐式放行）。
+struct WakeInput {
+    blocked: bool,
+    paired: bool,
+    /// `auto_connect`：这台设备"记着这次长连接"。
+    remembered: bool,
+    /// 用户点过「断开」（`PeerDevice::paused` 的内存镜像）。
+    paused: bool,
+    connected: bool,
+    /// 明确停手（`LinkState::Stopped`：对端点过「断开」/ token 失效 / 指纹变了 / 本机断开）。
+    stopped: bool,
+    has_dial_task: bool,
+}
+
+/// 回前台 / 发消息要"立刻重新评估长连接"时的纯策略。
+///
+/// 只对「记着长连接（`auto_connect`）且已配对」的设备动手；任何停手理由都不绕过：
+/// 被拉黑、用户「断开」暂停、对端明确拒绝/需重新配对（`Stopped`）、已经连着的一律跳过。
+/// 有存活的循环就唤醒（重置退避），没有才新起一条（`auto=true`，不带 manual=1）。
+fn wake_policy(input: &WakeInput) -> WakeAction {
+    if input.blocked
+        || !input.paired
+        || !input.remembered
+        || input.paused
+        || input.connected
+        || input.stopped
     {
-        return;
+        return WakeAction::Skip;
     }
-    // 先把配置快照取完、放锁，再问关系（`is_paired` 会锁 peers / 读凭据缓存，
-    // 与 config 锁不交叉）。「关系」以凭据库为准：行的配对标记被写丢时，
-    // 这条记忆照样能把链路接回来。
+    if input.has_dial_task {
+        WakeAction::WakeLoop
+    } else {
+        WakeAction::Restart
+    }
+}
+
+/// 对一台"记着长连接"的设备重新评估并立刻恢复链路（回前台 / 发消息 / 对端上线共用）。
+///
+/// 只按 `auto=true` 语义唤醒或重拨，不绕过任何停手理由。`trigger` 只用于日志。
+fn wake_remembered_peer(state: &Arc<AppState>, peer_id: &str, trigger: &str) -> WakeAction {
+    if !state.is_online() || crate::config::measure_mode() {
+        return WakeAction::Skip;
+    }
+    // 先取配置快照并放锁，再问关系（`is_paired` 会锁 peers / 读凭据缓存，锁不交叉）。
+    // 「关系」以凭据库为准：行的配对标记被写丢时，这条记忆照样能把链路接回来。
     let remembered = state
         .config
         .lock()
         .peers
         .iter()
         .any(|p| p.id == peer_id && p.auto_connect);
-    if !remembered || !state.is_paired(peer_id) {
+    // 同一拍取齐「是否停手」与「是否有存活拨号循环」：分开读会得出「没停手 + 没循环」
+    // 的假快照（循环恰在两次读之间因 401/403 退出并写下 `Stopped`），绕过错过的停手理由。
+    let (link_state, has_dial_task) = state.ws.wake_snapshot(peer_id);
+    // 判定快照存下来给 `WakeLoop` 的兜底分支复用（不再二次读 `link_state`）。
+    let stopped = matches!(link_state, Some(LinkState::Stopped { .. }));
+    let action = wake_policy(&WakeInput {
+        blocked: state.is_blocked(peer_id),
+        paired: state.is_paired(peer_id),
+        remembered,
+        paused: state.ws.is_paused(peer_id),
+        connected: state.ws.has_connection(peer_id),
+        stopped,
+        has_dial_task,
+    });
+    match action {
+        WakeAction::Skip => {}
+        WakeAction::WakeLoop => wake_loop(state, peer_id, trigger, stopped),
+        WakeAction::Restart => {
+            info!(%peer_id, trigger, "re-dialing remembered long connection now");
+            dial_now(state, peer_id, false, true);
+        }
+    }
+    action
+}
+
+/// `WakeLoop` 的落地：唤醒存活循环（清零退避/失败计数）；循环恰在判定与落地之间
+/// 退出时，仅当**判定快照**不是 `Stopped` 才按 auto 语义重拨一次（不再二次读
+/// `link_state`）。判定之后循环若因 401/403 写下 `Stopped`，`dial_now` 的自动闸门
+/// （`claim_auto_dial`）会原子拦住并保留停手理由，不会绕过它。
+fn wake_loop(state: &Arc<AppState>, peer_id: &str, trigger: &str, stopped_snapshot: bool) {
+    if state.ws.wake_dial(peer_id) {
+        info!(
+            %peer_id,
+            trigger,
+            "waking outbound link now (backoff and failure budget reset)"
+        );
+    } else if !stopped_snapshot {
+        // 竞态：判定时循环还在，落地时刚结束 —— 按 auto 语义重拨一次。
+        info!(%peer_id, trigger, "dial loop ended before wake; re-dialing now");
+        dial_now(state, peer_id, false, true);
+    }
+}
+
+/// 回前台：对所有"记着长连接"的已配对设备逐个重新评估（返回实际动作的数量，供日志）。
+fn wake_remembered_links(state: &Arc<AppState>, trigger: &str) -> usize {
+    // 先抄出候选并放掉 config 锁；关系/暂停/拉黑等判据在 helper 里逐台看。
+    let remembered: Vec<String> = state
+        .config
+        .lock()
+        .peers
+        .iter()
+        .filter(|p| p.auto_connect)
+        .map(|p| p.id.clone())
+        .collect();
+    let mut acted = 0usize;
+    for peer_id in remembered {
+        if wake_remembered_peer(state, &peer_id, trigger) != WakeAction::Skip {
+            acted += 1;
+        }
+    }
+    acted
+}
+
+/// 应用回到前台：立刻唤醒"记着长连接"的已配对设备 + 立刻跑一拍探活。
+///
+/// 移动端由 `WindowEvent::Resumed`、`WindowEvent::Focused(true)`、Android
+/// `MainActivity.onResume`（经界面 `window.__orbdropForeground`）与前端 `visibilitychange`
+/// 共同触发（见 `lib.rs` 的移动端窗口事件与 `app_foreground` 命令）。幂等且防抖：
+/// `Resumed` 与 `Focused(true)` 在回前台时往往前后脚到达，防抖窗口内的重复触发只执行一次。
+/// 真正的工作放在后台任务里，不阻塞窗口事件线程：
+///
+/// 1. 唤醒记忆中的拨号循环（清零退避/失败计数，`Waiting` 不必等 `IDLE_POLL`；已连接 /
+///    暂停 / 停手 / 未配对 / 被拉黑跳过）。对端真离线时循环仍按 `AUTO_RETRY_ATTEMPTS`
+///    试一轮后回到 `Waiting`，不会形成忙循环。
+/// 2. 立刻跑一拍探活（不等 5s 定时器）刷新 `peer.online`；探测看到重新上线的设备会再经
+///    `redial_if_remembered` 唤醒待命循环。
+pub fn resume_on_foreground(state: &Arc<AppState>) {
+    if !state.is_online() || crate::config::measure_mode() {
+        debug!("app foregrounded: offline or measure mode, skip link recovery");
         return;
     }
-    info!(%peer_id, "peer is back online, re-arming the long connection");
-    dial_now(state, peer_id, false, true);
+    if !state.ws.claim_foreground_resume(Instant::now()) {
+        debug!("app foregrounded: duplicate trigger within debounce window ignored");
+        return;
+    }
+    let st = Arc::clone(state);
+    crate::task::spawn("foreground resume", async move {
+        let woken = wake_remembered_links(&st, "app foreground");
+        info!(
+            woken,
+            "app foregrounded: waking remembered long connections, probing peers now"
+        );
+        crate::state::probe_peers_once(&st).await;
+    });
+}
+
+/// 用户发消息时（长连接不在 / HTTP 兜底失败排队 / 界面停在「重连中」）对这台设备立刻唤醒
+/// 长连接；语义与回前台完全一致，只针对这一台。
+///
+/// **只动记着长连接的已配对设备**：没建立过长连接意图（`auto_connect=false`）的设备不因发
+/// 消息被强制拨号；已连接 / 被拉黑 / 已暂停 / 明确停手的一律跳过。
+pub fn wake_link_on_send(state: &Arc<AppState>, peer_id: &str) {
+    wake_remembered_peer(state, peer_id, "send message");
 }
 
 /// 一次拨号。`manual` / `auto` 见上面几个公开入口。
 fn dial_now(state: &Arc<AppState>, peer_id: &str, manual: bool, auto: bool) {
     if state.is_blocked(peer_id) {
+        return;
+    }
+    // 「断开」是本机明确意图：自动路径（manual=false）不得绕过它。手动「连接」在
+    // `connect_peer` 里已经先 `ws.resume` 撤销暂停，这里只给自动路径兜底。
+    if !manual && state.ws.is_paused(peer_id) {
         return;
     }
     // 行存在、且关系成立（行上的标记或凭据库任一）。只信行标记会让"标记被写丢"
@@ -499,7 +824,16 @@ fn dial_now(state: &Arc<AppState>, peer_id: &str, manual: bool, auto: bool) {
     // 一个设备一条链路：先掐掉可能还在退避里打转的旧循环，免得两条循环互踩。
     state.ws.abort_dial(peer_id);
     // 上一次的"停手理由"到此失效：用户点「连接」、对端上线、重启恢复都算重新开始。
-    state.ws.set_link_state(peer_id, LinkState::Retrying);
+    // 自动路径（manual=false）不得覆盖 `Stopped`：判定与落地之间循环可能刚收到
+    // 401/403 写下停手理由（这些原因不设 `paused`），所以「不是 Stopped + 置 Retrying」
+    // 必须在 `links` 锁内原子完成（`claim_auto_dial`）。手动「连接」是用户的明确指令，
+    // 照旧无条件清掉停手理由。
+    if manual {
+        state.ws.set_link_state(peer_id, LinkState::Retrying);
+    } else if !state.ws.claim_auto_dial(peer_id) {
+        info!(%peer_id, "auto dial skipped: link is stopped, keeping the stop reason");
+        return;
+    }
     // 理由变了要当场告诉界面（`set_link_state` 自己不广播），否则上一次那枚「需配对」/
     // 「已停止」会一直赖在设备行上，看起来像"点了连接没反应"。
     state.emit_devices_changed();
@@ -560,16 +894,19 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
 
     let state_reg = state.clone();
     let pid_for_register = peer_id.clone();
+    let wake = Arc::new(DialWake::new());
+    let loop_wake = Arc::clone(&wake);
     let body = async move {
-        let mut backoff = 5u64;
-        // 连续失败次数（连上即清零）：自动拨号据此从"退避重试"转入"待命"。
-        let mut fails = 0u32;
-        let mut idle_logged = false;
+        let mut retry = DialRetry::new();
         // manual=1 只搭第一次尝试：它是给老版本对端的兼容信号（新版本靠 `/link/request`
         // 的确认撤销暂停），不能让自动重试一直带着它。
         let mut manual_pending = manual;
 
         loop {
+            // 被回前台 / 发消息唤醒：退避与失败计数清零，未连上的立刻重新评估。
+            if loop_wake.take() {
+                retry.reset();
+            }
             // 已经有一条链接就不要重复拨号（对端点「连接」拨上来、或双方同时拨）。
             // 两条链接各自持有 socket，重复拨号会让它们互相踩，界面就会"连-断"狂闪。
             if state.is_blocked(&peer_id) {
@@ -578,7 +915,9 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
                 return;
             }
             if state.ws.has_connection(&peer_id) {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                if wait_or_wake(&loop_wake, Duration::from_secs(1)).await {
+                    retry.reset();
+                }
                 continue;
             }
             // Address and pairing are re-read every attempt: the address arrives
@@ -597,24 +936,29 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
                 // Not discoverable yet — wait for the address without burning
                 // the backoff (a doomed dial would just delay the real one).
                 state.ws.set_link_state(&peer_id, LinkState::Waiting);
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                if wait_or_wake(&loop_wake, Duration::from_secs(2)).await {
+                    retry.reset();
+                }
                 continue;
             }
             // 自动拨号的待命闸门：够 AUTO_RETRY_ATTEMPTS 次失败、且对端此刻不算在线
             // （探活失败 / 没被 mDNS 发现），就别再发 TCP 了 —— 每次都要等满超时
             // （Windows 上是 10060）再报一行 warn，对端一开机它自己会拨过来，或者
             // 探活/mDNS 一看到它就放行下一轮。
-            if !should_dial(auto, fails, peer.online) {
-                if !idle_logged {
+            if !should_dial(auto, retry.fails, peer.online) {
+                if !retry.idle_logged {
                     info!(
                         %peer_id,
-                        attempts = fails,
+                        attempts = retry.fails,
                         "自动拨号转入待命：对端未上线，等它出现在网上（或用户点「连接」）"
                     );
-                    idle_logged = true;
+                    retry.idle_logged = true;
                 }
                 state.ws.set_link_state(&peer_id, LinkState::Waiting);
-                tokio::time::sleep(IDLE_POLL).await;
+                // 待命睡眠可被唤醒提前打断：回前台 / 发消息 / 对端上线都不必干等 IDLE_POLL。
+                if wait_or_wake(&loop_wake, IDLE_POLL).await {
+                    retry.reset();
+                }
                 continue;
             }
 
@@ -637,15 +981,21 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
                     return;
                 }
                 Err(e) => {
-                    fails += 1;
-                    if fails <= AUTO_RETRY_ATTEMPTS {
-                        warn!(%peer_id, "credential store read failed: {e}, retry {backoff}s");
+                    retry.fails += 1;
+                    if retry.fails <= AUTO_RETRY_ATTEMPTS {
+                        warn!(
+                            %peer_id,
+                            "credential store read failed: {e}, retry {}s",
+                            retry.backoff
+                        );
                     } else {
                         debug!(%peer_id, "credential store read failed: {e}");
                     }
                     state.ws.set_link_state(&peer_id, LinkState::Retrying);
-                    tokio::time::sleep(jittered(backoff)).await;
-                    backoff = (backoff * 2).min(60);
+                    let delay = retry.next_backoff();
+                    if wait_or_wake(&loop_wake, delay).await {
+                        retry.reset();
+                    }
                     continue;
                 }
             };
@@ -690,10 +1040,10 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
                     // 这一次写入同时清掉「断开」的暂停（`LinkIntent` 是同一个意图的两面）。
                     state.set_link_intent(&peer_id, LinkIntent::Wanted);
                     state.ws.set_link_state(&peer_id, LinkState::Connected);
-                    backoff = 5;
-                    // 连上了就把失败计数清零：下次掉线重新享受完整的退避+重试预算。
-                    fails = 0;
-                    idle_logged = false;
+                    // 连上了就把退避/失败计数清零：下次掉线重新享受完整的退避+重试预算。
+                    // 连接尝试期间可能积下的唤醒请求也一并吃掉（已连上就是目标状态）。
+                    retry.reset();
+                    let _ = loop_wake.take();
 
                     let (mut write, mut read) = ws_stream.split();
                     // 队列**有界**：对端不读时（写卡在下面的 `select!` 臂里、`rx` 没人 poll）
@@ -801,17 +1151,23 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
                         state.emit_devices_changed();
                         return;
                     }
-                    fails += 1;
-                    if auto && fails > AUTO_RETRY_ATTEMPTS {
+                    retry.fails += 1;
+                    if auto && retry.fails > AUTO_RETRY_ATTEMPTS {
                         // 待命期间的偶发尝试（对端被探活看到在线，但链路仍连不上）：
                         // 一分钟一次，别再往日志里灌 warn。
                         debug!(%peer_id, "connect failed: {e}");
                     } else {
-                        warn!(%peer_id, "connect failed: {e}, retry {backoff}s");
+                        warn!(
+                            %peer_id,
+                            "connect failed: {e}, retry {}s",
+                            retry.backoff
+                        );
                     }
                     state.ws.set_link_state(&peer_id, LinkState::Retrying);
-                    tokio::time::sleep(jittered(backoff)).await;
-                    backoff = (backoff * 2).min(60);
+                    let delay = retry.next_backoff();
+                    if wait_or_wake(&loop_wake, delay).await {
+                        retry.reset();
+                    }
                 }
             }
         }
@@ -821,7 +1177,9 @@ fn spawn_outbound_link(state: Arc<AppState>, peer_id: String, manual: bool, auto
     // 全局运行时，所以这里不再有"起不来"的分支。
     let handle = crate::task::spawn("outbound ws link", body);
     // peer_id was moved into the async block; register via the pre-cloned id.
-    state_reg.ws.register_task(&pid_for_register, handle);
+    state_reg
+        .ws
+        .register_task(&pid_for_register, handle, wake);
 }
 
 #[cfg(test)]
@@ -994,5 +1352,319 @@ mod tests {
             "掐线 = 注销这条会话（调用方据此退回 HTTP）"
         );
         assert_eq!(rx.len(), EVENT_QUEUE_CAPACITY, "队列自己不再长");
+    }
+
+    fn base_wake_input() -> WakeInput {
+        WakeInput {
+            blocked: false,
+            paired: true,
+            remembered: true,
+            paused: false,
+            connected: false,
+            stopped: false,
+            has_dial_task: true,
+        }
+    }
+
+    /// 回前台 / 发消息的唤醒边界：只动记着长连接且已配对的设备；已连接、暂停、停手、
+    /// 拉黑、未配对、没有长连接意图的一律不打扰；有循环就唤醒，没有才重拨。
+    #[test]
+    fn wake_policy_targets_only_remembered_paired_idle_links() {
+        assert_eq!(wake_policy(&base_wake_input()), WakeAction::WakeLoop);
+        assert_eq!(
+            wake_policy(&WakeInput {
+                has_dial_task: false,
+                ..base_wake_input()
+            }),
+            WakeAction::Restart
+        );
+
+        let skipped = [
+            ("被拉黑", WakeInput { blocked: true, ..base_wake_input() }),
+            ("未配对", WakeInput { paired: false, ..base_wake_input() }),
+            (
+                "没记着长连接",
+                WakeInput { remembered: false, ..base_wake_input() },
+            ),
+            ("用户点过「断开」", WakeInput { paused: true, ..base_wake_input() }),
+            ("已经连着", WakeInput { connected: true, ..base_wake_input() }),
+            (
+                "明确停手（对端断开 / 需重新配对）",
+                WakeInput { stopped: true, ..base_wake_input() },
+            ),
+            (
+                "没有存活循环也不能绕过暂停",
+                WakeInput {
+                    paused: true,
+                    has_dial_task: false,
+                    ..base_wake_input()
+                },
+            ),
+        ];
+        for (why, input) in skipped {
+            assert_eq!(
+                wake_policy(&input),
+                WakeAction::Skip,
+                "{why} 不该被回前台 / 发消息唤醒"
+            );
+        }
+    }
+
+    /// 唤醒把退避与失败预算清零（重新按 auto 预算试一轮）；对端一直离线时预算用尽后
+    /// 停回待命 —— 不能形成立刻 TCP 重拨的忙循环。
+    #[test]
+    fn wake_resets_backoff_and_budget_and_offline_returns_to_waiting() {
+        let mut retry = DialRetry::new();
+        for i in 1..=AUTO_RETRY_ATTEMPTS {
+            retry.fails += 1;
+            let delay = retry.next_backoff();
+            assert!(delay >= Duration::from_secs(1), "第 {i} 次失败退避至少 1s");
+        }
+        assert_eq!(retry.backoff, 60, "退避翻倍封顶 60s");
+        assert_eq!(retry.fails, AUTO_RETRY_ATTEMPTS);
+        assert!(
+            !should_dial(true, retry.fails, false),
+            "离线时预算用尽必须回待命，不能忙循环"
+        );
+        assert!(should_dial(true, retry.fails, true), "对端在线时立刻放行");
+
+        // 回前台 / 发消息唤醒：退避与连续失败清零，即使对端还没被探活看到也按预算试一轮。
+        retry.reset();
+        assert_eq!(retry.fails, 0);
+        assert_eq!(retry.backoff, 5);
+        assert!(should_dial(true, retry.fails, false));
+    }
+
+    /// 唤醒信号必须能打断 15s 待命 / 60s 退避睡眠，且不会留下过期许可让下一次睡眠空转。
+    #[tokio::test]
+    async fn dial_wake_interrupts_waits_without_leaving_spurious_wakeups() {
+        let wake = DialWake::new();
+        wake.request();
+        let started = Instant::now();
+        assert!(wait_or_wake(&wake, Duration::from_secs(60)).await);
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // 请求已经消费：下一次等待照常睡满（没有被过期许可立刻叫醒）。
+        let started = Instant::now();
+        assert!(!wait_or_wake(&wake, Duration::from_millis(30)).await);
+        assert!(started.elapsed() >= Duration::from_millis(20));
+
+        // 等待期间被请求：同样立刻返回。
+        let wake = Arc::new(DialWake::new());
+        let waiter = Arc::clone(&wake);
+        let task =
+            tokio::spawn(async move { wait_or_wake(&waiter, Duration::from_secs(60)).await });
+        tokio::task::yield_now().await;
+        wake.request();
+        let woken = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("wake must interrupt the sleep quickly")
+            .expect("waiter task panicked");
+        assert!(woken);
+    }
+
+    /// `Resumed` 与 `Focused(true)`（以及前端可见性 / 原生 onResume）往往连着触发：
+    /// 防抖窗口内只执行一次，过了窗口才重新执行。
+    #[test]
+    fn foreground_resume_is_debounced_for_a_burst_of_triggers() {
+        let ws = WsManager::new();
+        let t0 = Instant::now();
+        assert!(ws.claim_foreground_resume(t0), "首次触发必须执行");
+        assert!(
+            !ws.claim_foreground_resume(t0 + Duration::from_millis(50)),
+            "Resumed 后紧跟的 Focused(true) 必须被合并"
+        );
+        assert!(!ws.claim_foreground_resume(
+            t0 + FOREGROUND_RESUME_DEBOUNCE - Duration::from_millis(1)
+        ));
+        assert!(
+            ws.claim_foreground_resume(t0 + FOREGROUND_RESUME_DEBOUNCE),
+            "过了防抖窗口的新一轮回前台要执行"
+        );
+        assert!(!ws.claim_foreground_resume(
+            t0 + FOREGROUND_RESUME_DEBOUNCE + Duration::from_millis(100)
+        ));
+    }
+
+    /// 唤醒只给已注册循环打信号，不新起任务；没有循环的设备返回 false（由调用方决定重拨）。
+    #[tokio::test]
+    async fn wake_dial_signals_the_registered_loop_without_respawning() {
+        let ws = WsManager::new();
+        let wake = Arc::new(DialWake::new());
+        let handle = tokio::spawn(std::future::pending::<()>());
+        ws.register_task("peer-a", handle, Arc::clone(&wake));
+        assert!(ws.has_dial_task("peer-a"));
+        assert!(ws.wake_dial("peer-a"));
+        assert!(wake.take(), "唤醒信号要打在已注册的循环上");
+        assert!(
+            !ws.wake_dial("peer-other"),
+            "没有循环的 peer 不该假装唤醒成功"
+        );
+        ws.abort_dial("peer-a");
+        assert!(!ws.has_dial_task("peer-a"));
+    }
+
+    fn wake_test_state(tag: &str) -> (Arc<AppState>, String) {
+        let dir = crate::test_support::TestDir::new(tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = Arc::new(AppState::new(
+            crate::config::test_config(),
+            dir.join("config.toml"),
+        ));
+        let peer_id = format!("peer-wake-{}", uuid::Uuid::new_v4().simple());
+        let token = "cd".repeat(32);
+        crate::credential::set_peer(&peer_id, &token).unwrap();
+        state.add_peer_book(crate::config::PeerDevice {
+            id: peer_id.clone(),
+            name: "PC".into(),
+            ip: "127.0.0.1".into(),
+            port: 1,
+            online: false,
+            paired: true,
+            auto_connect: true,
+            paused: false,
+            relay: None,
+        });
+        (state, peer_id)
+    }
+
+    /// `WakeLoop` 兜底复用判定快照（`stopped`），不再二次读 `link_state`：
+    /// - 判定时未停手（stopped=false）但循环恰在落地前退出并写下 `Stopped` → 兜底走
+    ///   `dial_now(auto)`，其原子闸门拒绝覆盖停手理由，也不新起循环；
+    /// - 判定时已停手（stopped=true）→ 即使此刻 `link_state` 不是 `Stopped` 且没有存活
+    ///   循环，也不该兜底重拨。
+    #[tokio::test]
+    async fn wake_loop_fallback_uses_the_decision_snapshot_and_never_overrides_stopped() {
+        let (state, peer_id) = wake_test_state("ws_wake_fallback");
+
+        // 竞态：判定快照非 Stopped，随后循环因 401 写下 TokenRejected 并退出（无任务）。
+        state.ws.set_link_state(
+            &peer_id,
+            LinkState::Stopped {
+                reason: StopReason::TokenRejected,
+            },
+        );
+        wake_loop(&state, &peer_id, "test", false);
+        assert_eq!(
+            state.ws.link_state(&peer_id),
+            Some(LinkState::Stopped {
+                reason: StopReason::TokenRejected
+            }),
+            "自动重拨不得把明确停手理由覆盖成 Retrying"
+        );
+        assert!(
+            !state.ws.has_dial_task(&peer_id),
+            "已停手的设备不得再起拨号循环"
+        );
+
+        // 判定快照已停手：即使此刻状态不是 Stopped 且没有循环，也不兜底重拨。
+        state.ws.set_link_state(&peer_id, LinkState::Waiting);
+        wake_loop(&state, &peer_id, "test", true);
+        assert_eq!(
+            state.ws.link_state(&peer_id),
+            Some(LinkState::Waiting),
+            "判定时已停手不该被兜底分支改写"
+        );
+        assert!(
+            !state.ws.has_dial_task(&peer_id),
+            "判定时已停手不得兜底重拨"
+        );
+
+        let _ = crate::credential::remove_peer(&peer_id);
+    }
+
+    /// 自动路径（wake / 回前台 / 待命重拨）绝不覆盖 `Stopped`（这些理由都不设 paused），
+    /// 手动「连接」仍然能清掉停手理由重新拨号。
+    #[tokio::test]
+    async fn auto_dial_keeps_every_stopped_reason_and_manual_clears_it() {
+        let (state, peer_id) = wake_test_state("ws_auto_stopped");
+        for reason in [
+            StopReason::TokenRejected,
+            StopReason::IdentityChanged,
+            StopReason::PeerDisconnected,
+            StopReason::PeerRejected,
+        ] {
+            state.ws.set_link_state(&peer_id, LinkState::Stopped { reason });
+            // 判定（wake_policy）走 Skip：连 wake 路径都不该碰它。
+            assert_eq!(
+                wake_remembered_peer(&state, &peer_id, "test"),
+                WakeAction::Skip
+            );
+            // 竞态兜底：判定时未停手、落地前才写下 Stopped → dial_now 自动路径必须原子拒绝。
+            dial_now(&state, &peer_id, false, true);
+            assert_eq!(
+                state.ws.link_state(&peer_id),
+                Some(LinkState::Stopped { reason }),
+                "{reason:?} 被自动重拨覆盖了"
+            );
+            assert!(
+                !state.ws.has_dial_task(&peer_id),
+                "{reason:?} 停手后不得起拨号循环"
+            );
+        }
+        // 手动「连接」是用户的明确指令：清掉停手理由并进入重拨。
+        state.ws.set_link_state(
+            &peer_id,
+            LinkState::Stopped {
+                reason: StopReason::TokenRejected,
+            },
+        );
+        dial_now(&state, &peer_id, true, false);
+        assert_eq!(state.ws.link_state(&peer_id), Some(LinkState::Retrying));
+        assert!(state.ws.has_dial_task(&peer_id));
+        state.ws.abort_dial(&peer_id);
+        let _ = crate::credential::remove_peer(&peer_id);
+    }
+
+    /// 发消息唤醒与回前台同一套判据：没建立过长连接意图的已配对设备不因发消息被强制拨号，
+    /// 记着长连接的设备立刻起循环；点过「断开」的不会被发消息绕过。
+    #[tokio::test]
+    async fn send_wake_only_dials_remembered_paired_peers() {
+        let dir = crate::test_support::TestDir::new("ws_send_wake");
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = Arc::new(AppState::new(
+            crate::config::test_config(),
+            dir.join("config.toml"),
+        ));
+        let peer_id = format!("peer-send-{}", uuid::Uuid::new_v4().simple());
+        let token = "ab".repeat(32);
+        crate::credential::set_peer(&peer_id, &token).unwrap();
+        state.add_peer_book(crate::config::PeerDevice {
+            id: peer_id.clone(),
+            name: "PC".into(),
+            ip: "127.0.0.1".into(),
+            port: 1,
+            online: false,
+            paired: true,
+            auto_connect: false,
+            paused: false,
+            relay: None,
+        });
+
+        // 没记着长连接（auto_connect=false）：发消息不得强行拨号。
+        wake_link_on_send(&state, &peer_id);
+        assert!(!state.ws.has_dial_task(&peer_id));
+        assert_eq!(state.ws.link_state(&peer_id), None);
+
+        // 记着长连接：发消息立刻按 auto 语义起循环（不带 manual，状态进「重连中」）。
+        state.set_link_intent(&peer_id, LinkIntent::Wanted);
+        wake_link_on_send(&state, &peer_id);
+        assert!(
+            state.ws.has_dial_task(&peer_id),
+            "记着长连接的对端发消息应立刻起拨号循环"
+        );
+        assert_eq!(state.ws.link_state(&peer_id), Some(LinkState::Retrying));
+
+        // 点过「断开」：即使旧任务存在也已被停掉，发消息不得绕过暂停重新拨号。
+        state.ws.pause(&peer_id);
+        state.set_link_intent(&peer_id, LinkIntent::Paused);
+        wake_link_on_send(&state, &peer_id);
+        assert!(
+            !state.ws.has_dial_task(&peer_id),
+            "「断开」暂停的对端不该因发消息被拨号"
+        );
+
+        state.ws.abort_dial(&peer_id);
+        let _ = crate::credential::remove_peer(&peer_id);
     }
 }

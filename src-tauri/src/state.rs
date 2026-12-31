@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -141,6 +141,9 @@ pub struct AppState {
     /// 旧 id 若没被身份核对接手，就会一直指着同一个死地址；5s 一拍各拨一次，macOS 的
     /// 256 fd 上限很快被这些无用的 `SYN_SENT` 吃掉（见 docs/macos.md §1.3）。
     probe_failures: Mutex<HashMap<String, u32>>,
+    /// 探活单飞闸门：同一时刻只允许一轮 `probe_peers_once` 在跑（5s 定时探活与回前台
+    /// 「立刻探活」可能撞在一起）。`compare_exchange` 抢锁，guard 的 Drop 释放。
+    probe_in_flight: AtomicBool,
     /// 本机替别人开出去的中转端点（F-106，运行时；见 `relay`）。开关一关就全收。
     pub relays: crate::relay::RelayRegistry,
     /// 本机替别人中转**累计搬过的字节**（收发两方向之和，F-106 / S-09 的用量记录）。
@@ -763,6 +766,7 @@ impl AppState {
             adopted: Mutex::new(HashMap::new()),
             share_changed_at: Mutex::new(HashMap::new()),
             probe_failures: Mutex::new(HashMap::new()),
+            probe_in_flight: AtomicBool::new(false),
             #[cfg(test)]
             temp_guards: Mutex::new(Vec::new()),
         };
@@ -4636,6 +4640,26 @@ async fn probe_addr(
     probe
 }
 
+/// 探活单飞闸门的 RAII 守卫：出作用域（含提前 return / panic）即释放。
+struct ProbeGuard<'a>(&'a AtomicBool);
+
+impl Drop for ProbeGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl AppState {
+    /// 抢「一轮探活」的单飞闸门：5s 定时探活与回前台「立刻探活」可能同时进来，只放一路
+    /// 进去刷新；后到者拿不到 guard 直接跳过（正在跑的那一路已经在刷新同一批 peer）。
+    fn try_enter_probe(&self) -> Option<ProbeGuard<'_>> {
+        self.probe_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()?;
+        Some(ProbeGuard(&self.probe_in_flight))
+    }
+}
+
 /// 一轮探活：给每台"有地址"的设备问一次身份，判死活或收拾换了 id 的行。
 ///
 /// 由 lib.rs 的 5s 循环调用；单独成函数是为了让"地址上现在是另一台设备"这条路径
@@ -4645,6 +4669,12 @@ async fn probe_addr(
 /// 1.5s 超时，串行时它后面每一台都得跟着等 —— 而这正是"启动后某台明明在线却画成离线"
 /// 的放大器（列表里几台死行在前，真在网的那台排在最后）。
 pub async fn probe_peers_once(state: &Arc<AppState>) {
+    // 单飞闸门：5s 定时探活与回前台「立刻探活」可能同时触发。已有一轮在跑就直接跳过 ——
+    // 它正在刷新同一批 peer，再叠一轮只会重复拨号；guard 随函数退出（含提前 return）释放。
+    let Some(_probe_guard) = state.try_enter_probe() else {
+        debug!("probe round already in flight, skipping this trigger");
+        return;
+    };
     // 先修关系状态：凭据库里有 token、设备行却写着未配对（或整行被临时 TTL 清扫误删）
     // 的，按凭据库修回来。这一步必须在本轮候选快照之前 —— 修回来的行这一拍就能被探活/
     // 接回，而不是等到下一次设备表刷新。正常情况什么都不做（缓存读，不落盘）。
@@ -5089,6 +5119,95 @@ pub fn apply_identity_reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 探活单飞闸门：5s 定时探活与回前台「立刻探活」并发时只放一路进入；guard 释放后
+    /// 下一轮才能再进。
+    #[test]
+    fn probe_gate_allows_only_one_round_at_a_time() {
+        let state = memory_state();
+        let first = state.try_enter_probe();
+        assert!(first.is_some(), "闸门空闲时第一路探活必须能进");
+        assert!(
+            state.try_enter_probe().is_none(),
+            "已有探活在跑时重入必须被挡住"
+        );
+        drop(first);
+        assert!(
+            state.try_enter_probe().is_some(),
+            "上一轮结束后下一轮必须能进"
+        );
+    }
+
+    /// 并发抢闸：多线程同时尝试，只能有一个成功（其余立刻返回 None，不阻塞）。
+    #[test]
+    fn probe_gate_is_exclusive_under_concurrent_attempts() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{mpsc, Barrier};
+        let state = memory_state();
+        const N: usize = 8;
+        let barrier = Barrier::new(N);
+        let attempted = AtomicUsize::new(0);
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            for _ in 0..N {
+                let tx = tx.clone();
+                let state = Arc::clone(&state);
+                let barrier = &barrier;
+                let attempted = &attempted;
+                scope.spawn(move || {
+                    barrier.wait();
+                    match state.try_enter_probe() {
+                        Some(guard) => {
+                            // 攥着 guard 等其它线程都尝试完，避免先跑完的线程提前释放、
+                            // 放第二路进来。
+                            while attempted.load(Ordering::Acquire) < N - 1 {
+                                std::thread::yield_now();
+                            }
+                            attempted.fetch_add(1, Ordering::Release);
+                            tx.send(true).unwrap();
+                            drop(guard);
+                        }
+                        None => {
+                            attempted.fetch_add(1, Ordering::Release);
+                            tx.send(false).unwrap();
+                        }
+                    }
+                });
+            }
+            drop(tx);
+            let entered = rx.iter().filter(|ok| *ok).count();
+            assert_eq!(entered, 1, "并发触发时只能有一路探活进入");
+        });
+    }
+
+    /// 探活入口本身受闸门保护：已有一轮在跑时，后到的 `probe_peers_once` 直接返回
+    /// （连一轮收尾的地址去重都不做）；闸门释放后下一轮正常执行。
+    #[tokio::test]
+    async fn probe_peers_once_skips_while_another_round_is_in_flight() {
+        let state = memory_state();
+        for id in ["probe-dup-a", "probe-dup-b"] {
+            state.upsert_peer(&PeerDevice {
+                id: id.into(),
+                name: id.into(),
+                ip: "127.0.0.77".into(),
+                port: 1,
+                paired: false,
+                ..Default::default()
+            });
+        }
+        let held = state.try_enter_probe().expect("闸门空闲");
+        probe_peers_once(&state).await;
+        assert!(
+            state.get_peer("probe-dup-b").is_some(),
+            "闸门被占时后到的探活必须直接跳过"
+        );
+        drop(held);
+        probe_peers_once(&state).await;
+        assert!(
+            state.get_peer("probe-dup-b").is_none(),
+            "闸门释放后下一轮探活必须正常执行（并合并同地址重复行）"
+        );
+    }
 
     /// 一个不落盘、不碰真实数据目录的 state（F-107 的记忆逻辑都作用在它上面）。
     fn memory_state() -> Arc<AppState> {

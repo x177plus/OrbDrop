@@ -3605,6 +3605,9 @@ fn send_group_msg(
         );
     }
     for peer in needs_flush {
+        // 名册未同步 / 欠着更早消息 → 已排队；发消息这一刻也按"记着长连接"的语义唤醒
+        // 拨号循环（没记着长连接 / 已连接 / 暂停等由 wake 自己跳过）。
+        crate::ws::wake_link_on_send(state, &peer);
         crate::chat::flush_queued(state, &peer);
     }
     emit(state);
@@ -3744,6 +3747,9 @@ fn spawn_group_event(
                                     RosterStep::Queue => Outcome::Unreachable,
                                     _ => Outcome::Rejected,
                                 };
+                                if outcome == Outcome::Unreachable {
+                                    crate::ws::wake_link_on_send(&state, &peer);
+                                }
                                 settle_group(&state, gid, msg_id, &peer, outcome);
                             }
                             return;
@@ -3752,7 +3758,13 @@ fn spawn_group_event(
                 }
             }
         }
+        let is_message = matches!(event, WsEvent::GroupText { .. });
         let outcome = crate::chat::deliver(&state, &peer, &event).await;
+        if outcome == Outcome::Unreachable && is_message {
+            // 够不着 → 这一份排队等它上线：记着长连接的设备立刻唤醒拨号循环
+            // （未建立过意图 / 已暂停 / 已停手 / 已拉黑跳过）。
+            crate::ws::wake_link_on_send(&state, &peer);
+        }
         if let Some((gid, msg_id)) = settle.as_ref() {
             settle_group(&state, gid, msg_id, &peer, outcome);
         }

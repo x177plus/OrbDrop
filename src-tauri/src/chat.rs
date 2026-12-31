@@ -2161,6 +2161,9 @@ fn dispatch(
         }
         if state.chat.has_backlog(peer_id) {
             deliveries.push((peer_id.clone(), Delivery::Queued));
+            // 排队 = 这条没有走 HTTP 兜底；发消息这一刻就按"记着长连接"的语义唤醒链路，
+            // 免得界面一直停在「重连中」（已连接 / 没记着长连接 / 暂停等由 wake 自己跳过）。
+            crate::ws::wake_link_on_send(state, peer_id);
             continue;
         }
         // 只有真有长连接的那几台才需要拷一份载荷 —— 图片消息的载荷是几 MB 的 base64，
@@ -2169,6 +2172,15 @@ fn dispatch(
         if state.ws.has_connection(peer_id) && state.ws.send(peer_id, event.clone()) {
             deliveries.push((peer_id.clone(), Delivery::Sent));
         } else {
+            // 没有长连接：界面若已经停在「重连中 / 等待」（有拨号循环在退避或待命），
+            // 发消息这一刻就唤醒它，不等 HTTP 那一跳回来；否则先让 HTTP 兜底跑（能送达
+            // 就保持原行为），只在够不着排队时再唤醒（见 `follow_up_http`）。
+            if matches!(
+                state.ws.link_state(peer_id),
+                Some(crate::ws::LinkState::Retrying | crate::ws::LinkState::Waiting)
+            ) {
+                crate::ws::wake_link_on_send(state, peer_id);
+            }
             deliveries.push((peer_id.clone(), Delivery::Sending));
             inflight.push(peer_id.clone());
         }
@@ -2200,6 +2212,9 @@ fn follow_up_http(
             }
             settle(&state, &peer_id, &msg_id, outcome.delivery());
             if outcome == Outcome::Unreachable {
+                // 够不着 → 这一条排上队了：如果这台记着长连接（且未暂停 / 未停手），
+                // 立刻唤醒拨号循环，别让界面一直停在「重连中」而长连接干等退避 / IDLE_POLL。
+                crate::ws::wake_link_on_send(&state, &peer_id);
                 // 这一条排上队了（直连不通、也没有可用的中转）。**告诉界面为什么** ——
                 // 排队本身是既有语义（F-95），缺的只是那句解释。
                 crate::relay::notify_undeliverable(&state, &peer_id);

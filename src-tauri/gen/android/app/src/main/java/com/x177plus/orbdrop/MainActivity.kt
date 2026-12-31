@@ -150,6 +150,24 @@ class MainActivity : TauriActivity() {
     deliverPendingConvo()
     shareAttempts = 0
     deliverPendingShare()
+    notifyForeground()
+  }
+
+  /**
+   * 回到前台：通知界面调后端 `app_foreground`（立刻探活 + 唤醒长连接拨号）。
+   *
+   * 为什么不只靠 Tauri 的 `WindowEvent::Resumed` / `Focused(true)`：本仓固定的 tao 0.35 在
+   * Android 上会吞掉首次 resume 事件，且个别 ROM 上 `ProcessLifecycleOwner` 的回调可能慢于
+   * Activity 本身的生命周期；`MainActivity.onResume` 是系统保证会走的那一跳。这里只调界面挂的
+   * `window.__orbdropForeground`（内部 invoke `app_foreground`）—— 后端有幂等防抖，与窗口事件及
+   * 前端 `visibilitychange` 重复触发也只执行一次。冷启动时 WebView / 界面还没挂上时返回 false，
+   * 那一次由后端启动恢复（`restore_links_on_startup`）负责。
+   */
+  private fun notifyForeground() {
+    val view = webView ?: return
+    view.evaluateJavascript("window.__orbdropForeground ? window.__orbdropForeground() : false") { result ->
+      Log.i(TAG, "回到前台：通知界面唤醒长连接 result=${result?.trim()}")
+    }
   }
 
   /**

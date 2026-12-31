@@ -360,6 +360,20 @@
     };
     document.addEventListener("keydown", onSearchShortcut);
 
+    // 回到前台 → 通知后端立刻探活 + 唤醒长连接拨号（`app_foreground`）。
+    // 三条触发路径共用同一个后端幂等入口（内部有防抖）：Tauri 窗口事件 Resumed / Focused(true)、
+    // Android `MainActivity.onResume`（调 `window.__orbdropForeground`）、以及这里的
+    // `visibilitychange`。部分 OEM 的 Activity 重建 / 冻结恢复路径上窗口事件可能漏发或迟到，
+    // WebView 恢复可见这一条用来兜底，不能只依赖其中一条。
+    (window as unknown as Record<string, unknown>).__orbdropForeground = () => {
+      void api.appForeground().catch(() => {});
+      return true;
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void api.appForeground().catch(() => {});
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
     void devices.loadDevices();
     void chat.refresh();
     // 本机共享项在启动时就拉：文件页「本机」段角标与顶栏共享数不该等切到那一段才出现。
@@ -377,9 +391,11 @@
     return () => {
       window.removeEventListener("hashchange", sync);
       document.removeEventListener("keydown", onSearchShortcut);
+      document.removeEventListener("visibilitychange", onVisibility);
       delete (window as unknown as Record<string, unknown>).__orbdropBack;
       delete (window as unknown as Record<string, unknown>).__orbdropOpen;
       delete (window as unknown as Record<string, unknown>).__orbdropShare;
+      delete (window as unknown as Record<string, unknown>).__orbdropForeground;
     };
   });
 </script>
