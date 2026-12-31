@@ -2,7 +2,11 @@
 
 ## v0.4.8 — 2026-12-31
 
-新增：**共享项回收站与历史版本快照**。共享项设备本机保留 WebDAV / 上传覆盖、删除、移动覆盖前的旧内容快照（单文件或整棵目录树），支持恢复原位置或另存为、开关、容量上限、最大条数与保留天数；对端不可见、不上传不同步。\n新增：**11 种界面语言**。English / 简体中文 / 繁體中文 / 日本語 / 한국어 / Deutsch / Français / Español / Português (Brasil) / Русский / Italiano；前端界面、桌面托盘与安卓通知同步切换，首次启动自动采用系统语言。\n优化：**更新源改为 GitHub 直连 → gh-proxy 代理**。新客户端不再依赖 Gitee；Gitee 仅保留供 0.4.7 及更早客户端使用的过渡 update.json，安装包由 GitHub Release 发布。官网下载改为单按钮，自动选择 GitHub 或 gh-proxy。版本号升至 0.4.8（Android versionCode 4008）。
+新增：**共享项回收站与历史版本快照**。共享项设备本机保留 WebDAV / 上传覆盖、删除、移动覆盖前的旧内容快照（单文件或整棵目录树），支持恢复原位置或另存为、开关、容量上限、最大条数与保留天数；对端不可见、不上传不同步。
+
+新增：**11 种界面语言**。English / 简体中文 / 繁體中文 / 日本語 / 한국어 / Deutsch / Français / Español / Português (Brasil) / Русский / Italiano；前端界面、桌面托盘与安卓通知同步切换，首次启动自动采用系统语言。
+
+优化：**更新源改为 GitHub 直连 → gh-proxy 代理**。新客户端不再依赖 Gitee；Gitee 仅保留供 0.4.7 及更早客户端使用的过渡 update.json，安装包由 GitHub Release 发布。官网下载改为单按钮，自动选择 GitHub 或 gh-proxy。版本号升至 0.4.8（Android versionCode 4008）。
 
 ## v0.4.7 — 2026-12-30
 
